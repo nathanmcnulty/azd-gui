@@ -3483,6 +3483,25 @@
               <p>{entry.summary}</p>
               <div class="tag-row">{#each entry.tags.slice(0, 3) as tag}<span class="tag">{tag}</span>{/each}</div>
               <div class="catalog-meta"><span>{entry.platforms.join(" · ")}</span><code>{entry.commit.slice(0, 7)}</code></div>
+              <details class="catalog-source-details">
+                <summary>Source and execution requirements</summary>
+                <dl class="summary-list">
+                  <div><dt>Repository</dt><dd>{entry.repository}</dd></div>
+                  <div><dt>Pinned commit</dt><dd><code>{entry.commit}</code></dd></div>
+                  <div><dt>Template directory</dt><dd><code>{entry.subdirectory || "Repository root"}</code></dd></div>
+                  <div><dt>Execution</dt><dd>
+                    {#if entry.source === "bundled" && entry.id === "pim-pilot"}
+                      Native PIM workflow
+                    {:else if entry.manifest?.requiresInteractiveTerminal}
+                      External terminal required by the template contract
+                    {:else if entry.manifest}
+                      No external terminal requirement in the contract. Review lifecycle hooks before execution.
+                    {:else}
+                      Template contract unavailable
+                    {/if}
+                  </dd></div>
+                </dl>
+              </details>
               <button class="primary full-width" on:click={() => entry.source === "bundled" && entry.id === "pim-pilot" ? navigate("pimPlan") : startWizard(entry)}>{entry.id === "pim-pilot" && entry.source === "bundled" ? "Configure PIM pilot" : "Configure deployment"} <Icon name="chevron" size={15} /></button>
             </article>
           {/each}
