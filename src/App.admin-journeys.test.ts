@@ -20,6 +20,7 @@ it('reopens saved PIM recovery from Home without invoking azd, Graph or old appr
  native.invoke.mockImplementation(async(command)=> command === 'inspect_pim_pilot' ? {hasDraft:true,hasState:true,pendingWrites:2,attemptCount:3,lastStatus:'partialOrUncertain'} : null);
  render(App); await fireEvent.click(await screen.findByRole('button',{name:/Saved PIM project/}));
  await screen.findByText('Partial or uncertain; investigate and recheck');
+ expect(screen.queryByRole('region',{name:'Native PIM planning effects'})).not.toBeInTheDocument();
  expect(screen.getByLabelText('Environment')).toHaveValue('recovery');
  expect(native.invoke).toHaveBeenCalledWith('inspect_pim_pilot',{projectPath:'C:/private-pilot',environment:'recovery',reveal:false});
  expect(native.invoke.mock.calls.every(([name])=>['inspect_pim_pilot','dispose_graph_session','check_component_updates','get_project_component_provenance','get_project_template'].includes(name))).toBe(true);
