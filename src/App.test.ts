@@ -40,6 +40,24 @@ afterEach(() => {
 });
 
 describe("desktop experience", () => {
+  it("shows the exact catalog source and declared execution path before configuration", async () => {
+    const data = await bridge.bootstrap();
+    vi.spyOn(bridge, "bootstrap").mockResolvedValue(data);
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /browse catalog/i }));
+
+    const maester = data.catalog.entries.find((entry) => entry.id === "maester-automation")!;
+    const card = (await screen.findByRole("heading", { name: maester.title })).closest("article")!;
+    const source = within(card).getByText("Source and execution requirements");
+    await fireEvent.click(source);
+    expect(within(card).getByText(maester.repository)).toBeInTheDocument();
+    expect(within(card).getByText(maester.commit)).toBeInTheDocument();
+    expect(within(card).getByText(maester.subdirectory!)).toBeInTheDocument();
+    expect(within(card).getByText("External terminal required by the template contract")).toBeInTheDocument();
+    expect(screen.getByText("Native PIM workflow")).toBeInTheDocument();
+    expect(screen.getAllByText("No external terminal requirement in the contract. Review lifecycle hooks before execution.").length).toBeGreaterThan(0);
+  });
+
   it("keeps optional modules out of the home CLI count", async () => {
     const data = await bridge.bootstrap();
     data.tools = data.tools.map((tool) =>
