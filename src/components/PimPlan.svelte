@@ -7,6 +7,17 @@
   import CatalogComponentPins from './CatalogComponentPins.svelte';
   import type { CatalogEntry } from '../lib/types';
   export let catalogEntry: CatalogEntry | undefined = undefined;
+  const reviewedReadPlanSource = {
+    repository: 'https://github.com/nathanmcnulty/azd-pim',
+    commit: '48bdbadb6a02c06fb4144e616ed9562b905b36ec'
+  };
+  $: reviewedNativeReadPlan = catalogEntry?.id === 'pim-pilot' &&
+    catalogEntry.source === 'bundled' && catalogEntry.trusted === true &&
+    catalogEntry.subdirectory == null &&
+    catalogEntry.repository === reviewedReadPlanSource.repository &&
+    catalogEntry.commit === reviewedReadPlanSource.commit &&
+    pimSource.repository === reviewedReadPlanSource.repository &&
+    pimSource.commit === reviewedReadPlanSource.commit;
   import PimPilot from './PimPilot.svelte';
   export let projects: { path: string; name: string; templateId?: string | null; environment?: string | null }[] = [];
   const pilotReviewId = crypto.randomUUID();
@@ -296,6 +307,19 @@
   <div class="page-header"><div><span class="eyebrow">AZD-PIM</span><h1>Selected-role PIM pilot</h1>
     <p>Select named roles, configure core PIM controls and review the read-only proposal. Continue below to a project-bound pilot with separate explicit application approval and recovery.</p></div></div>
   <p>Supported native source: {pimSource.repository} · <code>{pimSource.commit}</code>. Saved project files do not authorize script execution.</p>
+  {#if !selectedProject}
+    <section class="pim-review" aria-label="Native PIM planning effects">
+      <h2>Native PIM planning effects</h2>
+      {#if reviewedNativeReadPlan}
+        <!-- Reference #178 at c64e942073c7625420ba066f1435540be97fca90 distinguishes this lane from generic hooks.
+             The pinned producer's New-AzdPimReadPlan and graph_worker.ps1's pimPlan action support this disclosure. -->
+        <p>The read-only proposal uses Microsoft Graph reads and skips saved deployment state. It cannot establish ownership of existing objects or whether retrying a previous application is safe.</p>
+      {:else}
+        <p>Reviewed planning effects are unavailable for this source.</p>
+      {/if}
+      <p>Live tenant state is unknown.</p>
+    </section>
+  {/if}
   <div class="pim-fields" on:input={invalidate} on:change={invalidate}>
     <fieldset><legend>Graph identity</legend>
       <label>Account<input type="email" autocomplete="username" bind:value={account} placeholder="you@example.com" /></label>
