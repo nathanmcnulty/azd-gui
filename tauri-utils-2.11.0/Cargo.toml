@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 name = "tauri-utils"
-version = "2.10.4"
+version = "2.11.0"
 authors = ["Tauri Programme within The Commons Conservancy"]
 build = "build.rs"
 exclude = [
@@ -68,13 +68,14 @@ isolation = [
 process-relaunch-dangerous-allow-symlink-macos = []
 resources = ["walkdir"]
 schema = ["schemars"]
+url-pattern = []
 
 [lib]
 name = "tauri_utils"
 path = "src/lib.rs"
 
 [dependencies.aes-gcm]
-version = "0.10"
+version = "0.11"
 optional = true
 
 [dependencies.anyhow]
@@ -87,7 +88,7 @@ optional = true
 default-features = false
 
 [dependencies.cargo_metadata]
-version = "0.19"
+version = "0.23"
 optional = true
 
 [dependencies.ctor]
@@ -95,7 +96,7 @@ version = "1.0"
 default-features = false
 
 [dependencies.dom_query]
-version = "0.28"
+version = "0.30"
 optional = true
 default-features = false
 
@@ -121,7 +122,7 @@ version = "1"
 version = "0.22"
 
 [dependencies.json-patch]
-version = "4.0"
+version = "5.0"
 
 [dependencies.json5]
 version = "0.4"
@@ -139,7 +140,7 @@ version = "0.4.21"
 version = "2"
 
 [dependencies.phf]
-version = "0.13"
+version = "0.14"
 features = ["macros"]
 
 [dependencies.plist]
@@ -179,8 +180,8 @@ version = "1"
 
 [dependencies.serde_with]
 version = "3"
-default-features = false
 features = ["macros"]
+default-features = false
 
 [dependencies.serialize-to-javascript]
 version = "0.1.2"
