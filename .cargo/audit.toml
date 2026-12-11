@@ -1,9 +1,8 @@
 # Cargo.lock records dependencies for every supported target, so cargo-audit
 # reports informational advisories even when the crate is absent from the
-# Windows x64 release graph. Tauri 2.12.6's Linux GTK3 backend is the sole path
-# to the GTK crates and proc-macro-error below. RUSTSEC-2024-0429 is a known
-# glib vulnerability in the same Linux-only chain. Remove these exceptions when
-# stable Tauri no longer resolves GTK3/glib 0.18.
+# Windows x64 release graph. The Linux GTK3 backend is the path to the listed
+# GTK crates and proc-macro-error. Keep these advisories scoped to that backend
+# until an upstream stable dependency update removes the affected crates.
 #
 # tauri-plugin-opener 2.7.3 still uses zbus 5 on Linux/BSD only (not Windows).
 # zbus 6 folds the
@@ -27,7 +26,6 @@ ignore = [
   "RUSTSEC-2024-0418",
   "RUSTSEC-2024-0419",
   "RUSTSEC-2024-0420",
-  "RUSTSEC-2024-0429",
 
   # Linux/BSD-only opener/zbus 5 maintenance notices, pending upstream migration.
   "RUSTSEC-2026-0370",
