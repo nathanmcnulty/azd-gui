@@ -97,3 +97,25 @@ check current provider evidence. Provider proof stays in memory and does not
 change exported azd variables or the existing CLI acknowledgement guard.
 Existing manifests keep their current behavior. The bundled selected-role PIM
 workflow keeps its existing review and execution path.
+
+## Optional feature advisory
+
+On the wizard configuration page, expand **Permission delta** under an
+unconditional, non-sensitive Boolean feature. The native resolver compares
+the enabled and disabled snapshots with the other choices, target, and
+reviewed contract held fixed. It lists scopes added to or omitted from the
+effective request and registered checks added when enabled. Existing consent
+is unaffected. A feature with no modeled scope delta can still require
+permissions. The requirement snapshot has no typed roles or grant inventory,
+so the advisory shows both as unknown.
+
+If the wizard points to a registered project, the advisory can show historical
+receipt context from the same fixed, bounded native reader used by the project
+workspace. The saved environment must match the reviewed snapshot. A usable
+receipt must match the native project, environment, target, and reviewed source,
+and the originating GUI operation must have recorded the same requirement
+digest. A newer operation or changed requirement digest makes the receipt
+stale. Older receipts lacking context, foreign records, and malformed files
+are shown without their contents. A matched plan or deployment receipt remains
+history. Feature activation, permissions, endpoint verification, and recipient
+delivery require separate evidence.

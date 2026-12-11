@@ -19,6 +19,7 @@ import type {
   Catalog,
   CatalogEntry,
   DeploymentReceiptRead,
+  OptionalFeatureAdvisory,
   ConnectionStatus,
   ConnectionTarget,
   ProfileProvider,
@@ -435,6 +436,15 @@ export async function reviewWizardRequirements(entry: CatalogEntry, values: Wiza
     permissionChecks: manifest ? effectiveRequirements(manifest.permissionChecks ?? [], manifest, values) : []
   };
   return { selection, snapshot: { digest: `browser-preview:${JSON.stringify(requirements)}`, requirements } };
+}
+
+export async function getOptionalFeatureAdvisory(
+  selection: RequirementSelection, expectedDigest: string, featureId: string, receiptProjectPath?: string
+): Promise<OptionalFeatureAdvisory | null> {
+  if (!isTauri()) return null;
+  return invoke<OptionalFeatureAdvisory>("get_optional_feature_advisory", {
+    selection, expectedDigest, featureId, receiptProjectPath
+  });
 }
 
 export async function checkRequirementPrerequisites(

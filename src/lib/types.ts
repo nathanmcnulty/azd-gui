@@ -380,6 +380,17 @@ export interface DeploymentReceiptRead {
     nextActions: EvidenceNextAction[];
   };
 }
+export interface OptionalFeatureAdvisory {
+  delta: {
+    addedScopes: { provider: string; scope: string }[];
+    removedScopes: { provider: string; scope: string }[];
+    addedChecks: PermissionCheck[];
+  };
+  receipt:
+    | { state: "current"; generatedAt: string; mode: "plan" | "enforce" }
+    | { state: Exclude<EvidenceBindingState, "current"> | "contextChanged" | "notFound" | "unavailable" };
+}
+
 export type ValidationMode = "plan" | "verify" | "delivery";
 export type ValidationOutcome = "planned" | "passed" | "passedWithWarnings" | "failed";
 export type ValidationPhase = "context" | "infrastructure" | "identity" | "configuration" | "security" | "runtime" | "delivery";

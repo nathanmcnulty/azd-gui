@@ -14,6 +14,7 @@ mod deployment_receipt;
 mod error;
 mod evidence;
 mod execution_approval;
+mod feature_advisory;
 mod graph_session;
 mod inspection_yaml;
 mod local_source;
@@ -1029,6 +1030,100 @@ fn get_effective_requirements(
     Ok(snapshot)
 }
 
+/// Compare one feature using the reviewed contract without changing graph
+/// sessions, executing checks or entering the execution approval path.
+#[tauri::command]
+fn get_optional_feature_advisory(
+    state: State<'_, AppState>,
+    selection: requirements::RequirementSelection,
+    expected_digest: String,
+    feature_id: String,
+    receipt_project_path: Option<String>,
+) -> AppResult<feature_advisory::FeatureAdvisory> {
+    if feature_id.len() > 128 || selection.project_path.is_some() {
+        return Err(AppError::Invalid(
+            "Select a reviewed wizard feature.".into(),
+        ));
+    }
+    let contract_digest = selection
+        .reviewed_contract_digest
+        .ok_or_else(|| AppError::Invalid("Review the exact template contract first.".into()))?;
+    let current = resolve_effective_requirements(
+        state.inner(),
+        Some(contract_digest.clone()),
+        None,
+        selection.environment,
+        selection.environment_values,
+        selection.target,
+    )?;
+    if current.digest != expected_digest {
+        return Err(AppError::Invalid(
+            "Feature requirement context changed.".into(),
+        ));
+    }
+    let contract = state
+        .reviewed_contracts
+        .lock()
+        .map_err(|_| AppError::Invalid("Reviewed contract cache is unavailable.".into()))?
+        .get(&contract_digest)
+        .cloned()
+        .ok_or_else(|| AppError::Invalid("Review the exact template contract first.".into()))?;
+    let delta = feature_advisory::for_boolean(&contract, &current, &feature_id)?;
+    let receipt = receipt_project_path.as_deref().map_or(
+        feature_advisory::FeatureReceipt::Unavailable,
+        |path| {
+            read_optional_feature_receipt(state.inner(), path, &current)
+                .unwrap_or(feature_advisory::FeatureReceipt::ContextChanged)
+        },
+    );
+    Ok(feature_advisory::FeatureAdvisory { delta, receipt })
+}
+
+fn read_optional_feature_receipt(
+    state: &AppState,
+    path: &str,
+    current: &requirements::RequirementSnapshot,
+) -> AppResult<feature_advisory::FeatureReceipt> {
+    use evidence::EvidenceBindingState;
+    let database = &state.database;
+    let project = database
+        .projects()?
+        .into_iter()
+        .find(|project| project.path == path)
+        .ok_or_else(|| AppError::Invalid("The project is not registered.".into()))?;
+    let environment = &current.requirements.environment;
+    if project.environment.as_ref() != Some(environment) {
+        return Err(AppError::Invalid("The saved environment changed.".into()));
+    }
+    let saved = resolve_effective_requirements(
+        state,
+        None,
+        Some(project.path.clone()),
+        environment.clone(),
+        None,
+        None,
+    )?;
+    if saved.digest != current.digest {
+        return Err(AppError::Invalid(
+            "The saved requirement context changed.".into(),
+        ));
+    }
+    let expected = expected_evidence_context(database, &project)?;
+    let bind_requirement = |operation_id: &str| match database
+        .operation_requirement_digest(operation_id, &project.path)
+    {
+        Ok(Some(digest)) if digest == current.digest => EvidenceBindingState::Current,
+        Ok(Some(_)) => EvidenceBindingState::Stale,
+        _ => EvidenceBindingState::InsufficientContext,
+    };
+    Ok(deployment_receipt::read_for_requirements(
+        Path::new(&project.path),
+        Some(&expected),
+        Some(&bind_requirement),
+    )
+    .into())
+}
+
 fn resolve_effective_requirements(
     state: &AppState,
     reviewed_contract_digest: Option<String>,
@@ -1522,6 +1617,82 @@ mod requirement_snapshot_caller_tests {
         std::fs::write(root.path().join("azure.yaml"), "name: requirement-test\n").unwrap();
         std::fs::write(root.path().join(".azure/dev/.env"),"MODE=enforced\nINCLUDE_AZURE=false\nAZURE_TENANT_ID=11111111-1111-4111-8111-111111111111\nAZURE_SUBSCRIPTION_ID=22222222-2222-4222-8222-222222222222\n").unwrap();
         (root, state, snapshot, path)
+    }
+
+    #[test]
+    fn optional_feature_receipt_uses_saved_and_persisted_native_requirements() {
+        use feature_advisory::FeatureReceipt;
+        use serde_json::json;
+
+        let (root, state, contract, path) = fixture();
+        let project = state.database.projects().unwrap().remove(0);
+        let dotenv = root.path().join(".azure/dev/.env");
+        let original = std::fs::read_to_string(&dotenv).unwrap();
+        std::fs::write(
+            &dotenv,
+            format!("{original}AZD_GUI_AZURE_CLOUD=AzureCloud\n"),
+        )
+        .unwrap();
+        let saved = || {
+            resolve_effective_requirements(
+                &state,
+                None,
+                Some(path.clone()),
+                "dev".into(),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let reviewed = saved();
+        let context = operation_evidence_context(&project, &contract, "dev");
+        let id = "22222222-2222-2222-2222-222222222222";
+        state
+            .database
+            .begin_operation(id, "up", &path, Some(&context))
+            .unwrap();
+        let mut receipt: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/deployment-receipt-bound-v1.1.json"
+        ))
+        .unwrap();
+        let binding = &mut receipt["details"]["azdManagementEvidence"]["binding"];
+        binding["project"]["id"] = json!(context.project_id);
+        binding["source"] = json!({
+            "templateId": context.template_id, "revision": context.revision, "contractDigest": context.contract_digest
+        });
+        binding["target"] = json!({
+            "azureCloud": context.azure_cloud, "tenantId": context.tenant_id,
+            "subscriptionId": context.subscription_id, "resourceGroup": context.resource_group
+        });
+        let reports = root.path().join("reports");
+        std::fs::create_dir(&reports).unwrap();
+        std::fs::write(reports.join("deployment-receipt.json"), receipt.to_string()).unwrap();
+        assert!(matches!(
+            read_optional_feature_receipt(&state, &path, &reviewed).unwrap(),
+            FeatureReceipt::InsufficientContext
+        ));
+        state
+            .database
+            .save_requirement_snapshot(id, &path, "up", &reviewed)
+            .unwrap();
+        assert!(matches!(
+            read_optional_feature_receipt(&state, &path, &reviewed).unwrap(),
+            FeatureReceipt::Current { .. }
+        ));
+
+        std::fs::write(
+            &dotenv,
+            format!(
+                "{}AZD_GUI_AZURE_CLOUD=AzureCloud\n",
+                original.replace("INCLUDE_AZURE=false", "INCLUDE_AZURE=true")
+            ),
+        )
+        .unwrap();
+        assert!(read_optional_feature_receipt(&state, &path, &reviewed).is_err());
+        assert!(matches!(
+            read_optional_feature_receipt(&state, &path, &saved()).unwrap(),
+            FeatureReceipt::Stale
+        ));
     }
 
     #[test]
@@ -2903,6 +3074,7 @@ pub fn run() {
             remove_catalog_source,
             reviewed_contract_digest,
             get_effective_requirements,
+            get_optional_feature_advisory,
             request_graph_session,
             dispose_graph_session,
             pim_pilot::register_pim_pilot,
