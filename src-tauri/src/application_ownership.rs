@@ -371,6 +371,38 @@ pub(crate) struct Properties {
     access_token_version: u8,
 }
 
+impl Properties {
+    fn verified(object_id: Uuid, application_id: Uuid) -> Self {
+        Self {
+            object_id,
+            application_id,
+            single_tenant: true,
+            identifier_uri_matches: true,
+            access_token_version: 2,
+        }
+    }
+
+    fn verification_digest(
+        &self,
+        target: &Target,
+        operator_digest: &str,
+        checked_at: &str,
+    ) -> String {
+        digest(json!([
+            "application-registration-verification",
+            binding_values(target, operator_digest),
+            checked_at,
+            [
+                self.object_id,
+                self.application_id,
+                self.single_tenant,
+                self.identifier_uri_matches,
+                self.access_token_version
+            ]
+        ]))
+    }
+}
+
 #[derive(Serialize)]
 #[serde(
     tag = "state",
@@ -462,14 +494,14 @@ impl Target {
     }
 }
 
-fn binding_values(target: &Target, identity: &Identity) -> Value {
+fn binding_values(target: &Target, operator_digest: &str) -> Value {
     json!([
         PROVIDER,
         "AzureCloud",
         target.tenant_id,
         target.subscription_id,
         target.environment,
-        identity.operator,
+        operator_digest,
         target.target_resource_digest,
         target.source_contract_digest,
         target.inputs_digest,
@@ -595,26 +627,10 @@ impl Reviews {
                 reason: "unexpectedProperties",
             });
         }
-        let properties = Properties {
-            object_id: application.id,
-            application_id: application.app_id,
-            single_tenant: true,
-            identifier_uri_matches: true,
-            access_token_version: 2,
-        };
+        let properties = Properties::verified(application.id, application.app_id);
         let checked_at = crate::timestamp::now();
-        let verification_digest = digest(json!([
-            "application-registration-verification",
-            binding_values(&target, &identity),
-            checked_at,
-            [
-                properties.object_id,
-                properties.application_id,
-                properties.single_tenant,
-                properties.identifier_uri_matches,
-                properties.access_token_version
-            ]
-        ]));
+        let verification_digest =
+            properties.verification_digest(&target, &identity.operator, &checked_at);
         let binding = Box::new(Binding::new(target.clone(), &identity));
         state.pending = Some(Pending {
             target,
@@ -659,7 +675,7 @@ impl Reviews {
             ));
         }
         let reviewed_at = crate::timestamp::now();
-        let binding = binding_values(&target, &pending.identity);
+        let binding = binding_values(&target, &pending.identity.operator);
         let receipt_digest = digest(json!([
             "application-registration-review-receipt",
             binding,
@@ -711,6 +727,141 @@ impl Binding {
             target,
         }
     }
+}
+
+const MAX_OWNERSHIP_RECEIPT_BYTES: usize = 16 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HistoricalBinding {
+    provider: String,
+    cloud: String,
+    tenant_id: Uuid,
+    subscription_id: Uuid,
+    environment: String,
+    operator_digest: String,
+    target_resource_digest: String,
+    source_contract_digest: String,
+    inputs_digest: String,
+    object_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_application_id: Option<Uuid>,
+}
+
+impl HistoricalBinding {
+    fn matches(&self, target: &Target) -> bool {
+        self.provider == PROVIDER
+            && self.cloud == "AzureCloud"
+            && self.tenant_id == target.tenant_id
+            && self.subscription_id == target.subscription_id
+            && self.environment == target.environment
+            && self.target_resource_digest == target.target_resource_digest
+            && self.source_contract_digest == target.source_contract_digest
+            && self.inputs_digest == target.inputs_digest
+            && self.object_id == target.object_id
+            && self.expected_application_id == target.expected_application_id
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum OwnershipSource {
+    Created,
+    VerifiedLegacyMigration,
+    ExplicitlyAdopted,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HistoricalOwnershipReceipt {
+    kind: String,
+    binding: HistoricalBinding,
+    application_id: Uuid,
+    ownership_source: OwnershipSource,
+    verified_at: String,
+    recorded_at: String,
+    verification_digest: String,
+    receipt_digest: String,
+}
+
+fn valid_receipt_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl HistoricalOwnershipReceipt {
+    // Documents are historical evidence. This path never creates, persists or
+    // authorizes ownership, even if a caller can compute a matching digest.
+    fn inspect(document: &str, target: &Target) -> AppResult<Self> {
+        let rejected = || {
+            invalid("The historical receipt is malformed or does not match this saved application target.")
+        };
+        if document.len() > MAX_OWNERSHIP_RECEIPT_BYTES {
+            return Err(rejected());
+        }
+        let receipt: Self = serde_json::from_str(document).map_err(|_| rejected())?;
+        // The typed decode rejects duplicate and unexpected fields. Comparing
+        // the wire values also rejects alternate UUIDs and explicit optional nulls.
+        let wire: Value = serde_json::from_str(document).map_err(|_| rejected())?;
+        if serde_json::to_value(&receipt).map_err(|_| rejected())? != wire {
+            return Err(rejected());
+        }
+        let date = &time::format_description::well_known::Rfc3339;
+        let verified =
+            time::OffsetDateTime::parse(&receipt.verified_at, date).map_err(|_| rejected())?;
+        let recorded =
+            time::OffsetDateTime::parse(&receipt.recorded_at, date).map_err(|_| rejected())?;
+        if receipt.kind != "ownershipReceipt"
+            || !receipt.binding.matches(target)
+            || receipt.application_id.is_nil()
+            || target
+                .expected_application_id
+                .is_some_and(|expected| expected != receipt.application_id)
+            || verified > recorded
+            || !valid_receipt_digest(&receipt.binding.operator_digest)
+            || receipt.verification_digest
+                != Properties::verified(target.object_id, receipt.application_id)
+                    .verification_digest(
+                        target,
+                        &receipt.binding.operator_digest,
+                        &receipt.verified_at,
+                    )
+            || receipt.receipt_digest != receipt.expected_digest(target)
+        {
+            return Err(rejected());
+        }
+        Ok(receipt)
+    }
+
+    fn expected_digest(&self, target: &Target) -> String {
+        digest(json!([
+            "application-registration-ownership-receipt",
+            binding_values(target, &self.binding.operator_digest),
+            self.application_id,
+            self.ownership_source,
+            self.verified_at,
+            self.recorded_at,
+            self.verification_digest
+        ]))
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn inspect_project_application_ownership_receipt(
+    state: tauri::State<'_, crate::AppState>,
+    request: ReviewRequest,
+    document: String,
+) -> AppResult<HistoricalOwnershipReceipt> {
+    let _lock = state.environment_writes.lock().await;
+    let review = state
+        .application_reviews
+        .0
+        .lock()
+        .map_err(|_| invalid("Application review is unavailable."))?;
+    let target = request.resolve(&state.database, review.revision)?;
+    HistoricalOwnershipReceipt::inspect(&document, &target)
 }
 
 #[tauri::command]
@@ -857,6 +1008,121 @@ pub(crate) mod tests {
         fn target(&self) -> Target {
             registered_target(&self.state.database, &self.project, "dev").unwrap()
         }
+    }
+
+    #[test]
+    fn historical_receipt_keeps_original_binding_and_cannot_be_rebound() {
+        let fixture = Fixture::new();
+        let target = fixture.target();
+        let binding = Binding::new(
+            target.clone(),
+            &Identity {
+                tenant: target.tenant_id,
+                operator: "a".repeat(64),
+            },
+        );
+        let verified_at = "2026-11-23T00:00:00Z";
+        let verification_digest =
+            Properties::verified(target.object_id, APPLICATION.parse().unwrap())
+                .verification_digest(&target, &binding.operator_digest, verified_at);
+        let mut receipt = json!({
+            "kind": "ownershipReceipt",
+            "binding": binding,
+            "applicationId": APPLICATION,
+            "ownershipSource": "verifiedLegacyMigration",
+            "verifiedAt": verified_at,
+            "recordedAt": "2026-11-23T00:01:00Z",
+            "verificationDigest": verification_digest,
+            "receiptDigest": ""
+        });
+        let typed: HistoricalOwnershipReceipt = serde_json::from_value(receipt.clone()).unwrap();
+        receipt["receiptDigest"] = json!(typed.expected_digest(&target));
+        let encoded = receipt.to_string();
+        let inspected = HistoricalOwnershipReceipt::inspect(&encoded, &target).unwrap();
+        assert_eq!(serde_json::to_value(inspected).unwrap(), receipt);
+        assert!(fixture
+            .state
+            .application_reviews
+            .0
+            .lock()
+            .unwrap()
+            .pending
+            .is_none());
+
+        for (field, value) in [
+            ("operatorDigest", "c".repeat(64)),
+            ("subscriptionId", OTHER.to_owned()),
+            ("tenantId", OTHER.to_owned()),
+            ("environment", "other".to_owned()),
+            ("sourceContractDigest", "c".repeat(64)),
+            ("inputsDigest", "d".repeat(64)),
+            ("objectId", OTHER.to_owned()),
+        ] {
+            let mut changed = receipt.clone();
+            changed["binding"][field] = json!(value);
+            assert!(
+                HistoricalOwnershipReceipt::inspect(&changed.to_string(), &target).is_err(),
+                "{field}"
+            );
+        }
+        let mut inconsistent = receipt.clone();
+        inconsistent["verificationDigest"] = json!("b".repeat(64));
+        let typed: HistoricalOwnershipReceipt =
+            serde_json::from_value(inconsistent.clone()).unwrap();
+        inconsistent["receiptDigest"] = json!(typed.expected_digest(&target));
+        assert!(HistoricalOwnershipReceipt::inspect(&inconsistent.to_string(), &target).is_err());
+
+        let mut alternate_ids = receipt.clone();
+        alternate_ids["binding"]["objectId"] = json!(OBJECT.replace('-', ""));
+        assert!(HistoricalOwnershipReceipt::inspect(&alternate_ids.to_string(), &target).is_err());
+
+        let target_without_expected_id = Target {
+            expected_application_id: None,
+            ..target.clone()
+        };
+        let mut no_expected = receipt.clone();
+        no_expected["binding"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expectedApplicationId");
+        no_expected["verificationDigest"] = json!(Properties::verified(
+            target.object_id,
+            APPLICATION.parse().unwrap()
+        )
+        .verification_digest(
+            &target_without_expected_id,
+            &binding.operator_digest,
+            verified_at
+        ));
+        let typed: HistoricalOwnershipReceipt =
+            serde_json::from_value(no_expected.clone()).unwrap();
+        no_expected["receiptDigest"] = json!(typed.expected_digest(&target_without_expected_id));
+        assert!(HistoricalOwnershipReceipt::inspect(
+            &no_expected.to_string(),
+            &target_without_expected_id
+        )
+        .is_ok());
+        no_expected["binding"]["expectedApplicationId"] = Value::Null;
+        assert!(HistoricalOwnershipReceipt::inspect(
+            &no_expected.to_string(),
+            &target_without_expected_id
+        )
+        .is_err());
+
+        let mut review = receipt.clone();
+        review["kind"] = json!("ownershipReviewDecision");
+        assert!(HistoricalOwnershipReceipt::inspect(&review.to_string(), &target).is_err());
+        let mut with_secret = receipt;
+        with_secret["binding"]["accessToken"] = json!("untrusted");
+        assert!(HistoricalOwnershipReceipt::inspect(&with_secret.to_string(), &target).is_err());
+        assert!(HistoricalOwnershipReceipt::inspect(
+            &" ".repeat(MAX_OWNERSHIP_RECEIPT_BYTES + 1),
+            &target
+        )
+        .is_err());
+
+        fixture.set_saved(OTHER, OBJECT);
+        assert!(HistoricalOwnershipReceipt::inspect(&encoded, &fixture.target()).is_err());
     }
 
     const WORKFLOW_HOST: &str = "example.logic.azure.com";

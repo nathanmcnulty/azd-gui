@@ -8,7 +8,8 @@ import fixture from "../lib/fixtures/application-registration-ownership.json";
 vi.mock("../lib/application-ownership", () => ({
   getProjectApplicationReviewContext: vi.fn(),
   verifyProjectApplication: vi.fn(),
-  confirmProjectApplicationReview: vi.fn()
+  confirmProjectApplicationReview: vi.fn(),
+  inspectProjectApplicationOwnershipReceipt: vi.fn()
 }));
 
 const { checkedAt } = fixture;
@@ -31,7 +32,7 @@ const receipt = {
 const verifyButton = () => screen.getByRole("button", { name: "Verify existing application" });
 const decisionButton = () => screen.queryByRole("button", { name: "Record review decision" });
 beforeEach(() => { vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValue(target); });
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); });
 
 async function ready() {
   await waitFor(() => expect(verifyButton()).toBeEnabled());
@@ -155,4 +156,71 @@ it("discards late and previously acknowledged results when the saved context cha
   expect(verifyButton()).toBeDisabled();
   expect(decisionButton()).toBeNull();
   expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+});
+
+
+const historical = {
+  kind: "ownershipReceipt", binding, applicationId: properties.applicationId,
+  verifiedAt: checkedAt, recordedAt: fixture.recordedAt, verificationDigest: verified.verificationDigest,
+  receiptDigest: "b".repeat(64), ownershipSource: "verifiedLegacyMigration"
+} as const;
+
+async function chooseReceipt(contents: string) {
+  const file = new File([contents], "receipt.json", { type: "application/json" });
+  Object.defineProperty(file, "text", { value: async () => contents });
+  await fireEvent.click(screen.getByText("Historical ownership receipt"));
+  await fireEvent.change(screen.getByLabelText("Open a receipt"), { target: { files: [file] } });
+}
+
+it("renders a historical receipt without making an ownership or review decision", async () => {
+  vi.mocked(service.inspectProjectApplicationOwnershipReceipt).mockResolvedValue(historical);
+  render(ProjectApplicationOwnership, { props });
+  await ready();
+  const evidence = JSON.stringify(historical);
+  await chooseReceipt(evidence);
+  expect(await screen.findByText("Verified legacy migration")).toBeVisible();
+  expect(screen.getByText(/does not grant ownership/i)).toBeVisible();
+  expect(service.inspectProjectApplicationOwnershipReceipt).toHaveBeenCalledExactlyOnceWith(request, evidence);
+  expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+  expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+  expect(decisionButton()).toBeNull();
+  expect(screen.getByRole("button", { name: "Export historical receipt" })).toBeEnabled();
+  const previous = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const previousRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  const create = vi.fn<(blob: Blob) => string>().mockReturnValue("blob:fixture");
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: create });
+  const open = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    expect(this.download).toBe("application-ownership-receipt.json");
+    expect(this.href).toBe("blob:fixture");
+  });
+  const revoke = vi.fn();
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
+  vi.useFakeTimers();
+  try {
+    await fireEvent.click(screen.getByRole("button", { name: "Export historical receipt" }));
+    expect(open).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][0].size).toBe(new Blob([JSON.stringify(historical, null, 2) + "\n"]).size);
+    vi.runOnlyPendingTimers();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:fixture");
+  } finally {
+    vi.useRealTimers();
+    if (previous) Object.defineProperty(URL, "createObjectURL", previous);
+    else Reflect.deleteProperty(URL, "createObjectURL");
+    if (previousRevoke) Object.defineProperty(URL, "revokeObjectURL", previousRevoke);
+    else Reflect.deleteProperty(URL, "revokeObjectURL");
+  }
+});
+
+it("discards a historical receipt from a prior target", async () => {
+  let finish!: (result: typeof historical) => void;
+  vi.mocked(service.inspectProjectApplicationOwnershipReceipt).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(ProjectApplicationOwnership, { props });
+  await ready();
+  await chooseReceipt(JSON.stringify(historical));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  await view.rerender({ ...props, context: "connection-b" });
+  await act(() => finish(historical));
+  expect(screen.queryByText("Verified legacy migration")).not.toBeInTheDocument();
+  expect(decisionButton()).toBeNull();
 });
