@@ -1479,9 +1479,11 @@ mod tests {
             assert_eq!(calls.len(), 2 * probes as usize + 2);
             let authenticate = &calls[0];
             let read = calls.last().unwrap();
-            for probe in calls[1..calls.len() - 1].chunks_exact(2) {
-                assert_eq!(probe[0]["kind"], "protected-read-start");
-                assert_eq!(probe[1]["kind"], "protected-read-end");
+            let (probe_calls, remainder) = calls[1..calls.len() - 1].as_chunks::<2>();
+            assert!(remainder.is_empty());
+            for [start, end] in probe_calls {
+                assert_eq!(start["kind"], "protected-read-start");
+                assert_eq!(end["kind"], "protected-read-end");
             }
             assert_eq!(authenticate["kind"], "connect");
             assert_eq!(
