@@ -107,3 +107,54 @@ it("saves an empty selection under the new tenant and drops a late response from
   expect(newTenantDrafts.length).toBeGreaterThan(0);
   for (const values of newTenantDrafts) expect(values).toMatchObject({ primaryRole: "", roleSubset: [] });
 });
+
+it("discards unsaved provider IDs when the saved environment tenant changes and sorts manual IDs on save", async () => {
+  const { readOptions } = setup();
+  const second = "f2000000-0000-4000-8000-000000000002";
+  readOptions.mockImplementation(async (requestedTenant) => requestedTenant === tenant
+    ? ready : { state: "unavailable", tenantId: otherTenant, options: [] });
+  const row = (name: string, value: string): ProjectEnvironmentValue =>
+    ({ name, value, isSet: true, sensitive: false, declared: true, required: false });
+  let stored = [
+    row("AZURE_TENANT_ID", tenant),
+    row("FIXTURE_PRIMARY_ROLE_ID", option.value),
+    row("FIXTURE_ROLE_IDS", option.value)
+  ];
+  vi.spyOn(bridge, "getProjectEnvironmentValues").mockImplementation(async () => structuredClone(stored));
+  const write = vi.spyOn(bridge, "setProjectEnvironmentValues").mockImplementation(async (_path, _environment, values) => {
+    const changedTenant = values.find((item) => item.name === "AZURE_TENANT_ID");
+    if (changedTenant) {
+      stored = [row(changedTenant.name, changedTenant.value), row("FIXTURE_PRIMARY_ROLE_ID", ""), row("FIXTURE_ROLE_IDS", "")];
+    } else {
+      stored = stored.map((item) => {
+        const submitted = values.find((value) => value.name === item.name);
+        return submitted ? row(submitted.name, submitted.value) : item;
+      });
+    }
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: /^Projects,/ }));
+  await fireEvent.click(await screen.findByRole("button", { name: /Synthetic options project/ }));
+  await fireEvent.click(await screen.findByRole("button", { name: "environments" }));
+
+  let subset = await screen.findByRole("group", { name: "Fixture role subset" });
+  await fireEvent.click(within(subset).getByRole("button", { name: "Enter IDs manually" }));
+  await fireEvent.change(within(subset).getByRole("textbox"), { target: { value: second + "," + option.value } });
+  expect(screen.getByRole("button", { name: "Save configuration" })).toBeEnabled();
+
+  await fireEvent.input(screen.getByLabelText("Variable name"), { target: { value: "AZURE_TENANT_ID" } });
+  await fireEvent.input(screen.getByLabelText("New value"), { target: { value: otherTenant } });
+  await fireEvent.click(screen.getByRole("button", { name: "Set variable" }));
+  subset = await screen.findByRole("group", { name: "Fixture role subset" });
+  expect(within(subset).queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Save configuration" })).toBeDisabled();
+  await fireEvent.click(within(subset).getByRole("button", { name: "Refresh options" }));
+  expect(await within(subset).findByText(/catalog is unavailable for this tenant/i)).toBeInTheDocument();
+
+  await fireEvent.click(within(subset).getByRole("button", { name: "Enter IDs manually" }));
+  await fireEvent.change(within(subset).getByRole("textbox"), { target: { value: second + "," + option.value.toUpperCase() } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+  expect(write.mock.calls[1][2]).toEqual([{ name: "FIXTURE_ROLE_IDS", value: option.value + "," + second }]);
+  expect(await screen.findByRole("button", { name: "Save configuration" })).toBeDisabled();
+});

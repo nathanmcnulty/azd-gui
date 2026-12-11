@@ -2997,6 +2997,48 @@ async fn get_project_environment_values(
     Ok(values)
 }
 
+fn reset_tenant_option_selections(
+    fields: &[models::ConfigurationField],
+    current_tenant: Option<&str>,
+    values: &mut Vec<(String, String)>,
+) -> AppResult<()> {
+    let provider_names: HashSet<_> = fields
+        .iter()
+        .filter(|field| field.options_provider.is_some())
+        .map(|field| field.environment_variable.as_str())
+        .collect();
+    if provider_names.is_empty() {
+        return Ok(());
+    }
+    let mut tenant_changes = values.iter().filter(|(name, _)| name == "AZURE_TENANT_ID");
+    let Some((_, new_tenant)) = tenant_changes.next() else {
+        return Ok(());
+    };
+    if tenant_changes.next().is_some() {
+        return Err(AppError::Invalid(
+            "Specify the environment tenant once.".into(),
+        ));
+    }
+    let tenant = new_tenant
+        .parse::<uuid::Uuid>()
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| AppError::Invalid("Enter a valid environment tenant ID.".into()))?;
+    if current_tenant.and_then(|id| id.parse::<uuid::Uuid>().ok()) == Some(tenant) {
+        return Ok(());
+    }
+    // Use the same azd environment write for the target and its dependent choices.
+    values.retain(|(name, _)| !provider_names.contains(name.as_str()));
+    let mut provider_names: Vec<_> = provider_names.into_iter().collect();
+    provider_names.sort_unstable();
+    values.extend(
+        provider_names
+            .into_iter()
+            .map(|name| (name.into(), String::new())),
+    );
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_project_environment_values(
     state: State<'_, AppState>,
@@ -3013,14 +3055,20 @@ async fn set_project_environment_values(
             canonical.display()
         )));
     }
+    let mut values = values
+        .into_iter()
+        .map(|value| (value.name, value.value))
+        .collect::<Vec<_>>();
+    if values.iter().any(|(name, _)| name == "AZURE_TENANT_ID") {
+        deployment::validate_environment_name(&environment)?;
+        let fields = project_configuration_fields(&state, &canonical.display().to_string())?;
+        let tenant = read_target_values(&canonical, &environment).tenant_id;
+        reset_tenant_option_selections(&fields, tenant.as_deref(), &mut values)?;
+    }
     // A GUI edit is a new intent boundary even if the user later restores the
     // previous values. Never revive a native grant across an A -> B -> A edit.
     state.graph_sessions.invalidate();
     state.execution_approvals.clear()?;
-    let values = values
-        .into_iter()
-        .map(|value| (value.name, value.value))
-        .collect::<Vec<_>>();
     state
         .database
         .note_project_environment_edit(&canonical.display().to_string())?;
@@ -3352,6 +3400,43 @@ mod environment_value_tests {
             assert!(!row.is_set && row.value.is_none());
         }
         assert!(super::saved_configuration_tenant(&[], root.path(), "dev").is_none());
+    }
+
+    #[test]
+    fn changing_saved_tenant_resets_provider_values_in_the_same_write() {
+        let manifest: super::TemplateManifest = serde_json::from_str(include_str!(
+            "../../src/lib/fixtures/synthetic-options-v1.2.json"
+        ))
+        .unwrap();
+        let fields = &manifest.configuration.groups[0].fields;
+        let current = "f1000000-0000-4000-8000-000000000001";
+        let other = "f1000000-0000-4000-8000-000000000002";
+        let mut same = vec![("AZURE_TENANT_ID".into(), current.to_uppercase())];
+        super::reset_tenant_option_selections(fields, Some(current), &mut same).unwrap();
+        assert_eq!(same.len(), 1);
+
+        let mut changed = vec![
+            ("AZURE_TENANT_ID".into(), other.into()),
+            ("FIXTURE_ROLE_IDS".into(), "old-selection".into()),
+            ("AZURE_LOCATION".into(), "westus".into()),
+        ];
+        super::reset_tenant_option_selections(fields, Some(current), &mut changed).unwrap();
+        assert_eq!(
+            changed,
+            vec![
+                ("AZURE_TENANT_ID".into(), other.into()),
+                ("AZURE_LOCATION".into(), "westus".into()),
+                ("FIXTURE_PRIMARY_ROLE_ID".into(), String::new()),
+                ("FIXTURE_ROLE_IDS".into(), String::new()),
+            ]
+        );
+        let mut invalid = vec![("AZURE_TENANT_ID".into(), "invalid".into())];
+        assert!(
+            super::reset_tenant_option_selections(fields, Some(current), &mut invalid).is_err()
+        );
+        let mut ordinary = invalid;
+        super::reset_tenant_option_selections(&[], Some(current), &mut ordinary).unwrap();
+        assert_eq!(ordinary.len(), 1);
     }
 
     #[test]

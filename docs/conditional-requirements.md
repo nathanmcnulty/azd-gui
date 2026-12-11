@@ -136,7 +136,8 @@ refresh options. The registered `synthetic-role-definitions` provider offers
 The native registry returns bounded, normalized IDs and labels. Declarations
 cannot supply queries, URLs, tokens, or commands. Complete views stay in memory
 for five minutes. Changing tenant clears the visible view and discards late
-responses.
+responses. Changing the saved environment tenant also clears its saved option
+selections. Reselect the values for the new tenant before deployment.
 
 Search the choices or enter role-definition GUIDs manually. Use one GUID for a
 select or a comma-separated list for a multiselect. Blank optional fields
