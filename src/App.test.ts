@@ -40,6 +40,32 @@ afterEach(() => {
 });
 
 describe("desktop experience", () => {
+  it("shows the exact catalog source and declared execution path before configuration", async () => {
+    const data = await bridge.bootstrap();
+    vi.spyOn(bridge, "bootstrap").mockResolvedValue(data);
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /browse catalog/i }));
+
+    const maester = data.catalog.entries.find((entry) => entry.id === "maester-automation")!;
+    const card = (await screen.findByRole("heading", { name: maester.title })).closest("article")!;
+    const source = within(card).getByText("Source and execution requirements");
+    const disclosure = source.closest("details")!;
+    expect(disclosure).not.toHaveAttribute("open");
+    await fireEvent.click(source);
+    expect(disclosure).toHaveAttribute("open");
+    expect(within(card).getByText(maester.repository)).toBeInTheDocument();
+    expect(within(card).getByText(maester.commit)).toBeInTheDocument();
+    expect(within(card).getByText(maester.subdirectory!)).toBeInTheDocument();
+    expect(within(card).getByText("External terminal required by the template contract")).toBeInTheDocument();
+    const pim = data.catalog.entries.find((entry) => entry.id === "pim-pilot")!;
+    const pimCard = screen.getByRole("heading", { name: pim.title }).closest("article")!;
+    expect(within(pimCard).getByText("Native PIM workflow")).toBeInTheDocument();
+
+    const noninteractive = data.catalog.entries.find((entry) => entry.id !== "pim-pilot" && entry.manifest && !entry.manifest.requiresInteractiveTerminal)!;
+    const noninteractiveCard = screen.getByRole("heading", { name: noninteractive.title }).closest("article")!;
+    expect(within(noninteractiveCard).getByText("No external terminal requirement in the contract. Review lifecycle hooks before execution.")).toBeInTheDocument();
+  });
+
   it("keeps optional modules out of the home CLI count", async () => {
     const data = await bridge.bootstrap();
     data.tools = data.tools.map((tool) =>
