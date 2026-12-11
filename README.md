@@ -21,7 +21,7 @@ The planned beta supports Windows 11 on x64. Windows 10, macOS, and Linux are ou
 - Fresh exact-commit template checkouts, explicit template-execution consent, environment value application, conservative hook-aware preview, and `azd up --no-prompt`.
 - Streaming operation output, cancellation, redaction, structured resource-change outcomes, safe retry actions, and local operation/project persistence.
 - [Administrator journeys](docs/ADMIN-JOURNEYS.md) with local PIM draft/recovery inspection, explicit read-only PIM recheck and pinned deployment-check validation.
-- Project workspaces with environment management, lifecycle history, service endpoints, and validated Azure portal links from `azd show`.
+- Project workspaces with environment management, lifecycle history, service endpoints, and validated Azure portal links from `azd show`. See the [environment state design](docs/environment-state-design.md).
 - Explicit external-terminal fallback for interactive hooks, opened in a validated azd project with a copyable interactive `azd up` command.
 - Explicit approval for vetted current-user module installs, including the provider, source, scope, destination, exact command, and official documentation.
 - Read-only `azd tool list/check` integration for Azure CLI inventory and non-blocking update guidance, with copyable dry-run commands.
