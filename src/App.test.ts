@@ -1245,6 +1245,12 @@ describe("desktop experience", () => {
     expect(screen.getByRole("checkbox", { name: /include teams checks/i })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: /include azure checks/i })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: /include secured web dashboard/i })).not.toBeChecked();
+    const permissionDetails = screen.getByText("Permission delta for Include secured web dashboard").parentElement as HTMLDetailsElement;
+    permissionDetails.open = true;
+    await fireEvent(permissionDetails, new Event("toggle"));
+    expect(within(permissionDetails).getByText("Disabled and optional.")).toBeInTheDocument();
+    expect(await within(permissionDetails).findByText(/reviewed scope and receipt evidence is unavailable/i)).toBeInTheDocument();
+
   });
 
   it("clears execution approval when a Maester recommendation changes reviewed choices", async () => {

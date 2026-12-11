@@ -15,6 +15,7 @@
   import TerminalHandoff from "./components/TerminalHandoff.svelte";
   import ProjectValidationReport from "./components/ProjectValidationReport.svelte";
   import ProjectDeploymentReceipt from "./components/ProjectDeploymentReceipt.svelte";
+  import OptionalFeatureAdvisory from "./components/OptionalFeatureAdvisory.svelte";
   import ProjectReportArtifacts from "./components/ProjectReportArtifacts.svelte";
   import ProjectComponentProvenance from "./components/ProjectComponentProvenance.svelte";
   import CatalogComponentPins from "./components/CatalogComponentPins.svelte";
@@ -322,6 +323,7 @@
   const operationEnvironments = new Map<string, string | undefined>();
 
   $: activePage = wizardPlan?.pages[activeStep] ?? null;
+  $: featureReceiptProject = data.projects.find((project) => project.path === wizardValues.projectPath);
   $: preparedWizardProject = projectPrepared && selectedEntry
     ? data.projects.find((project) =>
         project.path === wizardValues.projectPath &&
@@ -3248,6 +3250,11 @@
                     lookupTarget={connectionTarget}
                     on:change={(event) => setWizardValue(field.id, event.detail ?? "")}
                   />
+                  {#if field.type === "boolean" && !field.sensitive && !field.condition && !activePage.group.condition}
+                    <OptionalFeatureAdvisory {field} enabled={(wizardValues[field.id] ?? field.default) === true}
+                      review={requirementReview} receiptProjectPath={featureReceiptProject?.path}
+                      contextKey={JSON.stringify([selectedPrerequisiteKey, featureReceiptProject?.lastOperation])} />
+                  {/if}
                 {/each}
             </div>
             {#if activePage.blockingIssues.length}

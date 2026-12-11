@@ -310,6 +310,12 @@ pub struct ParsedEvidence {
     pub next_actions: Vec<EvidenceNextAction>,
 }
 
+impl ParsedEvidence {
+    pub(crate) fn operation_id(&self) -> &str {
+        &self.raw.binding.operation.id
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawEvidence {

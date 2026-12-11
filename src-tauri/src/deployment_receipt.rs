@@ -95,7 +95,17 @@ pub fn read_with_context(
     project_root: &Path,
     expected: Option<&ExpectedEvidenceContext>,
 ) -> DeploymentReceiptRead {
-    match read_inner(project_root, expected) {
+    read_for_requirements(project_root, expected, None)
+}
+
+// The advisory applies an additional, native operation-snapshot binding.
+// The ordinary receipt panel retains the existing source/target correlation.
+pub fn read_for_requirements(
+    project_root: &Path,
+    expected: Option<&ExpectedEvidenceContext>,
+    requirement_binding: Option<&dyn Fn(&str) -> EvidenceBindingState>,
+) -> DeploymentReceiptRead {
+    match read_inner(project_root, expected, requirement_binding) {
         Ok(receipt) => DeploymentReceiptRead {
             state: DeploymentReceiptState::Available,
             receipt: Some(receipt),
@@ -107,6 +117,7 @@ pub fn read_with_context(
 fn read_inner(
     project_root: &Path,
     expected: Option<&ExpectedEvidenceContext>,
+    requirement_binding: Option<&dyn Fn(&str) -> EvidenceBindingState>,
 ) -> Result<DeploymentReceipt, DeploymentReceiptState> {
     let bytes = read_fixed_report_bytes(project_root, RECEIPT_FILE, MAX_RECEIPT_BYTES)
         .map_err(map_report_state)?;
@@ -167,7 +178,12 @@ fn read_inner(
             EvidenceParseError::Invalid => DeploymentReceiptState::Invalid,
             EvidenceParseError::FutureVersion => DeploymentReceiptState::FutureVersion,
         })?;
-        let binding_state = correlate(&evidence, expected);
+        let mut binding_state = correlate(&evidence, expected);
+        if binding_state == EvidenceBindingState::Current {
+            if let Some(bind) = requirement_binding {
+                binding_state = bind(evidence.operation_id());
+            }
+        }
         (binding_state, evidence.next_actions)
     };
     Ok(DeploymentReceipt {
@@ -271,6 +287,82 @@ mod tests {
         let serialized = serde_json::to_string(&receipt).unwrap();
         assert!(!serialized.contains("11111111-1111"));
         assert!(!serialized.contains("rg-example-dev"));
+    }
+
+    #[test]
+    fn advisory_requires_current_source_target_and_operation_requirements() {
+        use crate::{evidence::EvidenceBindingState, feature_advisory::FeatureReceipt};
+        use std::cell::Cell;
+
+        let root = tempdir().unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/deployment-receipt-bound-v1.1.json"
+        ))
+        .unwrap();
+        write_receipt(root.path(), value.clone());
+        let current = expected();
+        let result = super::read_for_requirements(
+            root.path(),
+            Some(&current),
+            Some(&|id| {
+                assert_eq!(id, current.operations[0].id);
+                EvidenceBindingState::Current
+            }),
+        );
+        let summary = serde_json::to_value(FeatureReceipt::from(result)).unwrap();
+        assert_eq!(summary["state"], "current");
+        assert!(summary["generatedAt"].is_string());
+        assert_eq!(summary.as_object().unwrap().len(), 3);
+
+        for (binding, state) in [
+            (EvidenceBindingState::Stale, "stale"),
+            (
+                EvidenceBindingState::InsufficientContext,
+                "insufficientContext",
+            ),
+        ] {
+            let result =
+                super::read_for_requirements(root.path(), Some(&current), Some(&|_| binding));
+            assert_eq!(
+                serde_json::to_value(FeatureReceipt::from(result)).unwrap(),
+                json!({"state": state})
+            );
+        }
+
+        let called = Cell::new(false);
+        let lookup = |_: &str| {
+            called.set(true);
+            EvidenceBindingState::Current
+        };
+        for foreign in [
+            {
+                let mut source = expected();
+                source.current.revision = Some("f".repeat(40));
+                source
+            },
+            {
+                let mut target = expected();
+                target.current.subscription_id =
+                    Some("00000000-1111-2222-3333-444444444444".into());
+                target
+            },
+        ] {
+            let result = super::read_for_requirements(root.path(), Some(&foreign), Some(&lookup));
+            assert_eq!(
+                serde_json::to_value(FeatureReceipt::from(result)).unwrap(),
+                json!({"state": "mismatch"})
+            );
+        }
+
+        value["details"]["azdManagementEvidence"]["binding"]["project"]["id"] =
+            json!("x".repeat(129));
+        write_receipt(root.path(), value);
+        let invalid = super::read_for_requirements(root.path(), Some(&current), Some(&lookup));
+        assert_eq!(
+            serde_json::to_value(FeatureReceipt::from(invalid)).unwrap(),
+            json!({"state": "unavailable"})
+        );
+        assert!(!called.get());
     }
 
     #[test]

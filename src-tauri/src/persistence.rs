@@ -600,6 +600,23 @@ impl Database {
         Ok(())
     }
 
+    pub(crate) fn operation_requirement_digest(
+        &self,
+        operation_id: &str,
+        project_path: &str,
+    ) -> AppResult<Option<String>> {
+        let project_path = self.stored_project_path(project_path)?;
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT json_extract(snapshot_json, '$.digest') FROM requirement_snapshots
+                 WHERE id = ?1 AND project_path = ?2 AND action IN ('up','provision','deploy')",
+                params![operation_id, project_path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn begin_operation(
         &self,
         operation_id: &str,
