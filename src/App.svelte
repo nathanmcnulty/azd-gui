@@ -3789,6 +3789,7 @@
                           {field}
                           value={field.type === "acknowledgement" ? projectAcknowledgements.some((proof) => proof.fieldId === field.id) && projectConfigurationWizardValues[field.id] === true : projectConfigurationWizardValues[field.id]}
                           acknowledgementAvailable={field.type !== "acknowledgement" || canAcknowledge(selectedProjectTemplate?.entry.manifest, field.id, projectConfigurationWizardValues, providerViews)}
+                          optionsTenantId={String(projectConfigurationWizardValues.tenantId || "")}
                           providerCount={field.acknowledgementProvider ? providerViews[providerKey(field.acknowledgementProvider)]?.ids.length : undefined}
                           on:providerRefresh={refreshProviderViews}
                           configuredSensitive={Boolean(projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.sensitive && projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.isSet)}

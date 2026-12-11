@@ -119,3 +119,33 @@ stale. Older receipts lacking context, foreign records, and malformed files
 are shown without their contents. A matched plan or deployment receipt remains
 history. Feature activation, permissions, endpoint verification, and recipient
 delivery require separate evidence.
+
+## Trusted option providers
+
+Manifest version `1.2` adds `optionsProvider` to unconditional, non-sensitive
+`select` and `multiselect` fields in unconditional groups. The declaration
+chooses a registered provider and typed parameters. Option fields use either
+the provider or static options. Provider fields do not specify a static
+default, lookup, or pattern. Earlier manifest versions retain their existing
+contracts.
+
+The [offline fixture](../src/lib/fixtures/synthetic-options-v1.2.json) shows both
+field types. Select fixture tenant `f1000000-0000-4000-8000-000000000001` and
+refresh options. The registered `synthetic-role-definitions` provider offers
+`privileged`, `lessPrivileged`, and `all` classifications from two local pages.
+The native registry returns bounded, normalized IDs and labels. Declarations
+cannot supply queries, URLs, tokens, or commands. Complete views stay in memory
+for five minutes. Changing tenant clears the visible view and discards late
+responses.
+
+Search the choices or enter role-definition GUIDs manually. Use one GUID for a
+select or a comma-separated list for a multiselect. Blank optional fields
+represent no roles. Required fields need a selection. Native validation uses
+the complete current tenant view and rejects stale, duplicate, unknown, or
+out-of-classification IDs. IDs are normalized and sorted before serialization.
+
+The fixture supports offline configuration only. GUI preparation and lifecycle
+execution reject synthetic declarations. CLI operators can use their
+template's documented GUID inputs. An earlier GUI can use a separately reviewed
+legacy manifest with manual fields. The live PIM provider and its Graph
+permissions are tracked in #155, with native tenant qualification in #162.

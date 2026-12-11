@@ -23,7 +23,7 @@ pub(crate) fn is_standard_environment_variable(name: &str) -> bool {
 }
 
 pub(crate) fn validate(manifest: &TemplateManifest) -> AppResult<()> {
-    if !matches!(manifest.schema_version.as_str(), "1.0" | "1.1") {
+    if !matches!(manifest.schema_version.as_str(), "1.0" | "1.1" | "1.2") {
         return Err(AppError::Invalid(
             "Unsupported template manifest version.".into(),
         ));
@@ -42,6 +42,13 @@ pub(crate) fn validate(manifest: &TemplateManifest) -> AppResult<()> {
             ));
         }
         for field in &group.fields {
+            if field.options_provider.is_some()
+                && (manifest.schema_version != "1.2" || group.condition.is_some())
+            {
+                return Err(AppError::Invalid(
+                    "Option provider fields require manifest version 1.2 and an unconditional group.".into(),
+                ));
+            }
             let reserved_id = [
                 "sourceMode",
                 "sourcePath",
@@ -150,21 +157,22 @@ pub(crate) fn validate(manifest: &TemplateManifest) -> AppResult<()> {
     }
     let mut connection_ids = HashSet::new();
     for connection in &manifest.connections {
-        if manifest.schema_version == "1.1"
+        if manifest.schema_version != "1.0"
             && (!matches!(
                 connection.id.as_str(),
                 "azd" | "azureCli" | "azPowerShell" | "graphPowerShell"
             ) || !connection_ids.insert(&connection.id))
         {
             return Err(AppError::Invalid(
-                "Manifest 1.1 connections must have unique registered provider IDs.".into(),
+                "Manifest 1.1 and later connections must have unique registered provider IDs."
+                    .into(),
             ));
         }
         validate_requirement_condition(connection.condition.as_ref(), manifest)?;
         if let Some(groups) = &connection.scope_groups {
-            if manifest.schema_version != "1.1" || connection.id != "graphPowerShell" {
+            if manifest.schema_version == "1.0" || connection.id != "graphPowerShell" {
                 return Err(AppError::Invalid(
-                    "Conditional Graph scope groups require manifest version 1.1 and the Graph PowerShell connection.".into(),
+                    "Conditional Graph scope groups require manifest version 1.1 or later and the Graph PowerShell connection.".into(),
                 ));
             }
             if groups.len() > 32 {
@@ -189,7 +197,7 @@ pub(crate) fn validate(manifest: &TemplateManifest) -> AppResult<()> {
                 validate_requirement_condition(group.condition.as_ref(), manifest)?;
             }
         }
-        if manifest.schema_version == "1.1"
+        if manifest.schema_version != "1.0"
             && (connection.scopes.len() > 64
                 || connection.scopes.iter().any(|scope| !valid_scope(scope))
                 || connection.scopes.iter().collect::<HashSet<_>>().len()
@@ -314,6 +322,11 @@ fn validate_condition(
     let field = fields
         .get(condition.field.as_str())
         .ok_or_else(|| AppError::Invalid("A condition references an undeclared field.".into()))?;
+    if field.options_provider.is_some() {
+        return Err(AppError::Invalid(
+            "Conditions cannot depend on option provider fields.".into(),
+        ));
+    }
     if field.sensitive || field.field_type == "secret" {
         return Err(AppError::Invalid(
             "Conditions cannot depend on sensitive fields.".into(),
@@ -407,7 +420,7 @@ fn validate_requirement_condition(
             })
         };
         let mut options = HashSet::new();
-        if manifest.schema_version != "1.1"
+        if manifest.schema_version == "1.0"
             || !declared(expected)
             || !declared(default)
             || field.options.len() > 128
@@ -419,7 +432,7 @@ fn validate_requirement_condition(
             })
         {
             return Err(AppError::Invalid(
-                "Select requirement conditions need manifest version 1.1 and declared comparison/default options.".into(),
+                "Select requirement conditions need manifest version 1.1 or later and declared comparison/default options.".into(),
             ));
         }
         return Ok(());

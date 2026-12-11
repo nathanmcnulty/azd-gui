@@ -20,6 +20,7 @@ mod inspection_yaml;
 mod local_source;
 mod manifest;
 mod models;
+mod options_provider;
 mod permissions;
 mod persistence;
 mod pim_pilot;
@@ -76,6 +77,7 @@ pub struct AppState {
     execution_approvals: execution_approval::ExecutionApprovals,
     tool_install_approvals: tools::ToolInstallApprovals,
     graph_sessions: graph_session::GraphSessions,
+    option_views: options_provider::Cache,
 }
 
 impl AppState {
@@ -712,6 +714,19 @@ where
             acknowledgement_values,
             target: Some(lifecycle_execution_target(&canonical, environment)?),
         };
+        if action != "down" {
+            if let Some(manifest) = manifest {
+                options_provider::validate_for_execution(
+                    &state.option_views,
+                    manifest,
+                    &expected.acknowledgement_values,
+                    expected
+                        .target
+                        .as_ref()
+                        .and_then(|target| target.tenant_id.as_deref()),
+                )?;
+            }
+        }
         let proofs = state.execution_approvals.consume_lifecycle(
             token,
             expected.clone(),
@@ -1530,6 +1545,15 @@ async fn refresh_pim_roles(
         .await
 }
 #[tauri::command]
+fn refresh_option_provider(
+    state: State<'_, AppState>,
+    tenant_id: String,
+    declaration: options_provider::Declaration,
+) -> options_provider::View {
+    state.option_views.refresh(&tenant_id, &declaration)
+}
+
+#[tauri::command]
 fn acknowledgement_provider_view(
     state: State<'_, AppState>,
     tenant_id: String,
@@ -1580,6 +1604,7 @@ mod requirement_snapshot_caller_tests {
             execution_approvals: execution_approval::ExecutionApprovals::default(),
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
+            option_views: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(
@@ -2155,6 +2180,15 @@ fn prepare_approval_acknowledgements(
         ));
     }
     if let Some(manifest) = &snapshot.entry.manifest {
+        options_provider::validate_for_execution(
+            &state.option_views,
+            manifest,
+            &request.acknowledgement_values,
+            request
+                .target
+                .as_ref()
+                .and_then(|target| target.tenant_id.as_deref()),
+        )?;
         acknowledgements::validate_preparation(
             manifest,
             &request.acknowledgement_values,
@@ -2199,6 +2233,15 @@ fn lifecycle_approval_acknowledgements(
             &manifest,
             Path::new(&request.project_path),
             &request.environment,
+        )?;
+        options_provider::validate_for_execution(
+            &state.option_views,
+            &manifest,
+            &request.acknowledgement_values,
+            request
+                .target
+                .as_ref()
+                .and_then(|target| target.tenant_id.as_deref()),
         )?;
         acknowledgements::validate(
             &manifest,
@@ -3039,6 +3082,7 @@ pub fn run() {
                 execution_approvals: execution_approval::ExecutionApprovals::default(),
                 tool_install_approvals: tools::ToolInstallApprovals::default(),
                 graph_sessions: crate::graph_session::GraphSessions::default(),
+                option_views: Default::default(),
             });
             Ok(())
         })
@@ -3089,6 +3133,7 @@ pub fn run() {
             refresh_pim_roles,
             cached_pim_roles,
             acknowledgement_provider_view,
+            refresh_option_provider,
             cancel_pim_plan,
             request_pim_plan_session,
             run_pim_plan,
@@ -3544,6 +3589,7 @@ mod draft_tests {
             execution_approvals: crate::execution_approval::ExecutionApprovals::default(),
             tool_install_approvals: crate::tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
+            option_views: Default::default(),
         };
 
         let (allowed, sensitive) = draft_keys(&state, "entra-health-monitoring").unwrap();
@@ -3596,6 +3642,7 @@ mod acknowledgement_caller_tests {
             execution_approvals: execution_approval::ExecutionApprovals::default(),
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
+            option_views: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(fixture_manifest());

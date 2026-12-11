@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.2",
+  "prerequisites": [],
+  "connections": [],
+  "configuration": {
+    "groups": [
+      {
+        "id": "synthetic",
+        "title": "Fixture roles",
+        "fields": [
+          {
+            "id": "primaryRole",
+            "environmentVariable": "FIXTURE_PRIMARY_ROLE_ID",
+            "label": "Primary fixture role",
+            "type": "select",
+            "optionsProvider": {
+              "id": "synthetic-role-definitions",
+              "parameters": { "classification": "privileged" }
+            }
+          },
+          {
+            "id": "roleSubset",
+            "environmentVariable": "FIXTURE_ROLE_IDS",
+            "label": "Fixture role subset",
+            "type": "multiselect",
+            "optionsProvider": {
+              "id": "synthetic-role-definitions",
+              "parameters": { "classification": "all" }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -47,6 +47,8 @@ import type {
   SecurityGroupSearch,
   RequirementSelection,
   RequirementSnapshot,
+  OptionsProviderDeclaration,
+  OptionsProviderView,
   WizardValues
 } from "./types";
 
@@ -560,6 +562,11 @@ export async function getProjectComponentProvenance(projectPath: string): Promis
 export async function getProjectDeploymentReceipt(projectPath: string): Promise<DeploymentReceiptRead> {
   if (!isTauri()) return { state: "notFound" };
   return invoke<DeploymentReceiptRead>("get_project_deployment_receipt", { projectPath });
+}
+
+export async function refreshOptionProvider(tenantId: string, declaration: OptionsProviderDeclaration): Promise<OptionsProviderView> {
+  if (!isTauri()) return { state: "unavailable", tenantId: null, options: [] };
+  return invoke<OptionsProviderView>("refresh_option_provider", { tenantId, declaration });
 }
 
 export async function openExternalUrl(url: string): Promise<void> {

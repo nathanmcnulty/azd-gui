@@ -29,6 +29,9 @@ export async function materializeDeployment(
 ): Promise<{ project: ProjectSummary; values: WizardValues }> {
   assertAcknowledgements(entry.manifest, values, acknowledgementProofs, providerViews);
   const acknowledgementValues = acknowledgementEnvironmentValues(entry.manifest, values);
+  for (const field of entry.manifest?.configuration.groups.flatMap((group) => group.fields) ?? []) {
+    if (field.optionsProvider) acknowledgementValues[field.environmentVariable] = values[field.id];
+  }
   const projectPath = String(values.projectPath || "");
   const environment = String(values.environmentName || "dev");
   const revision = entry.commit === "local" ? undefined : entry.commit;

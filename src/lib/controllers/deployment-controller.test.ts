@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CatalogEntry, ExecutionApprovalRequest, PrepareDeploymentRequest } from "../types";
+import fixture from "../fixtures/synthetic-options-v1.2.json";
+import type { CatalogEntry, ExecutionApprovalRequest, PrepareDeploymentRequest, TemplateManifest } from "../types";
 
 const calls = vi.hoisted(() => ({
   approvals: [] as ExecutionApprovalRequest[],
@@ -56,6 +57,20 @@ describe("wizard deployment approvals", () => {
       location: calls.prepares[0]?.location,
       resourceGroup: calls.prepares[0]?.resourceGroup
     });
+  });
+
+  it("carries stable option IDs and explicit empty selections to native review", async () => {
+    const candidate = { ...entry, manifest: fixture as TemplateManifest };
+    const id = "f2000000-0000-4000-8000-000000000001";
+    const values = {
+      projectPath: "/tmp/fixture", environmentName: "dev", primaryRole: id, roleSubset: [],
+      tenantId: "f1000000-0000-4000-8000-000000000001"
+    };
+    const { calculateWizardPlan } = await import("../wizard");
+    await materializeDeployment(candidate, calculateWizardPlan(candidate, values), values);
+    const expected = { FIXTURE_PRIMARY_ROLE_ID: id, FIXTURE_ROLE_IDS: [] };
+    expect(calls.approvals[0].acknowledgementValues).toEqual(expected);
+    expect(calls.prepares[0].environmentValues).toEqual(expected);
   });
 
   it("uses the persisted project snapshot for a wizard lifecycle approval", async () => {
