@@ -904,6 +904,12 @@
         .filter((field) => field.lookup === "securityGroup") ?? [];
       wizardValues = { ...wizardValues, ...Object.fromEntries(groupFields.map((field) => [field.id, ""])) };
     }
+    if (id === "tenantId" && String(wizardValues.tenantId ?? "").toLowerCase() !== String(value).toLowerCase()) {
+      const fields = selectedEntry?.manifest?.configuration.groups.flatMap((group) => group.fields) ?? [];
+      wizardValues = { ...wizardValues, ...Object.fromEntries(fields
+        .filter((field) => field.optionsProvider)
+        .map((field) => [field.id, field.type === "multiselect" ? [] : ""])) };
+    }
     if (
       id === "sourceMode" ||
       id === "sourcePath" ||
