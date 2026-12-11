@@ -183,7 +183,7 @@ exercise this contract offline.
 
 The project review panel can open an existing receipt for the exact saved
 target and export the validated record. The native inspector validates the
-binding, timestamp order, receipt digest and bounded schema, then returns the
+binding, timestamp order, verification and receipt digests, and bounded schema, then returns the
 historical record. It makes no Graph or deployment call and does not set a
 review decision or persist ownership. Changing project context discards the
 displayed receipt.
