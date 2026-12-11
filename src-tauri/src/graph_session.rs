@@ -1421,16 +1421,25 @@ mod tests {
     async fn application_worker_reads_exact_object_once_and_reuses_only_verified_credential() {
         use crate::application_ownership::{tests as ownership, Unknown};
 
-        for (status, mode, expected) in [
-            (200, "good", None),
-            (403, "good", Some(Unknown::AccessDenied)),
-            (302, "good", Some(Unknown::Incomplete)),
-            (200, "applicationOversizedStream", Some(Unknown::Incomplete)),
+        for (status, mode, expected, probes) in [
+            (200, "good", None, 1),
+            (200, "good", None, 2),
+            (403, "good", Some(Unknown::AccessDenied), 1),
+            (302, "good", Some(Unknown::Incomplete), 1),
+            (
+                200,
+                "applicationOversizedStream",
+                Some(Unknown::Incomplete),
+                1,
+            ),
         ] {
             let fixture = Fixture::new();
             let worker = fixture.application_worker(true).await;
             worker.authenticate().await.unwrap();
-            let verified = worker.probe().await.unwrap();
+            let mut verified = worker.probe().await.unwrap();
+            for _ in 1..probes {
+                verified = worker.probe().await.unwrap();
+            }
             let operator = verified.principal_fingerprint.unwrap();
             std::fs::write(
                 fixture.root.path().join("application.json"),
@@ -1455,7 +1464,7 @@ mod tests {
                 context.principal_fingerprint.as_deref(),
                 Some(operator.as_str())
             );
-            assert_eq!(context.verification_reads, 1);
+            assert_eq!(context.verification_reads, probes);
             let response = reply.application_read.unwrap();
             assert_eq!(response.status, status);
             assert_eq!(response.body.is_some(), status == 200 && mode == "good");
@@ -1467,16 +1476,18 @@ mod tests {
                 expected,
             );
             let calls = fixture.calls();
-            let [authenticate, probe_start, probe_end, read] = calls.as_slice() else {
-                panic!("Expected existing authentication, a probe and one application GET");
-            };
+            assert_eq!(calls.len(), 2 * probes as usize + 2);
+            let authenticate = &calls[0];
+            let read = calls.last().unwrap();
+            for probe in calls[1..calls.len() - 1].chunks_exact(2) {
+                assert_eq!(probe[0]["kind"], "protected-read-start");
+                assert_eq!(probe[1]["kind"], "protected-read-end");
+            }
             assert_eq!(authenticate["kind"], "connect");
             assert_eq!(
                 authenticate["scopes"],
                 json!(["Directory.Read.All", "Application.Read.All"])
             );
-            assert_eq!(probe_start["kind"], "protected-read-start");
-            assert_eq!(probe_end["kind"], "protected-read-end");
             assert_eq!(read["kind"], "application-read");
             assert_eq!(read["method"], "GET");
             assert_eq!(read["uri"], APPLICATION_URI);

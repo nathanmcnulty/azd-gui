@@ -35,6 +35,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
     private readonly string owner = Guid.NewGuid().ToString();
     private IAccount? selected;
     private string? lastToken;
+    private string? lastProbeToken;
     private int tokenGeneration;
     internal Control Control => JsonSerializer.Deserialize<Control>(File.ReadAllText(controlFile), Bootstrap.JsonOptions)!;
     public string ClientId => Control.Mode == "client" ? "44444444-4444-4444-8444-444444444444" : options.ClientId;
@@ -93,7 +94,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         if (request.RequestUri?.AbsolutePath.StartsWith("/v1.0/applications/", StringComparison.Ordinal) == true)
         {
             if (request.Method != HttpMethod.Get || request.Content is not null || request.Headers.Authorization?.Scheme != "Bearer" ||
-                request.Headers.Authorization.Parameter != lastToken || tokenGeneration != 2)
+                request.Headers.Authorization.Parameter != lastProbeToken || lastProbeToken != lastToken)
                 throw new InvalidOperationException("Expected the already verified credential and one bodyless GET.");
             Log(new { kind = "application-read", pid = Environment.ProcessId, uri = request.RequestUri.AbsoluteUri, method = request.Method.Method });
             var responseBody = Path.Combine(Path.GetDirectoryName(controlFile)!, "application.json");
@@ -121,6 +122,8 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
                 PrincipalFingerprint: new string('a', 64), VerificationReads: 1, PimReadsAttempted: 1, PimReadsCompleted: 1)
         }, Bootstrap.JsonOptions));
         var response = new HttpResponseMessage(control.ResponseStatus != 200 ? (HttpStatusCode)control.ResponseStatus : control.Mode == "denied" ? HttpStatusCode.Forbidden : control.Mode == "redirect" ? HttpStatusCode.Found : HttpStatusCode.OK);
+        if (response.IsSuccessStatusCode && request.RequestUri.AbsoluteUri == options.ProbeUri)
+            lastProbeToken = request.Headers.Authorization!.Parameter;
         if (control.Mode is "pim" or "pilot")
         {
             var fixtures = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "responses.json")))!;
