@@ -2,18 +2,21 @@
   import { onDestroy } from "svelte";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
-  import { getProjectComponentProvenance, getTemplateComponentProvenance } from "../lib/bridge";
+  import { getProjectComponentProvenance, getTemplateComponentProvenance, openExternalUrl } from "../lib/bridge";
+  import { reviewedCatalogComponentSnapshot } from "../lib/catalog-component-locks";
   import { checkComponentUpdates, type ComponentUpdates } from "../lib/component-updates";
   import { componentReasonText, componentStatusLabels, type ComponentProvenanceRead } from "../lib/component-provenance";
-  import type { LocalSourceBinding, ProjectSummary } from "../lib/types";
+  import type { CatalogEntry, LocalSourceBinding, ProjectSummary } from "../lib/types";
 
   export let project: ProjectSummary | undefined = undefined;
+  export let projectEntry: CatalogEntry | undefined = undefined;
   export let template: LocalSourceBinding | undefined = undefined;
   const absent: ComponentProvenanceRead = { state: "notFound", unknownMetadata: false, components: [] };
   let result = absent;
   let loading = false;
   let request = 0;
   let currentSource = "";
+  let failedGuideFor: string | undefined;
   let updates: ComponentUpdates | null = null;
   let checking = false;
   let updateRequest = 0;
@@ -65,6 +68,21 @@
     }
   }
 
+  async function openUpdateGuide() {
+    const url = guideUrl;
+    const source = sourceKey;
+    if (!url || loading) return;
+    failedGuideFor = undefined;
+    try {
+      await openExternalUrl(url);
+    } catch {
+      if (guideUrl === url && sourceKey === source) failedGuideFor = source;
+    }
+  }
+
+  $: guideUrl = !template && projectEntry && project?.templateId === projectEntry.id
+    && project.revision === projectEntry.commit && result.state === "available" && result.components.length > 0
+    ? reviewedCatalogComponentSnapshot(projectEntry)?.updateGuideUrl : undefined;
   $: sourceKey = template ? template.sourcePath + "|" + template.contentDigest : project?.path ?? "";
   $: if (sourceKey !== currentSource) void refresh(sourceKey, project?.path ?? "", template);
   onDestroy(() => { request += 1; updateRequest += 1; clearTimeout(expiry); });
@@ -144,7 +162,13 @@
         </article>
       {/each}
     {/if}
+    {#if guideUrl && failedGuideFor === sourceKey}
+      <p class="callout warning" role="alert">Could not open the update guide.</p>
+    {/if}
     <div class="project-deployment-actions">
+      {#if guideUrl}
+        <button class="secondary compact" disabled={loading} on:click={openUpdateGuide}>Open update guide</button>
+      {/if}
       {#if result.state === "available" && result.components.length}
         <button class="secondary compact" disabled={checking || loading} on:click={() => refresh(sourceKey, project?.path ?? "", template, true)}><Icon name="refresh" size={14} /> Check for updates</button>
       {/if}

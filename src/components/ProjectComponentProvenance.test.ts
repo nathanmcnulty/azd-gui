@@ -1,18 +1,21 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ProjectComponentProvenance from "./ProjectComponentProvenance.svelte";
+import type { CatalogEntry } from "../lib/types";
 import type { ComponentUpdates } from "../lib/component-updates";
 import type { ComponentProvenanceRead, ComponentStatus } from "../lib/component-provenance";
 
 const readComponents = vi.hoisted(() => vi.fn());
 const readTemplateComponents = vi.hoisted(() => vi.fn());
+const openExternalUrl = vi.hoisted(() => vi.fn());
 vi.mock("../lib/bridge", () => ({
   getProjectComponentProvenance: readComponents,
-  getTemplateComponentProvenance: readTemplateComponents
+  getTemplateComponentProvenance: readTemplateComponents,
+  openExternalUrl
 }));
 const readUpdates = vi.hoisted(() => vi.fn().mockResolvedValue({ state: "unavailable", checkedAt: null, updates: [] }));
 vi.mock("../lib/component-updates", () => ({ checkComponentUpdates: readUpdates }));
-afterEach(() => { cleanup(); readComponents.mockReset(); readTemplateComponents.mockReset(); readUpdates.mockClear(); });
+afterEach(() => { cleanup(); readComponents.mockReset(); readTemplateComponents.mockReset(); openExternalUrl.mockReset(); readUpdates.mockClear(); });
 
 const project = { id: "sample", name: "Sample", path: "C:\\Projects\\sample", environment: "dev", state: "ready" } as const;
 const absent: ComponentProvenanceRead = { state: "notFound", unknownMetadata: false, components: [] };
@@ -23,7 +26,48 @@ const result = (status: ComponentStatus = "verified"): ComponentProvenanceRead =
     files: [{ source: "components/engine.psm1", target: "scripts/vendor/engine.psm1", sha256: "a".repeat(64), status }] }]
 });
 
+const pimEntry = {
+  id: "pim-pilot", source: "bundled", trusted: true,
+  repository: "https://github.com/nathanmcnulty/azd-pim",
+  commit: "48bdbadb6a02c06fb4144e616ed9562b905b36ec"
+} as CatalogEntry;
+const pimProject = { ...project, templateId: pimEntry.id, revision: pimEntry.commit };
+
 describe("local component provenance", () => {
+  it("opens only the reviewed guide and leaves modified managed files visible", async () => {
+    readComponents.mockResolvedValue(result("modified"));
+    openExternalUrl.mockResolvedValue(undefined);
+    render(ProjectComponentProvenance, { project: pimProject, projectEntry: pimEntry });
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByRole("button", { name: "Open update guide" }));
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(
+      "https://github.com/nathanmcnulty/azd-pim/blob/9fd616afe7b278df7a91faa015b6cb6bb32d57dc/docs/component-updates.md"
+    );
+    expect(screen.getAllByText("Modified")).toHaveLength(2);
+    expect(readComponents).toHaveBeenCalledExactlyOnceWith(pimProject.path);
+  });
+
+  it.each([
+    { project: { ...pimProject, revision: "b".repeat(40) }, projectEntry: pimEntry },
+    { project: pimProject, projectEntry: { ...pimEntry, trusted: false } },
+    { project: pimProject, projectEntry: { ...pimEntry, repository: "https://example.org/azd-pim" } }
+  ])("omits the guide for a different or untrusted source", async (props) => {
+    readComponents.mockResolvedValue(result());
+    render(ProjectComponentProvenance, props);
+    await screen.findByRole("article", { name: "Component deployment-validation" });
+    expect(screen.queryByRole("button", { name: "Open update guide" })).not.toBeInTheDocument();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("reports a browser failure without exposing the underlying error", async () => {
+    readComponents.mockResolvedValue(result());
+    openExternalUrl.mockRejectedValue(new Error("private browser detail"));
+    render(ProjectComponentProvenance, { project: pimProject, projectEntry: pimEntry });
+    await fireEvent.click(await screen.findByRole("button", { name: "Open update guide" }));
+    expect(await screen.findByText("Could not open the update guide.")).toBeInTheDocument();
+    expect(screen.queryByText("private browser detail")).not.toBeInTheDocument();
+  });
+
   it("adds no visible panel when the optional lock is absent", async () => {
     readComponents.mockResolvedValue(absent);
     const view = render(ProjectComponentProvenance, { project });

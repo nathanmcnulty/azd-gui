@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
-const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+const native = vi.hoisted(() => ({ invoke: vi.fn(), openUrl: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, isTauri: () => true }));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: native.openUrl }));
 vi.mock('./lib/bridge', async original => {
  const bridge=await original<typeof import('./lib/bridge')>();
  const {mockBootstrap}=await import('./lib/mock-data');
@@ -51,4 +52,62 @@ it('opens deployment-check and shows the native saved target even when generic e
  const run=screen.getByText('Run read-only validation');await waitFor(()=>expect(run).toBeEnabled());await fireEvent.click(run);
  expect(native.invoke).toHaveBeenCalledWith('start_project_verification',{projectPath:'C:/private-check',environment:'dev',expectedTargetDigest:'reviewed-target'});
  expect(native.invoke.mock.calls.some(([name])=>/get_project_state|request.*session|start_azd_operation|request_execution_approval/.test(name))).toBe(false);
+});
+
+function mockRegisteredPimGuideLookup(lookup: () => Promise<null>) {
+  native.openUrl.mockResolvedValue(undefined);
+  native.invoke.mockImplementation(async command => {
+    if (command === 'get_project_template') return lookup();
+    if (command === 'get_project_component_provenance') return {
+      state: 'available', manifestVersion: '1.0', unknownMetadata: false,
+      components: [{
+        id: 'deployment-validation', version: '2.0.0', sourceRepository: 'https://example.org/untrusted-source',
+        sourceRevision: 'b'.repeat(40), files: [], status: 'modified', unknownMetadata: false
+      }]
+    };
+    if (command === 'check_component_updates') return { state: 'unavailable', updates: [] };
+    return null;
+  });
+}
+
+it('opens the fixed component guide from a registered PIM project without a saved template snapshot', async () => {
+  mockRegisteredPimGuideLookup(async () => null);
+
+  render(App);
+  await fireEvent.click(await screen.findByRole('button', { name: /Saved PIM project/ }));
+  const guide = await screen.findByRole('button', { name: 'Open update guide' });
+  expect(native.openUrl).not.toHaveBeenCalled();
+  await fireEvent.click(guide);
+
+  expect(native.openUrl).toHaveBeenCalledExactlyOnceWith(
+    'https://github.com/nathanmcnulty/azd-pim/blob/9fd616afe7b278df7a91faa015b6cb6bb32d57dc/docs/component-updates.md'
+  );
+  expect(screen.getByText('Modified')).toBeInTheDocument();
+  expect(native.invoke).toHaveBeenCalledWith('get_project_template', { projectPath: 'C:/private-pilot' });
+  expect(native.invoke.mock.calls.every(([name]) => [
+    'get_project_template', 'get_project_component_provenance', 'check_component_updates', 'inspect_pim_pilot', 'dispose_graph_session'
+  ].includes(name))).toBe(true);
+});
+
+it('waits for the native template lookup before offering the installed PIM guide', async () => {
+  let complete!: (result: null) => void;
+  const pending = new Promise<null>(resolve => { complete = resolve; });
+  mockRegisteredPimGuideLookup(() => pending);
+  render(App);
+  await fireEvent.click(await screen.findByRole('button', { name: /Saved PIM project/ }));
+  await screen.findByText('Modified');
+  expect(screen.queryByRole('button', { name: 'Open update guide' })).not.toBeInTheDocument();
+
+  complete(null);
+  expect(await screen.findByRole('button', { name: 'Open update guide' })).toBeInTheDocument();
+  expect(native.openUrl).not.toHaveBeenCalled();
+});
+
+it('withholds the guide when native code cannot verify the saved template', async () => {
+  mockRegisteredPimGuideLookup(async () => { throw new Error('Saved template contract is invalid.'); });
+  render(App);
+  await fireEvent.click(await screen.findByRole('button', { name: /Saved PIM project/ }));
+  await screen.findByText('Modified');
+  expect(screen.queryByRole('button', { name: 'Open update guide' })).not.toBeInTheDocument();
+  expect(native.openUrl).not.toHaveBeenCalled();
 });
