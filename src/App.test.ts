@@ -49,13 +49,21 @@ describe("desktop experience", () => {
     const maester = data.catalog.entries.find((entry) => entry.id === "maester-automation")!;
     const card = (await screen.findByRole("heading", { name: maester.title })).closest("article")!;
     const source = within(card).getByText("Source and execution requirements");
+    const disclosure = source.closest("details")!;
+    expect(disclosure).not.toHaveAttribute("open");
     await fireEvent.click(source);
+    expect(disclosure).toHaveAttribute("open");
     expect(within(card).getByText(maester.repository)).toBeInTheDocument();
     expect(within(card).getByText(maester.commit)).toBeInTheDocument();
     expect(within(card).getByText(maester.subdirectory!)).toBeInTheDocument();
     expect(within(card).getByText("External terminal required by the template contract")).toBeInTheDocument();
-    expect(screen.getByText("Native PIM workflow")).toBeInTheDocument();
-    expect(screen.getAllByText("No external terminal requirement in the contract. Review lifecycle hooks before execution.").length).toBeGreaterThan(0);
+    const pim = data.catalog.entries.find((entry) => entry.id === "pim-pilot")!;
+    const pimCard = screen.getByRole("heading", { name: pim.title }).closest("article")!;
+    expect(within(pimCard).getByText("Native PIM workflow")).toBeInTheDocument();
+
+    const noninteractive = data.catalog.entries.find((entry) => entry.id !== "pim-pilot" && entry.manifest && !entry.manifest.requiresInteractiveTerminal)!;
+    const noninteractiveCard = screen.getByRole("heading", { name: noninteractive.title }).closest("article")!;
+    expect(within(noninteractiveCard).getByText("No external terminal requirement in the contract. Review lifecycle hooks before execution.")).toBeInTheDocument();
   });
 
   it("keeps optional modules out of the home CLI count", async () => {
