@@ -106,8 +106,11 @@ the enabled and disabled snapshots with the other choices, target, and
 reviewed contract held fixed. It lists scopes added to or omitted from the
 effective request and registered checks added when enabled. Existing consent
 is unaffected. A feature with no modeled scope delta can still require
-permissions. The requirement snapshot has no typed roles or grant inventory,
-so the advisory shows both as unknown.
+permissions. For the exact bundled Maester Automation revision, the advisory
+also lists source-reviewed incremental roles, their principals and supported
+scope descriptions. It explains when role evidence is unavailable for another
+template, revision, or contract. The role descriptions and receipt history
+provide no evidence of granted permissions.
 
 If the wizard points to a registered project, the advisory can show historical
 receipt context from the same fixed, bounded native reader used by the project

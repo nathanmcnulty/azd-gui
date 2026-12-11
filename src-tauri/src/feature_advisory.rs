@@ -61,6 +61,7 @@ pub struct FeatureDelta {
     pub added_scopes: Vec<FeatureScope>,
     pub removed_scopes: Vec<FeatureScope>,
     pub added_checks: Vec<PermissionCheck>,
+    pub added_roles: Vec<FeatureRole>,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,6 +69,89 @@ pub struct FeatureDelta {
 pub struct FeatureScope {
     pub provider: String,
     pub scope: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureRole {
+    pub authority: &'static str,
+    pub name: &'static str,
+    pub principal: &'static str,
+    pub scope: &'static str,
+    pub source_path: &'static str,
+}
+
+fn reviewed_role_delta(
+    contract: &ProjectTemplateSnapshot,
+    field_id: &str,
+    variable: &str,
+) -> AppResult<Vec<FeatureRole>> {
+    const PIN: &str = "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff";
+    const PRINCIPAL: &str = "Automation account managed identity";
+    const SETUP: &str = "automation-account/scripts/Setup-PostDeploy.ps1";
+    let entry = &contract.entry;
+    if entry.id != "maester-automation"
+        || entry.commit != PIN
+        || entry.repository != "https://github.com/nathanmcnulty/azd-maester"
+        || entry.subdirectory.as_deref() != Some("automation-account")
+        || entry.source.as_deref() != Some("bundled")
+        || !entry.trusted
+    {
+        return Ok(vec![]);
+    }
+    let bundled = ProjectTemplateSnapshot::new(crate::catalog::entry_by_id("maester-automation")?)?;
+    if contract.digest != bundled.digest {
+        return Ok(vec![]);
+    }
+
+    // These source-reviewed declarations describe the template's requested roles.
+    // Neither catalog input nor receipt contents can supply role data.
+    let role = |authority, name, scope, source_path| FeatureRole {
+        authority,
+        name,
+        principal: PRINCIPAL,
+        scope,
+        source_path,
+    };
+    Ok(match (field_id, variable) {
+        ("includeWebApp", "INCLUDE_WEB_APP") => vec![role(
+            "Azure RBAC",
+            "Website Contributor",
+            "Report App Service site",
+            "automation-account/infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
+        )],
+        ("includeExchange", "INCLUDE_EXCHANGE") => vec![
+            role(
+                "Exchange application role",
+                "Exchange.ManageAsApp",
+                "Exchange Online",
+                SETUP,
+            ),
+            role(
+                "Exchange RBAC",
+                "View-Only Configuration",
+                "Exchange Online",
+                SETUP,
+            ),
+        ],
+        ("includeTeams", "INCLUDE_TEAMS") => {
+            vec![role(
+                "Entra directory role",
+                "Teams Reader",
+                "Selected tenant",
+                SETUP,
+            )]
+        }
+        ("includeAzure", "INCLUDE_AZURE") => {
+            vec![role(
+                "Azure RBAC",
+                "Reader",
+                "Selected subscription by default, or each configured Azure check scope",
+                SETUP,
+            )]
+        }
+        _ => vec![],
+    })
 }
 
 pub fn for_boolean(
@@ -91,13 +175,17 @@ pub fn for_boolean(
         .ok_or_else(|| AppError::Invalid("Select a supported Boolean feature.".into()))?;
 
     let requirements = &current.requirements;
+    let added_roles = reviewed_role_delta(contract, &field.id, &field.environment_variable)?;
     // A display-only feature may change the template's behavior even when the
     // requirement contract declares no controller for it.
     if !requirements
         .controller_values
         .contains_key(&field.environment_variable)
     {
-        return Ok(FeatureDelta::default());
+        return Ok(FeatureDelta {
+            added_roles,
+            ..FeatureDelta::default()
+        });
     }
     let mut values = requirements
         .controller_values
@@ -115,7 +203,9 @@ pub fn for_boolean(
     };
     let without = evaluate(false)?;
     let with = evaluate(true)?;
-    Ok(compare(&without, &with))
+    let mut delta = compare(&without, &with);
+    delta.added_roles = added_roles;
+    Ok(delta)
 }
 
 fn compare(without: &RequirementSnapshot, with: &RequirementSnapshot) -> FeatureDelta {
@@ -136,6 +226,7 @@ fn compare(without: &RequirementSnapshot, with: &RequirementSnapshot) -> Feature
         added_scopes: scope_difference(with, without),
         removed_scopes: scope_difference(without, with),
         added_checks,
+        added_roles: vec![],
     }
 }
 
@@ -232,5 +323,75 @@ mod tests {
         let unknown = for_boolean(&contract, &snapshot, "unmodeled").unwrap();
         assert!(unknown.added_scopes.is_empty() && unknown.added_checks.is_empty());
         assert!(for_boolean(&contract, &snapshot, "mode").is_err());
+    }
+    #[test]
+    fn shows_reviewed_role_deltas_for_each_pinned_maester_feature() {
+        let contract = ProjectTemplateSnapshot::new(
+            crate::catalog::entry_by_id("maester-automation").unwrap(),
+        )
+        .unwrap();
+        let snapshot = resolve(
+            &contract,
+            &HashMap::new(),
+            "dev",
+            ExecutionTarget {
+                tenant_id: None,
+                subscription_id: None,
+                location: None,
+                resource_group: None,
+            },
+        )
+        .unwrap();
+        for (field, roles) in [
+            ("includeWebApp", vec!["Website Contributor"]),
+            (
+                "includeExchange",
+                vec!["Exchange.ManageAsApp", "View-Only Configuration"],
+            ),
+            ("includeTeams", vec!["Teams Reader"]),
+            ("includeAzure", vec!["Reader"]),
+        ] {
+            let delta = for_boolean(&contract, &snapshot, field).unwrap();
+            assert_eq!(
+                delta
+                    .added_roles
+                    .iter()
+                    .map(|role| role.name)
+                    .collect::<Vec<_>>(),
+                roles
+            );
+            assert!(delta
+                .added_roles
+                .iter()
+                .all(|role| role.principal == "Automation account managed identity"));
+        }
+    }
+
+    #[test]
+    fn cannot_use_role_evidence_with_an_altered_manifest_or_another_revision() {
+        let entry = crate::catalog::entry_by_id("maester-automation").unwrap();
+        let mut revision = entry.clone();
+        revision.commit = "a".repeat(40);
+        let mut altered = entry;
+        altered.manifest.as_mut().unwrap().permission_checks.clear();
+        for variant in [revision, altered] {
+            let contract = ProjectTemplateSnapshot::new(variant).unwrap();
+            let snapshot = resolve(
+                &contract,
+                &HashMap::new(),
+                "dev",
+                ExecutionTarget {
+                    tenant_id: None,
+                    subscription_id: None,
+                    location: None,
+                    resource_group: None,
+                },
+            )
+            .unwrap();
+            assert!(for_boolean(&contract, &snapshot, "includeWebApp")
+                .unwrap()
+                .added_roles
+                .is_empty());
+        }
     }
 }

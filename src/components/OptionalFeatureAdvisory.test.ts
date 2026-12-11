@@ -22,11 +22,11 @@ const review = { selection, snapshot };
 const props = { field, enabled: false, review, receiptProjectPath: "/sample", contextKey: "initial" };
 const scope = { provider: "graphPowerShell", scope: "User.Read.All" };
 const current: Advisory = {
-  delta: { addedScopes: [scope], removedScopes: [], addedChecks: [] },
+  delta: { addedScopes: [scope], removedScopes: [], addedChecks: [], addedRoles: [] },
   receipt: { state: "current", mode: "enforce", generatedAt: "2026-12-11T01:00:00Z" }
 };
 const noEvidence: Advisory = {
-  delta: { addedScopes: [], removedScopes: [], addedChecks: [] }, receipt: { state: "notFound" }
+  delta: { addedScopes: [], removedScopes: [], addedChecks: [], addedRoles: [] }, receipt: { state: "notFound" }
 };
 
 async function openAdvisory() {
@@ -47,6 +47,23 @@ describe("optional feature advisory", () => {
     expect(screen.getByText(/historical deployment receipt/i)).toBeInTheDocument();
     expect(screen.getByText(/role deltas and granted permissions remain unknown/i)).toBeInTheDocument();
     expect(screen.getByText(/endpoint or recipient delivery/i)).toBeInTheDocument();
+  });
+
+  it("shows a reviewed role and its principal, scope and source separately from existing grants", async () => {
+    read.mockResolvedValue({
+      ...current,
+      delta: { ...current.delta, addedRoles: [{
+        authority: "Azure RBAC", name: "Reader", principal: "Automation account managed identity",
+        scope: "Selected subscription by default, or each configured Azure check scope", sourcePath: "automation-account/scripts/Setup-PostDeploy.ps1"
+      }] }
+    });
+    render(OptionalFeatureAdvisory, props);
+    await openAdvisory();
+    expect(await screen.findByText("Reader")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Added roles" })).toHaveTextContent("Automation account managed identity");
+    expect(screen.getByRole("list", { name: "Added roles" })).toHaveTextContent("Selected subscription by default, or each configured Azure check scope");
+    expect(screen.getByText("automation-account/scripts/Setup-PostDeploy.ps1")).toBeInTheDocument();
+    expect(screen.getByText(/other role requirements and granted permissions remain unknown/i)).toBeInTheDocument();
   });
 
   it("keeps absent scopes, unavailable roles and stale receipt evidence distinct", async () => {

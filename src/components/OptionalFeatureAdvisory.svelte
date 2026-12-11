@@ -70,6 +70,17 @@
         {/each}
       </ul>
     {/if}
+    {#if advisory.delta.addedRoles.length}
+      <p>Source-declared roles added when enabled</p>
+      <ul aria-label="Added roles">
+        {#each advisory.delta.addedRoles as role}
+          <li><strong>{role.name}</strong> · {role.authority}<br />{role.principal} · {role.scope}<br /><code>{role.sourcePath}</code></li>
+        {/each}
+      </ul>
+      <p>Any other role requirements and granted permissions remain unknown.</p>
+    {:else}
+      <p>Role deltas and granted permissions remain unknown.</p>
+    {/if}
     {#if receipt.state === "contextChanged"}
       <p>The saved receipt context is unavailable or differs from the reviewed choices.</p>
     {:else if receipt.state === "current"}
@@ -85,9 +96,9 @@
       <p>Receipt unavailable for these choices. {evidenceBindingDetail[receipt.state]}</p>
     {/if}
   {:else}
-    <p>Reviewed scope and receipt evidence is unavailable.</p>
+    <p>Reviewed scope, role, and receipt evidence is unavailable.</p>
   {/if}
-  <p>Role deltas and granted permissions remain unknown. Receipt history does not establish deployment success, feature activation, endpoint or recipient delivery, or authorization.</p>
+  <p>Receipt history does not establish deployment success, feature activation, endpoint or recipient delivery, or authorization.</p>
 </details>
 
 <style>
