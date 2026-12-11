@@ -2,6 +2,7 @@
   import { createEventDispatcher } from "svelte";
   import type { ConfigurationField, ConnectionTarget, WizardValues } from "../lib/types";
   import { acknowledgementMessage } from "../lib/acknowledgements";
+  import DynamicOptionField from "./DynamicOptionField.svelte";
   import SecurityGroupPicker from "./SecurityGroupPicker.svelte";
 
   export let field: ConfigurationField;
@@ -9,6 +10,7 @@
   export let configuredSensitive = false;
   export let acknowledgementAvailable = true;
   export let providerCount: number | undefined = undefined;
+  export let optionsTenantId: string | undefined = undefined;
   export let lookupTarget: ConnectionTarget | null = null;
 
   const dispatch = createEventDispatcher<{ change: WizardValues[string]; providerRefresh: void }>();
@@ -50,7 +52,7 @@
   }
 </script>
 
-<div class:full={field.type === "multiselect" || sensitive} class="field">
+<div class:full={field.type === "multiselect" || sensitive || Boolean(field.optionsProvider)} class="field">
   {#if field.type === "acknowledgement"}
     <label class="toggle-line card">
       <input type="checkbox" checked={value === true} disabled={!acknowledgementAvailable} required aria-required="true"
@@ -73,6 +75,9 @@
         {#if field.help}<small>{field.help}</small>{/if}
       </span>
     </label>
+  {:else if field.optionsProvider}
+    <DynamicOptionField {field} {value} tenantId={optionsTenantId ?? lookupTarget?.tenantId}
+      on:change={(event) => change(event.detail)} />
   {:else if field.type === "select"}
     <label>
       <span>{field.label}{#if field.required} <em>Required</em>{/if}</span>

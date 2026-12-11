@@ -20,6 +20,7 @@ mod inspection_yaml;
 mod local_source;
 mod manifest;
 mod models;
+mod options_provider;
 mod permissions;
 mod persistence;
 mod pim_pilot;
@@ -76,6 +77,7 @@ pub struct AppState {
     execution_approvals: execution_approval::ExecutionApprovals,
     tool_install_approvals: tools::ToolInstallApprovals,
     graph_sessions: graph_session::GraphSessions,
+    option_views: options_provider::Cache,
 }
 
 impl AppState {
@@ -712,6 +714,19 @@ where
             acknowledgement_values,
             target: Some(lifecycle_execution_target(&canonical, environment)?),
         };
+        if action != "down" {
+            if let Some(manifest) = manifest {
+                options_provider::validate_for_execution(
+                    &state.option_views,
+                    manifest,
+                    &expected.acknowledgement_values,
+                    expected
+                        .target
+                        .as_ref()
+                        .and_then(|target| target.tenant_id.as_deref()),
+                )?;
+            }
+        }
         let proofs = state.execution_approvals.consume_lifecycle(
             token,
             expected.clone(),
@@ -799,11 +814,18 @@ fn ensure_registered_project_lifecycle_contract(
     action: &str,
     snapshot: Option<&ProjectTemplateSnapshot>,
 ) -> AppResult<()> {
-    if matches!(action, "preview" | "up" | "provision" | "deploy" | "down") && snapshot.is_none() {
-        return Err(AppError::Invalid(
-            "This registered project needs a saved reviewed template contract before lifecycle actions. Refresh and inspection remain available; for an external catalog, review and add the exact recorded revision first."
-                .into(),
-        ));
+    if !matches!(action, "preview" | "up" | "provision" | "deploy" | "down") {
+        return Ok(());
+    }
+    let snapshot = snapshot.ok_or_else(|| AppError::Invalid(
+        "This registered project needs a saved reviewed template contract before lifecycle actions. Refresh and inspection remain available; for an external catalog, review and add the exact recorded revision first.".into(),
+    ))?;
+    // Down skips option membership checks for ordinary projects, but a fixture
+    // contract cannot reach the destructive confirmation or launcher.
+    if action == "down" {
+        if let Some(manifest) = &snapshot.entry.manifest {
+            options_provider::reject_fixture_execution(manifest)?;
+        }
     }
     Ok(())
 }
@@ -1530,6 +1552,15 @@ async fn refresh_pim_roles(
         .await
 }
 #[tauri::command]
+fn refresh_option_provider(
+    state: State<'_, AppState>,
+    tenant_id: String,
+    declaration: options_provider::Declaration,
+) -> options_provider::View {
+    state.option_views.refresh(&tenant_id, &declaration)
+}
+
+#[tauri::command]
 fn acknowledgement_provider_view(
     state: State<'_, AppState>,
     tenant_id: String,
@@ -1580,6 +1611,7 @@ mod requirement_snapshot_caller_tests {
             execution_approvals: execution_approval::ExecutionApprovals::default(),
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
+            option_views: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(
@@ -1617,6 +1649,85 @@ mod requirement_snapshot_caller_tests {
         std::fs::write(root.path().join("azure.yaml"), "name: requirement-test\n").unwrap();
         std::fs::write(root.path().join(".azure/dev/.env"),"MODE=enforced\nINCLUDE_AZURE=false\nAZURE_TENANT_ID=11111111-1111-4111-8111-111111111111\nAZURE_SUBSCRIPTION_ID=22222222-2222-4222-8222-222222222222\n").unwrap();
         (root, state, snapshot, path)
+    }
+
+    #[tokio::test]
+    async fn synthetic_manifest_down_reaches_neither_confirmation_nor_launcher() {
+        use std::cell::Cell;
+
+        let (root, state, prior, path) = fixture();
+        let mut entry = prior.entry;
+        let manifest: TemplateManifest = serde_json::from_str(include_str!(
+            "../../src/lib/fixtures/synthetic-options-v1.2.json"
+        ))
+        .unwrap();
+        let selection = manifest.configuration.groups[0].fields[0]
+            .options_provider
+            .clone()
+            .unwrap();
+        entry.manifest = Some(manifest);
+        let contract = ProjectTemplateSnapshot::new(entry).unwrap();
+        let project = state.database.projects().unwrap().remove(0);
+        state
+            .database
+            .save_project_template(&project, &contract)
+            .unwrap();
+        let tenant = "f1000000-0000-4000-8000-000000000001";
+        state.option_views.refresh(tenant, &selection);
+        std::fs::write(root.path().join(".azure/dev/.env"), format!(
+            "AZURE_TENANT_ID={tenant}\nAZURE_SUBSCRIPTION_ID=22222222-2222-4222-8222-222222222222\nFIXTURE_PRIMARY_ROLE_ID=f2000000-0000-4000-8000-000000000001\n"
+        )).unwrap();
+        let request = ExecutionApprovalRequest {
+            requirements: None,
+            action: "down".into(),
+            project_path: path.clone(),
+            environment: "dev".into(),
+            template_id: contract.entry.id.clone(),
+            revision: Some(contract.entry.commit.clone()),
+            snapshot_digest: Some(contract.digest),
+            source_binding: None,
+            acknowledgement_proofs: vec![],
+            acknowledgement_values: HashMap::new(),
+            target: Some(lifecycle_execution_target(Path::new(&path), "dev").unwrap()),
+        };
+        let confirmations = Cell::new(0);
+        let failed_approval =
+            request_execution_approval_with_confirmation(&state, request.clone(), |_| {
+                confirmations.set(confirmations.get() + 1);
+                true
+            })
+            .unwrap_err();
+        assert!(failed_approval
+            .to_string()
+            .contains("offline configuration only"));
+        assert_eq!(confirmations.get(), 0);
+
+        // Even a directly seeded token cannot bypass the launcher-time guard.
+        let seeded = state.execution_approvals.issue(request).unwrap();
+        let launches = Cell::new(0);
+        let probes = Cell::new(0);
+        let failed_launch = start_azd_operation_with_probe(
+            &state,
+            "down".into(),
+            path,
+            Some("dev".into()),
+            Some(seeded.token),
+            |_| async {
+                probes.set(probes.get() + 1);
+                Ok(())
+            },
+            |_, _, _| {
+                launches.set(launches.get() + 1);
+                Ok("unexpected-launch".into())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(failed_launch
+            .to_string()
+            .contains("offline configuration only"));
+        assert_eq!(probes.get(), 0);
+        assert_eq!(launches.get(), 0);
     }
 
     #[test]
@@ -2155,6 +2266,15 @@ fn prepare_approval_acknowledgements(
         ));
     }
     if let Some(manifest) = &snapshot.entry.manifest {
+        options_provider::validate_for_execution(
+            &state.option_views,
+            manifest,
+            &request.acknowledgement_values,
+            request
+                .target
+                .as_ref()
+                .and_then(|target| target.tenant_id.as_deref()),
+        )?;
         acknowledgements::validate_preparation(
             manifest,
             &request.acknowledgement_values,
@@ -2200,6 +2320,15 @@ fn lifecycle_approval_acknowledgements(
             Path::new(&request.project_path),
             &request.environment,
         )?;
+        options_provider::validate_for_execution(
+            &state.option_views,
+            &manifest,
+            &request.acknowledgement_values,
+            request
+                .target
+                .as_ref()
+                .and_then(|target| target.tenant_id.as_deref()),
+        )?;
         acknowledgements::validate(
             &manifest,
             &request.acknowledgement_values,
@@ -2224,27 +2353,16 @@ fn lifecycle_approval_acknowledgements(
 fn request_execution_approval(
     app: AppHandle,
     state: State<'_, AppState>,
-    mut request: ExecutionApprovalRequest,
+    request: ExecutionApprovalRequest,
 ) -> AppResult<ExecutionApprovalGrant> {
+    request_execution_approval_with_confirmation(state.inner(), request, |request| {
+        confirm_execution_approval(&app, request)
+    })
+}
+
+fn confirm_execution_approval(app: &AppHandle, request: &ExecutionApprovalRequest) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-    if matches!(
-        request.action.as_str(),
-        "preview" | "up" | "provision" | "deploy" | "down"
-    ) {
-        request.target = Some(lifecycle_execution_target(
-            Path::new(&request.project_path),
-            &request.environment,
-        )?);
-    }
-    let request = execution_approval::ExecutionApprovals::validate_request(request)?;
-    let mut request = validate_registered_project_approval(&state.database, request)?;
-    bind_approval_requirements(state.inner(), &mut request)?;
-    if request.action == "prepare" {
-        prepare_approval_acknowledgements(state.inner(), &mut request)?;
-    } else {
-        lifecycle_approval_acknowledgements(&state, &mut request)?;
-    }
     let destructive = request.action == "down";
     let action = if destructive {
         "delete the environment's Azure resources with azd down --force"
@@ -2285,7 +2403,7 @@ fn request_execution_approval(
         snapshot.requirements.connections.iter().map(|connection| format!("{} [{}]",connection.id,connection.scopes.join(", "))).collect::<Vec<_>>().join("; "),
         snapshot.requirements.permission_checks.iter().map(|check| check.id.as_str()).collect::<Vec<_>>().join(", "),
     )).unwrap_or_default();
-    let approved = app
+    app
         .dialog()
         .message(format!(
             "Approve once to {action}.\n\nProject: {}\nEnvironment: {}\nTemplate: {}{revision}{source_binding}{target_summary}{requirement_summary}\n\nTemplate hooks can change local files, Azure resources, or directory objects.",
@@ -2301,8 +2419,32 @@ fn request_execution_approval(
             if destructive { "Delete resources" } else { "Approve once" }.into(),
             "Cancel".into(),
         ))
-        .blocking_show();
-    if !approved {
+        .blocking_show()
+}
+
+fn request_execution_approval_with_confirmation(
+    state: &AppState,
+    mut request: ExecutionApprovalRequest,
+    confirm: impl FnOnce(&ExecutionApprovalRequest) -> bool,
+) -> AppResult<ExecutionApprovalGrant> {
+    if matches!(
+        request.action.as_str(),
+        "preview" | "up" | "provision" | "deploy" | "down"
+    ) {
+        request.target = Some(lifecycle_execution_target(
+            Path::new(&request.project_path),
+            &request.environment,
+        )?);
+    }
+    let request = execution_approval::ExecutionApprovals::validate_request(request)?;
+    let mut request = validate_registered_project_approval(&state.database, request)?;
+    bind_approval_requirements(state, &mut request)?;
+    if request.action == "prepare" {
+        prepare_approval_acknowledgements(state, &mut request)?;
+    } else {
+        lifecycle_approval_acknowledgements(state, &mut request)?;
+    }
+    if !confirm(&request) {
         return Err(AppError::Invalid(
             "Execution approval was cancelled.".into(),
         ));
@@ -2321,14 +2463,14 @@ fn request_execution_approval(
     }
     if request.action != "prepare" {
         let mut fresh = request.clone();
-        bind_approval_requirements(state.inner(), &mut fresh)?;
-        lifecycle_approval_acknowledgements(&state, &mut fresh)?;
+        bind_approval_requirements(state, &mut fresh)?;
+        lifecycle_approval_acknowledgements(state, &mut fresh)?;
         if fresh != request {
             return Err(AppError::Invalid("The saved acknowledgement context changed during approval. Review and acknowledge again.".into()));
         }
     }
     if request.action == "prepare" {
-        prepare_approval_acknowledgements(state.inner(), &mut request)?;
+        prepare_approval_acknowledgements(state, &mut request)?;
     }
     state.execution_approvals.issue(request)
 }
@@ -2715,7 +2857,14 @@ fn project_configuration_fields(
         .database
         .project_by_path(project_path)?
         .ok_or_else(|| AppError::Invalid("The project is not registered.".into()))?;
-    Ok(resolve_project_template(&state.database, &project)?
+    template_configuration_fields(state, &project)
+}
+
+fn template_configuration_fields(
+    state: &AppState,
+    project: &ProjectSummary,
+) -> AppResult<Vec<models::ConfigurationField>> {
+    Ok(resolve_project_template(&state.database, project)?
         .and_then(|snapshot| snapshot.entry.manifest)
         .map(|manifest| {
             manifest
@@ -2749,6 +2898,32 @@ async fn registered_requirement_environment_values(
                 .map(|value| (environment_variable, value.clone()))
         })
         .collect())
+}
+
+fn saved_configuration_tenant(
+    fields: &[models::ConfigurationField],
+    project: &Path,
+    environment: &str,
+) -> Option<ProjectEnvironmentValue> {
+    if !fields
+        .iter()
+        .any(|field| field.field_type == "acknowledgement" || field.options_provider.is_some())
+    {
+        return None;
+    }
+    let tenant = read_target_values(project, environment)
+        .tenant_id
+        .and_then(|value| value.parse::<uuid::Uuid>().ok())
+        .filter(|id| !id.is_nil())
+        .map(|id| id.to_string());
+    Some(ProjectEnvironmentValue {
+        name: "AZURE_TENANT_ID".into(),
+        is_set: tenant.is_some(),
+        value: tenant,
+        sensitive: false,
+        declared: true,
+        required: false,
+    })
 }
 
 #[tauri::command]
@@ -2790,20 +2965,9 @@ async fn get_project_environment_values(
         .map(|field| field.environment_variable.clone())
         .collect::<HashSet<_>>();
     let mut values = Vec::new();
-    if fields
-        .iter()
-        .any(|field| field.field_type == "acknowledgement")
-    {
-        let tenant = read_target_values(&canonical, &environment).tenant_id;
-        declared_names.insert("AZURE_TENANT_ID".into());
-        values.push(ProjectEnvironmentValue {
-            name: "AZURE_TENANT_ID".into(),
-            is_set: tenant.is_some(),
-            value: tenant,
-            sensitive: false,
-            declared: true,
-            required: false,
-        });
+    if let Some(tenant) = saved_configuration_tenant(&fields, &canonical, &environment) {
+        declared_names.insert(tenant.name.clone());
+        values.push(tenant);
     }
     for field in fields {
         let is_set = keys.contains(&field.environment_variable);
@@ -2840,12 +3004,67 @@ async fn get_project_environment_values(
     Ok(values)
 }
 
+fn bind_tenant_option_selections(
+    fields: &[models::ConfigurationField],
+    current_tenant: Option<&str>,
+    expected_tenant: Option<&str>,
+    values: &mut Vec<(String, String)>,
+) -> AppResult<()> {
+    let provider_names: HashSet<_> = fields
+        .iter()
+        .filter(|field| field.options_provider.is_some())
+        .map(|field| field.environment_variable.as_str())
+        .collect();
+    if provider_names.is_empty() {
+        return Ok(());
+    }
+    let current_tenant = current_tenant
+        .and_then(|id| id.parse::<uuid::Uuid>().ok())
+        .filter(|id| !id.is_nil());
+    let mut tenant_changes = values.iter().filter(|(name, _)| name == "AZURE_TENANT_ID");
+    if let Some((_, new_tenant)) = tenant_changes.next() {
+        if tenant_changes.next().is_some() {
+            return Err(AppError::Invalid(
+                "Specify the environment tenant once.".into(),
+            ));
+        }
+        let tenant = new_tenant
+            .parse::<uuid::Uuid>()
+            .ok()
+            .filter(|id| !id.is_nil())
+            .ok_or_else(|| AppError::Invalid("Enter a valid environment tenant ID.".into()))?;
+        if current_tenant != Some(tenant) {
+            // Use the same azd environment write for the target and its dependent choices.
+            values.retain(|(name, _)| !provider_names.contains(name.as_str()));
+            let mut provider_names: Vec<_> = provider_names.into_iter().collect();
+            provider_names.sort_unstable();
+            values.extend(
+                provider_names
+                    .into_iter()
+                    .map(|name| (name.into(), String::new())),
+            );
+            return Ok(());
+        }
+    }
+    let writes_selections = values
+        .iter()
+        .any(|(name, value)| !value.is_empty() && provider_names.contains(name.as_str()));
+    let expected_tenant = expected_tenant.and_then(|id| id.parse::<uuid::Uuid>().ok());
+    if writes_selections && (current_tenant.is_none() || current_tenant != expected_tenant) {
+        return Err(AppError::Invalid(
+            "Reload the environment and confirm its tenant before saving option selections.".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_project_environment_values(
     state: State<'_, AppState>,
     project_path: String,
     environment: String,
     values: Vec<ProjectEnvironmentValueInput>,
+    expected_options_tenant_id: Option<String>,
 ) -> AppResult<()> {
     let _environment_lock = state.lock_environment_for_write().await;
     let _environment_change = state.operations.begin_environment_change()?;
@@ -2856,14 +3075,30 @@ async fn set_project_environment_values(
             canonical.display()
         )));
     }
+    let mut values = values
+        .into_iter()
+        .map(|value| (value.name, value.value))
+        .collect::<Vec<_>>();
+    if let Some(project) = state
+        .database
+        .project_by_path(&canonical.display().to_string())?
+    {
+        let fields = template_configuration_fields(&state, &project)?;
+        if fields.iter().any(|field| field.options_provider.is_some()) {
+            deployment::validate_environment_name(&environment)?;
+            let tenant = read_target_values(&canonical, &environment).tenant_id;
+            bind_tenant_option_selections(
+                &fields,
+                tenant.as_deref(),
+                expected_options_tenant_id.as_deref(),
+                &mut values,
+            )?;
+        }
+    }
     // A GUI edit is a new intent boundary even if the user later restores the
     // previous values. Never revive a native grant across an A -> B -> A edit.
     state.graph_sessions.invalidate();
     state.execution_approvals.clear()?;
-    let values = values
-        .into_iter()
-        .map(|value| (value.name, value.value))
-        .collect::<Vec<_>>();
     state
         .database
         .note_project_environment_edit(&canonical.display().to_string())?;
@@ -3039,6 +3274,7 @@ pub fn run() {
                 execution_approvals: execution_approval::ExecutionApprovals::default(),
                 tool_install_approvals: tools::ToolInstallApprovals::default(),
                 graph_sessions: crate::graph_session::GraphSessions::default(),
+                option_views: Default::default(),
             });
             Ok(())
         })
@@ -3089,6 +3325,7 @@ pub fn run() {
             refresh_pim_roles,
             cached_pim_roles,
             acknowledgement_provider_view,
+            refresh_option_provider,
             cancel_pim_plan,
             request_pim_plan_session,
             run_pim_plan,
@@ -3154,6 +3391,102 @@ mod component_project_tests {
 mod environment_value_tests {
     use super::dotenv_keys;
     use std::io::Write;
+
+    #[test]
+    fn saved_dynamic_select_and_multiselect_receive_only_a_validated_tenant() {
+        let manifest: super::TemplateManifest = serde_json::from_str(include_str!(
+            "../../src/lib/fixtures/synthetic-options-v1.2.json"
+        ))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let environment = root.path().join(".azure/dev");
+        std::fs::create_dir_all(&environment).unwrap();
+        let dotenv = environment.join(".env");
+        let tenant = "f1000000-0000-4000-8000-000000000001";
+        std::fs::write(
+            &dotenv,
+            format!(
+                "AZURE_TENANT_ID={}\nUNDECLARED=private\n",
+                tenant.to_uppercase()
+            ),
+        )
+        .unwrap();
+        for field in &manifest.configuration.groups[0].fields {
+            let row =
+                super::saved_configuration_tenant(std::slice::from_ref(field), root.path(), "dev")
+                    .unwrap();
+            assert_eq!(row.name, "AZURE_TENANT_ID");
+            assert_eq!(row.value.as_deref(), Some(tenant));
+            assert!(row.is_set && row.declared && !row.sensitive);
+        }
+        for invalid in ["invalid", "00000000-0000-0000-0000-000000000000"] {
+            std::fs::write(&dotenv, format!("AZURE_TENANT_ID={invalid}\n")).unwrap();
+            let row = super::saved_configuration_tenant(
+                &manifest.configuration.groups[0].fields,
+                root.path(),
+                "dev",
+            )
+            .unwrap();
+            assert!(!row.is_set && row.value.is_none());
+        }
+        assert!(super::saved_configuration_tenant(&[], root.path(), "dev").is_none());
+    }
+
+    #[test]
+    fn changing_saved_tenant_resets_provider_values_in_the_same_write() {
+        let manifest: super::TemplateManifest = serde_json::from_str(include_str!(
+            "../../src/lib/fixtures/synthetic-options-v1.2.json"
+        ))
+        .unwrap();
+        let fields = &manifest.configuration.groups[0].fields;
+        let current = "f1000000-0000-4000-8000-000000000001";
+        let other = "f1000000-0000-4000-8000-000000000002";
+        let mut same = vec![("AZURE_TENANT_ID".into(), current.to_uppercase())];
+        super::bind_tenant_option_selections(fields, Some(current), None, &mut same).unwrap();
+        assert_eq!(same.len(), 1);
+
+        let mut changed = vec![
+            ("AZURE_TENANT_ID".into(), other.into()),
+            ("FIXTURE_ROLE_IDS".into(), "old-selection".into()),
+            ("AZURE_LOCATION".into(), "westus".into()),
+        ];
+        super::bind_tenant_option_selections(fields, Some(current), None, &mut changed).unwrap();
+        assert_eq!(
+            changed,
+            vec![
+                ("AZURE_TENANT_ID".into(), other.into()),
+                ("AZURE_LOCATION".into(), "westus".into()),
+                ("FIXTURE_PRIMARY_ROLE_ID".into(), String::new()),
+                ("FIXTURE_ROLE_IDS".into(), String::new()),
+            ]
+        );
+        let mut invalid = vec![("AZURE_TENANT_ID".into(), "invalid".into())];
+        assert!(
+            super::bind_tenant_option_selections(fields, Some(current), None, &mut invalid)
+                .is_err()
+        );
+        let mut ordinary = invalid;
+        super::bind_tenant_option_selections(&[], Some(current), None, &mut ordinary).unwrap();
+        assert_eq!(ordinary.len(), 1);
+
+        let mut selection = vec![("FIXTURE_ROLE_IDS".into(), "old-selection".into())];
+        assert!(super::bind_tenant_option_selections(
+            fields,
+            Some(other),
+            Some(current),
+            &mut selection
+        )
+        .is_err());
+        assert!(
+            super::bind_tenant_option_selections(fields, Some(other), None, &mut selection)
+                .is_err()
+        );
+        super::bind_tenant_option_selections(fields, Some(current), Some(current), &mut selection)
+            .unwrap();
+        assert_eq!(selection[0].1, "old-selection");
+        selection[0].1.clear();
+        super::bind_tenant_option_selections(fields, Some(other), None, &mut selection).unwrap();
+    }
 
     #[test]
     fn reads_only_dotenv_key_names() {
@@ -3544,6 +3877,7 @@ mod draft_tests {
             execution_approvals: crate::execution_approval::ExecutionApprovals::default(),
             tool_install_approvals: crate::tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
+            option_views: Default::default(),
         };
 
         let (allowed, sensitive) = draft_keys(&state, "entra-health-monitoring").unwrap();
@@ -3596,6 +3930,7 @@ mod acknowledgement_caller_tests {
             execution_approvals: execution_approval::ExecutionApprovals::default(),
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
+            option_views: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(fixture_manifest());

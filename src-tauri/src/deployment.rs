@@ -520,6 +520,7 @@ pub async fn prepare(
         entry.as_ref().expect("resolved template").clone(),
     )?)?;
     if let Some(manifest) = entry.as_ref().and_then(|entry| entry.manifest.as_ref()) {
+        crate::options_provider::reject_fixture_execution(manifest)?;
         crate::acknowledgements::validate_preparation(
             manifest,
             &request.environment_values,

@@ -904,6 +904,12 @@
         .filter((field) => field.lookup === "securityGroup") ?? [];
       wizardValues = { ...wizardValues, ...Object.fromEntries(groupFields.map((field) => [field.id, ""])) };
     }
+    if (id === "tenantId" && String(wizardValues.tenantId ?? "").toLowerCase() !== String(value).toLowerCase()) {
+      const fields = selectedEntry?.manifest?.configuration.groups.flatMap((group) => group.fields) ?? [];
+      wizardValues = { ...wizardValues, ...Object.fromEntries(fields
+        .filter((field) => field.optionsProvider)
+        .map((field) => [field.id, field.type === "multiselect" ? [] : ""])) };
+    }
     if (
       id === "sourceMode" ||
       id === "sourcePath" ||
@@ -944,10 +950,12 @@
     addSystemLog(`Applied the '${profile.title}' template recommendation. Review the resulting choices before continuing.`, "info");
   }
 
-  function serializeConfigurationValue(value: WizardValues[string]): string {
-    if (Array.isArray(value)) return value.join(",");
+  function serializeConfigurationValue(value: WizardValues[string], field?: ConfigurationField): string {
+    if (Array.isArray(value)) {
+      return field?.optionsProvider ? value.map((id) => id.toLowerCase()).sort().join(",") : value.join(",");
+    }
     if (typeof value === "boolean") return value ? "true" : "false";
-    return value ?? "";
+    return field?.optionsProvider ? value?.toLowerCase() ?? "" : value ?? "";
   }
 
   function scheduleDraftSave() {
@@ -2040,7 +2048,12 @@
     try {
       const values = await getProjectEnvironmentValues(projectPath, environment);
       if (!isCurrent()) return;
-      const dirty = preserveEdits ? [...environmentConfigurationDirty] : [];
+      const previousTenant = projectEnvironmentValues.find((value) => value.name === "AZURE_TENANT_ID")?.value;
+      const currentTenant = values.find((value) => value.name === "AZURE_TENANT_ID")?.value;
+      const tenantChanged = previousTenant?.toLowerCase() !== currentTenant?.toLowerCase();
+      const dirty = preserveEdits ? environmentConfigurationDirty.filter((name) =>
+        !tenantChanged || !selectedProjectConfigurationFields.some((field) =>
+          field.environmentVariable === name && field.optionsProvider)) : [];
       const edits = Object.fromEntries(selectedProjectConfigurationFields
         .filter((field) => dirty.includes(field.environmentVariable))
         .map((field) => [field.id, environmentConfigurationValues[field.id]]));
@@ -2122,12 +2135,25 @@
     const values = names
       .map((name) => fields.find((field) => field.environmentVariable === name))
       .filter((field): field is ConfigurationField => Boolean(field))
-      .map((field) => ({ name: field.environmentVariable, value: serializeConfigurationValue(projectConfigurationWizardValues[field.id]) }))
+      .map((field) => ({
+        name: field.environmentVariable,
+        value: serializeConfigurationValue(projectConfigurationWizardValues[field.id], field)
+      }))
       .filter((value) => value.value !== "" || !projectEnvironmentValues.find((item) => item.name === value.name)?.sensitive);
     if (values.length === 0) return;
     environmentConfigurationBusy = true;
     environmentConfigurationError = "";
-    const write = setProjectEnvironmentValues(project.path, environment, values);
+    const writesSelections = values.some((value) => value.value && fields.some((field) =>
+      field.optionsProvider && field.environmentVariable === value.name));
+    const expectedTenant = projectEnvironmentValues.find((value) => value.name === "AZURE_TENANT_ID")?.value;
+    if (writesSelections && !expectedTenant) {
+      environmentConfigurationBusy = false;
+      environmentConfigurationError = "Set the environment tenant before saving option selections.";
+      return;
+    }
+    const write = writesSelections
+      ? setProjectEnvironmentValues(project.path, environment, values, expectedTenant)
+      : setProjectEnvironmentValues(project.path, environment, values);
     projectEnvironmentWrites.set(project.path, write);
     try {
       await write;
@@ -2136,7 +2162,8 @@
       environmentConfigurationDirty = environmentConfigurationDirty.filter((name) => {
         const saved = values.find((value) => value.name === name);
         const field = fields.find((field) => field.environmentVariable === name);
-        return !saved || !field || environmentConfigurationValues[field.id] !== saved.value;
+        return !saved || !field ||
+          serializeConfigurationValue(projectConfigurationWizardValues[field.id], field) !== saved.value;
       });
       addSystemLog(`Updated ${values.length} azd environment value${values.length === 1 ? "" : "s"}.`, "success");
       await loadEnvironmentConfiguration(project.path, environment, true);
@@ -3789,6 +3816,7 @@
                           {field}
                           value={field.type === "acknowledgement" ? projectAcknowledgements.some((proof) => proof.fieldId === field.id) && projectConfigurationWizardValues[field.id] === true : projectConfigurationWizardValues[field.id]}
                           acknowledgementAvailable={field.type !== "acknowledgement" || canAcknowledge(selectedProjectTemplate?.entry.manifest, field.id, projectConfigurationWizardValues, providerViews)}
+                          optionsTenantId={String(projectConfigurationWizardValues.tenantId || "")}
                           providerCount={field.acknowledgementProvider ? providerViews[providerKey(field.acknowledgementProvider)]?.ids.length : undefined}
                           on:providerRefresh={refreshProviderViews}
                           configuredSensitive={Boolean(projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.sensitive && projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.isSet)}
@@ -3820,6 +3848,9 @@
                     <form on:submit|preventDefault={setRawEnvironmentVariable}>
                       <label><span>Variable name</span><input bind:value={rawVariableName} on:input={() => (projectPreview = null)} required maxlength="128" pattern="[A-Z][A-Z0-9_]*" placeholder="CUSTOM_SETTING" /></label>
                       <label><span>New value</span><input bind:value={rawVariableValue} on:input={() => (projectPreview = null)} type="password" required autocomplete="new-password" placeholder="Write-only value" /></label>
+                      {#if rawVariableName.trim() === "AZURE_TENANT_ID" && selectedProjectConfigurationFields.some((field) => field.optionsProvider)}
+                        <small>Changing the tenant clears saved option selections for this environment.</small>
+                      {/if}
                       <button class="secondary" disabled={environmentConfigurationBusy || !rawVariableName.trim() || !rawVariableValue}>Set variable</button>
                       <button type="button" class="secondary" disabled={environmentConfigurationBusy || (!rawVariableName && !rawVariableValue)} on:click={discardRawVariable}>Discard variable</button>
                     </form>

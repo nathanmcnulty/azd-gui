@@ -66,6 +66,24 @@ describe("catalog contracts", () => {
   const validateManifest = ajv.compile(json("schemas/azd-gui.schema.json"));
   const validateCatalog = ajv.compile(json("schemas/azd-gui.catalog.schema.json"));
 
+  it("allows only versioned, typed synthetic option declarations", () => {
+    const fixture = json("src/lib/fixtures/synthetic-options-v1.2.json");
+    expect(validateManifest(fixture), JSON.stringify(validateManifest.errors)).toBe(true);
+    for (const [key, value] of [
+      ["type", "text"], ["sensitive", true], ["options", []], ["default", ""],
+      ["optionsProvider", { id: "entra-pim-role-definitions", parameters: { classification: "all" } }],
+      ["optionsProvider", { id: "synthetic-role-definitions", parameters: { classification: "bad" } }],
+      ["optionsProvider", { id: "synthetic-role-definitions", parameters: { classification: "all", url: "https://example.invalid" } }]
+    ] as const) {
+      const invalid = structuredClone(fixture);
+      invalid.configuration.groups[0].fields[0][key] = value;
+      expect(validateManifest(invalid), key).toBe(false);
+    }
+    expect(validateManifest({ ...fixture, schemaVersion: "1.1" })).toBe(false);
+    fixture.configuration.groups[0].condition = { field: "someField", equals: true };
+    expect(validateManifest(fixture)).toBe(false);
+  });
+
   it("validates the bundled catalog and immutable revisions", () => {
     const validate = validateCatalog;
     const catalog = json("catalog/azd-gui.catalog.json");

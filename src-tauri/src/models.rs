@@ -397,6 +397,7 @@ pub struct ConfigurationField {
     pub lookup: Option<String>,
     pub validation_message: Option<String>,
     pub acknowledgement_provider: Option<crate::acknowledgement_provider::Declaration>,
+    pub options_provider: Option<crate::options_provider::Declaration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -429,6 +430,8 @@ struct ConfigurationFieldWire {
     pub validation_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledgement_provider: Option<crate::acknowledgement_provider::Declaration>,
+    #[serde(default)]
+    pub options_provider: Option<crate::options_provider::Declaration>,
 }
 
 impl<'de> Deserialize<'de> for ConfigurationField {
@@ -486,6 +489,21 @@ impl<'de> Deserialize<'de> for ConfigurationField {
                 ));
             }
         }
+        if let Some(provider) = value.get("optionsProvider") {
+            let supported_type = matches!(
+                value.get("type").and_then(serde_json::Value::as_str),
+                Some("select" | "multiselect")
+            );
+            if !provider.is_object()
+                || !supported_type
+                || value.get("sensitive").and_then(serde_json::Value::as_bool) == Some(true)
+                || ["options", "default", "lookup", "pattern", "condition"]
+                    .iter()
+                    .any(|key| value.get(key).is_some())
+            {
+                return Err(serde::de::Error::custom("Option providers require an unconditional, non-sensitive select or multiselect without static choices."));
+            }
+        }
         let field: ConfigurationFieldWire =
             serde_json::from_value(value).map_err(serde::de::Error::custom)?;
         Ok(Self {
@@ -504,6 +522,7 @@ impl<'de> Deserialize<'de> for ConfigurationField {
             lookup: field.lookup,
             validation_message: field.validation_message,
             acknowledgement_provider: field.acknowledgement_provider,
+            options_provider: field.options_provider,
         })
     }
 }
@@ -526,16 +545,20 @@ impl Serialize for ConfigurationField {
         if self.field_type != "acknowledgement" {
             map.serialize_entry("placeholder", &self.placeholder)?;
         }
-        if self.field_type != "acknowledgement" {
+        if self.field_type != "acknowledgement" && self.options_provider.is_none() {
             map.serialize_entry("default", &self.default)?;
         }
-        if self.field_type != "acknowledgement" {
+        if self.field_type != "acknowledgement" && self.options_provider.is_none() {
             map.serialize_entry("options", &self.options)?;
         }
-        if self.field_type != "acknowledgement" {
+        if self.field_type != "acknowledgement" && self.options_provider.is_none() {
             map.serialize_entry("pattern", &self.pattern)?;
         }
-        map.serialize_entry("condition", &self.condition)?;
+        if let Some(provider) = &self.options_provider {
+            map.serialize_entry("optionsProvider", provider)?;
+        } else {
+            map.serialize_entry("condition", &self.condition)?;
+        }
         if let Some(value) = &self.lookup {
             map.serialize_entry("lookup", value)?;
         }

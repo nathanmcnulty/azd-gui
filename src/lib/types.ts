@@ -46,7 +46,7 @@ export interface ReportArtifactDeclaration {
 }
 
 export interface TemplateManifest {
-  schemaVersion: "1.0" | "1.1";
+  schemaVersion: "1.0" | "1.1" | "1.2";
   applicationOwnership?: { kind: "verifier"; provider: "entra-application-registration"; objectIdField: string; applicationIdField?: string };
   postDeployment?: { schemaVersion: "1.0"; artifacts: ReportArtifactDeclaration[] };
   minimumAzdVersion?: string;
@@ -230,7 +230,19 @@ export interface FieldOption {
   description?: string;
 }
 
+export interface OptionsProviderDeclaration {
+  id: "synthetic-role-definitions";
+  parameters: { classification: "privileged" | "lessPrivileged" | "all" };
+}
+
+export interface OptionsProviderView {
+  state: "ready" | "empty" | "partial" | "unavailable" | "error";
+  tenantId: string | null;
+  options: { value: string; label: string }[];
+}
+
 export interface ConfigurationField {
+  optionsProvider?: OptionsProviderDeclaration;
   lookup?: "securityGroup";
   validationMessage?: string;
   acknowledgementProvider?: AcknowledgementProvider;

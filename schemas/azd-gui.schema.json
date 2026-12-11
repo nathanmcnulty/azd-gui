@@ -7,7 +7,7 @@
   "required": ["schemaVersion", "prerequisites", "connections", "configuration"],
   "properties": {
     "$schema": { "type": "string" },
-    "schemaVersion": { "enum": ["1.0", "1.1"] },
+    "schemaVersion": { "enum": ["1.0", "1.1", "1.2"] },
     "minimumAzdVersion": { "type": "string" },
     "requiresInteractiveTerminal": { "type": "boolean" },
     "prerequisites": {
@@ -93,6 +93,13 @@
         { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "graphPowerShell" } } }, "minContains": 0, "maxContains": 1 }
       ]
     } } }
+  }, {
+    "if": { "properties": { "schemaVersion": { "enum": ["1.0", "1.1"] } } },
+    "then": { "properties": { "configuration": { "type": "object", "properties": {
+      "groups": { "type": "array", "items": { "type": "object", "properties": {
+        "fields": { "type": "array", "items": { "type": "object", "properties": { "optionsProvider": false } } }
+      } } }
+    } } } }
   }],
   "$defs": {
     "reportArtifact": {
@@ -276,6 +283,20 @@
             "selectedIdsField": { "type": "string", "minLength": 1 }
           }
         },
+        "optionsProvider": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "parameters"],
+          "properties": {
+            "id": { "const": "synthetic-role-definitions" },
+            "parameters": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["classification"],
+              "properties": { "classification": { "enum": ["privileged", "lessPrivileged", "all"] } }
+            }
+          }
+        },
         "placeholder": { "type": "string" },
         "default": { "type": ["string", "boolean", "array"], "items": { "type": "string" } },
         "options": { "type": "array", "items": { "$ref": "#/$defs/option" } },
@@ -286,6 +307,14 @@
         {
           "if": { "properties": { "lookup": {} }, "required": ["lookup"] },
           "then": { "properties": { "type": { "const": "entraObject" }, "sensitive": { "const": false } } }
+        },
+        {
+          "if": { "required": ["optionsProvider"], "properties": { "optionsProvider": {} } },
+          "then": { "properties": {
+            "type": { "enum": ["select", "multiselect"] },
+            "sensitive": { "const": false },
+            "options": false, "default": false, "lookup": false, "pattern": false, "condition": false
+          } }
         },
         {
           "if": { "properties": { "type": { "const": "acknowledgement" } }, "required": ["type"] },
@@ -317,7 +346,11 @@
         "description": { "type": "string" },
         "condition": { "$ref": "#/$defs/condition" },
         "fields": { "type": "array", "items": { "$ref": "#/$defs/field" }, "minItems": 1 }
-      }
+      },
+      "if": { "required": ["condition"], "properties": { "condition": {} } },
+      "then": { "properties": { "fields": { "type": "array", "items": {
+        "type": "object", "properties": { "optionsProvider": false }
+      } } } }
     },
     "recommendationProfile": {
       "type": "object",

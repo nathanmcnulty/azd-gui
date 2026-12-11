@@ -32,6 +32,14 @@ export function validateField(field: ConfigurationField, value: WizardValues[str
     return `${field.label} is required.`;
   }
   if (value == null || value === "" || (Array.isArray(value) && value.length === 0)) return null;
+  if (field.optionsProvider) {
+    const ids = field.type === "multiselect" ? (Array.isArray(value) ? value : null)
+      : typeof value === "string" ? [value] : null;
+    if (!ids || ids.length > 200 || ids.some((id) => typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(id)) || new Set(ids.map((id) => id.toLowerCase())).size !== ids.length) {
+      return `${field.label} requires unique role-definition GUIDs.`;
+    }
+    return null;
+  }
   if (field.type === "multiselect") {
     if (!Array.isArray(value)) return `${field.label} requires one or more choices.`;
     const allowed = new Set((field.options ?? []).map((option) => option.value));
@@ -110,14 +118,19 @@ export function calculateWizardPlan(
   const targetPages: WizardPage[] = [];
   for (const page of configurationPages) {
     if (!isFeaturePage(page)) { targetPages.push(page); continue; }
-    const acknowledgements = page.group!.fields.filter((field) => field.type === "acknowledgement");
-    if (!acknowledgements.length) { featurePages.push(page); continue; }
-    const choices = page.group!.fields.filter((field) => field.type !== "acknowledgement");
+    const needsTarget = (field: ConfigurationField) => field.type === "acknowledgement" || Boolean(field.optionsProvider);
+    const targetFields = page.group!.fields.filter(needsTarget);
+    if (!targetFields.length) { featurePages.push(page); continue; }
+    const choices = page.group!.fields.filter((field) => !needsTarget(field));
     const choiceIssues = choices.map((field) => validateField(field, values[field.id])).filter((issue): issue is string => issue !== null);
     featurePages.push({ ...page, group: { ...page.group!, fields: choices }, blockingIssues: choiceIssues, complete: !choiceIssues.length });
-    const issues = acknowledgements.filter((field) => !acknowledgementMatches(field, page.group!, values, acknowledgementProofs, providerViews)).map(acknowledgementMessage);
-    targetPages.push({ ...page, id: `${page.id}:acknowledgements`, title: `${page.title}: acknowledgements`,
-      group: { ...page.group!, fields: acknowledgements }, blockingIssues: issues, complete: !issues.length });
+    const issues = targetFields.map((field) => field.type === "acknowledgement"
+      ? acknowledgementMatches(field, page.group!, values, acknowledgementProofs, providerViews) ? null : acknowledgementMessage(field)
+      : validateField(field, values[field.id])).filter((issue): issue is string => issue !== null);
+    const dynamic = targetFields.some((field) => field.optionsProvider);
+    targetPages.push({ ...page, id: `${page.id}:${dynamic ? "tenant-options" : "acknowledgements"}`,
+      title: `${page.title}: ${dynamic ? "Tenant options" : "acknowledgements"}`,
+      group: { ...page.group!, fields: targetFields }, blockingIssues: issues, complete: !issues.length });
   }
   pages.push(...featurePages);
 

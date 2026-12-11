@@ -47,6 +47,8 @@ import type {
   SecurityGroupSearch,
   RequirementSelection,
   RequirementSnapshot,
+  OptionsProviderDeclaration,
+  OptionsProviderView,
   WizardValues
 } from "./types";
 
@@ -562,6 +564,11 @@ export async function getProjectDeploymentReceipt(projectPath: string): Promise<
   return invoke<DeploymentReceiptRead>("get_project_deployment_receipt", { projectPath });
 }
 
+export async function refreshOptionProvider(tenantId: string, declaration: OptionsProviderDeclaration): Promise<OptionsProviderView> {
+  if (!isTauri()) return { state: "unavailable", tenantId: null, options: [] };
+  return invoke<OptionsProviderView>("refresh_option_provider", { tenantId, declaration });
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   const parsed = new URL(url);
   if (parsed.protocol !== "https:") throw new Error("Only HTTPS links can be opened.");
@@ -650,7 +657,8 @@ export async function getProjectEnvironmentValues(
 export async function setProjectEnvironmentValues(
   projectPath: string,
   environment: string,
-  values: ProjectEnvironmentValueInput[]
+  values: ProjectEnvironmentValueInput[],
+  expectedOptionsTenantId?: string
 ): Promise<void> {
   if (!isTauri()) {
     const environmentValues =
@@ -676,7 +684,7 @@ export async function setProjectEnvironmentValues(
     previewProjectEnvironmentValues[environment] = environmentValues;
     return;
   }
-  await invoke("set_project_environment_values", { projectPath, environment, values });
+  await invoke("set_project_environment_values", { projectPath, environment, values, expectedOptionsTenantId });
 }
 
 export async function getOperationHistory(projectPath: string, environment?: string): Promise<OperationEvent[]> {

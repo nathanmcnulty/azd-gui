@@ -174,8 +174,8 @@ pub(crate) fn validate_manifest(manifest: &TemplateManifest) -> AppResult<()> {
     Ok(())
 }
 
-/// Project just the non-sensitive acknowledgement context. Native preparation and
-/// lifecycle execution use this same representation in their one-time token.
+/// Project non-sensitive acknowledgement context and reviewed option selections
+/// for the native preparation and lifecycle one-time token.
 pub(crate) fn binding_values(
     manifest: &TemplateManifest,
     supplied: &HashMap<String, Value>,
@@ -249,6 +249,7 @@ pub(crate) fn binding_values(
             }
         }
     }
+    values.extend(crate::options_provider::binding_values(manifest, supplied)?);
     Ok(values)
 }
 
@@ -257,7 +258,7 @@ pub(crate) fn saved_binding_values(
     project_path: &std::path::Path,
     environment: &str,
 ) -> AppResult<HashMap<String, Value>> {
-    if !has_acknowledgements(manifest) {
+    if !has_acknowledgements(manifest) && !crate::options_provider::has_fields(manifest) {
         return Ok(HashMap::new());
     }
     let fields = binding_values(manifest, &HashMap::new())?;
