@@ -1249,7 +1249,7 @@ describe("desktop experience", () => {
     permissionDetails.open = true;
     await fireEvent(permissionDetails, new Event("toggle"));
     expect(within(permissionDetails).getByText("Disabled and optional.")).toBeInTheDocument();
-    expect(await within(permissionDetails).findByText(/reviewed scope and receipt evidence is unavailable/i)).toBeInTheDocument();
+    expect(await within(permissionDetails).findByText(/reviewed scope, role, and receipt evidence is unavailable/i)).toBeInTheDocument();
 
   });
 

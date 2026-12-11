@@ -397,6 +397,7 @@ export interface OptionalFeatureAdvisory {
     addedScopes: { provider: string; scope: string }[];
     removedScopes: { provider: string; scope: string }[];
     addedChecks: PermissionCheck[];
+    addedRoles: { authority: string; name: string; principal: string; scope: string; sourcePath: string }[];
   };
   receipt:
     | { state: "current"; generatedAt: string; mode: "plan" | "enforce" }
