@@ -54,6 +54,9 @@ match their respective source locks byte for byte.
   these declarations when the catalog pin matches the bundled native source.
   **Open update guide** opens the azd-pim project guide in your browser. The
   guide has its own reviewed documentation revision alongside the template pin.
+  An installed project on that same reviewed pin also offers the guide from
+  **Shared components**. Review any modified or missing managed files shown
+  there before following the guide in your browser.
 
 Each snapshot applies only to its catalog entry, repository, revision and path.
 When refreshing a pin, review the new source lock before updating the snapshot

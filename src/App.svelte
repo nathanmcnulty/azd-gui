@@ -250,6 +250,7 @@
   let installingToolId: string | null = null;
   let selectedProject: ProjectSummary | null = null;
   let selectedProjectTemplate: ProjectTemplateSnapshot | null = null;
+  let nativePimTemplateAbsent = false;
   let verificationRefresh = 0;
   let applicationOwnershipRefresh = 0;
   let projectTab: "overview" | "environments" | "operations" | "resources" = "overview";
@@ -2363,6 +2364,7 @@
     selectedProject = project;
     projectAcknowledgements = [];
     selectedProjectTemplate = null;
+    nativePimTemplateAbsent = false;
     activeNav = "projects";
     environmentEditorOpen = false;
     environmentError = "";
@@ -2384,9 +2386,13 @@
     }
     projectWaitingForEnvironment = false;
     if (isPimProject(project)) {
-      const template = await getProjectTemplate(project.path).catch(() => null);
+      const lookup = await getProjectTemplate(project.path).then(
+        (template) => ({ template }),
+        () => null
+      );
       if (!isCurrent()) return;
-      selectedProjectTemplate = template;
+      selectedProjectTemplate = lookup?.template ?? null;
+      nativePimTemplateAbsent = lookup?.template === null;
       projectLoading = false;
       return;
     }
@@ -3518,8 +3524,10 @@
       <section class="page">
         {#if selectedProject && isPimProject(selectedProject, selectedProjectTemplate)}
           <button class="text-button back-link" on:click={closeProjectWorkspace}>‹ All projects</button>
+          {@const nativeProjectEntry = nativePimTemplateAbsent ? data.catalog.entries.find((entry) =>
+            entry.id === selectedProject?.templateId && entry.commit === selectedProject?.revision && entry.source === "bundled") : undefined}
           <section class="workspace-panel"><h2>Source</h2><p>Supported native PIM engine · https://github.com/nathanmcnulty/azd-pim</p><code>{selectedProject.revision}</code><p>Local project: {selectedProject.path}. Reports and checkpoints remain private in this workspace.</p></section>
-          <ProjectComponentProvenance project={selectedProject} />
+          <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry ?? nativeProjectEntry} />
           {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
             <ProjectApplicationOwnership projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
               sourceContractDigest={selectedProjectTemplate.digest} context={data.connections} />
@@ -3541,7 +3549,7 @@
               </div>
             </div>
           </div>
-          <ProjectComponentProvenance project={selectedProject} />
+          <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">
             {#each ["overview", "environments", "operations", "resources"] as tab}
               <button class:active={projectTab === tab} on:click={() => (projectTab = tab as typeof projectTab)}>{tab}</button>
