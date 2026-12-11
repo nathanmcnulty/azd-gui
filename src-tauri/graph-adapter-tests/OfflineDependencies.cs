@@ -13,8 +13,14 @@ public static class TestFactory
     {
         var options = JsonSerializer.Deserialize<SessionOptions>(bindingJson, Bootstrap.JsonOptions)!;
         var backend = new FakeMsalSession(options, controlFile);
-        return new OwnedGraphSession(options, backend, new HttpClient(new FakeHttpHandler(backend)));
+        return new OwnedGraphSession(options, backend, new HttpClient(new FakeHttpHandler(backend)), new FakeClock(backend));
     }
+}
+
+internal sealed class FakeClock(FakeMsalSession backend) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() =>
+        DateTimeOffset.UtcNow.AddHours(backend.Control.Mode == "applicationExpired" ? 1 : 0);
 }
 
 internal sealed record Control(string Account, string Mode, int DelayMs, int AuthDelayMs = 0, bool ExtraGrants = false, int ResponseStatus = 200, bool SpoofPimProgress = false,
@@ -24,14 +30,12 @@ internal sealed record Account(string Username, string Identifier, string Enviro
     public AccountId HomeAccountId => new(Identifier);
 }
 
-internal sealed class FakeMsalSession(SessionOptions options, string controlFile) : IMsalSession, IExistingGraphCredential
+internal sealed class FakeMsalSession(SessionOptions options, string controlFile) : IMsalSession
 {
     private readonly string owner = Guid.NewGuid().ToString();
     private IAccount? selected;
     private string? lastToken;
     private int tokenGeneration;
-    private AuthenticationResult? current;
-    public AuthenticationResult? Current => Control.Mode == "applicationNoCredential" ? null : current;
     internal Control Control => JsonSerializer.Deserialize<Control>(File.ReadAllText(controlFile), Bootstrap.JsonOptions)!;
     public string ClientId => Control.Mode == "client" ? "44444444-4444-4444-8444-444444444444" : options.ClientId;
     internal void Log(object value) => File.AppendAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "calls.jsonl"), JsonSerializer.Serialize(value) + "\n");
@@ -78,7 +82,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         if (control.Mode == "unrequestedApplicationGrant") grants.Add("Application.Read.All");
         if (control.Mode == "resource") grants = ["https://graph.microsoft.us/Directory.Read.All"];
         lastToken = "offline-only-token-" + owner + "-" + (++tokenGeneration);
-        return current = new AuthenticationResult(lastToken, false, control.Mode == "object" ? "different-user-object" : "synthetic-user", DateTimeOffset.UtcNow.AddMinutes(control.Mode == "cached" ? -1 : 10),
+        return new AuthenticationResult(lastToken, false, control.Mode == "object" ? "different-user-object" : "synthetic-user", DateTimeOffset.UtcNow.AddMinutes(control.Mode == "cached" ? -1 : 10),
             DateTimeOffset.UtcNow.AddMinutes(10), control.Mode == "tenant" ? "33333333-3333-4333-8333-333333333333" : options.TenantId,
             control.Mode == "appOnly" ? null! : actual, "", grants, Guid.NewGuid(), null!, "Bearer");
     }

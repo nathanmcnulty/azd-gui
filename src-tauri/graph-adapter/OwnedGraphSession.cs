@@ -46,14 +46,6 @@ internal interface IMsalSession
     Task<AuthenticationResult> RefreshAsync(string[] scopes, IAccount account, CancellationToken cancellation);
 }
 
-// A provider can supply an already-held credential only. This contract cannot
-// run MSAL, inspect a shared cache, refresh or request scopes. The production
-// MSAL session has no such capability; only the offline substitute implements it.
-internal interface IExistingGraphCredential
-{
-    AuthenticationResult? Current { get; }
-}
-
 internal sealed class MsalSession : IMsalSession
 {
     private readonly IPublicClientApplication application;
@@ -81,6 +73,7 @@ public sealed class OwnedGraphSession : IDisposable
     private readonly SessionOptions options;
     private readonly IMsalSession credential;
     private readonly HttpClient http;
+    private readonly TimeProvider clock;
     private readonly CancellationTokenSource lifetime = new();
     private IAccount? account;
     private string? principal;
@@ -88,6 +81,8 @@ public sealed class OwnedGraphSession : IDisposable
     private GraphObservation? observation;
     private bool disposed;
     private bool verified;
+    private const string ApplicationReadScope = "Application.Read.All";
+    private AuthenticationResult? applicationReadCredential;
     private readonly Dictionary<string, string> pimContinuations = new(StringComparer.Ordinal);
     private int pimReads;
     private int pimBytes;
@@ -334,11 +329,12 @@ public sealed class OwnedGraphSession : IDisposable
         AllowAutoRedirect = false, UseCookies = false, ConnectTimeout = TimeSpan.FromSeconds(10)
     })) { }
 
-    internal OwnedGraphSession(SessionOptions options, IMsalSession credential, HttpClient http)
+    internal OwnedGraphSession(SessionOptions options, IMsalSession credential, HttpClient http, TimeProvider? clock = null)
     {
         this.options = options;
         this.credential = credential;
         this.http = http;
+        this.clock = clock ?? TimeProvider.System;
         ValidateOptions();
     }
 
@@ -388,7 +384,7 @@ public sealed class OwnedGraphSession : IDisposable
             !string.Equals(result.TenantId, options.TenantId, StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrEmpty(result.Account.HomeAccountId?.Identifier) ||
             string.IsNullOrEmpty(result.UniqueId) ||
-            result.ExpiresOn <= DateTimeOffset.UtcNow.AddSeconds(30) || string.IsNullOrEmpty(result.AccessToken) ||
+            result.ExpiresOn <= clock.GetUtcNow().AddSeconds(30) || string.IsNullOrEmpty(result.AccessToken) ||
             !string.Equals(result.TokenType, "Bearer", StringComparison.OrdinalIgnoreCase))
             throw new GraphBoundaryException("GraphIdentityMismatch");
         var grants = result.Scopes.Select(scope => scope.StartsWith(options.Resource + "/", StringComparison.OrdinalIgnoreCase)
@@ -434,12 +430,17 @@ public sealed class OwnedGraphSession : IDisposable
         RequireReadSuccess(response);
         Validate(result);
         Progress("verificationCompleted", grants);
+        // Reuse only the result from the protected probe the operator already
+        // requested, and only when the selected general-purpose binding
+        // explicitly requested this scope. Never pull it from an SDK cache.
+        applicationReadCredential = options.Purpose is null
+            && options.Scopes.Contains(ApplicationReadScope, StringComparer.OrdinalIgnoreCase)
+            ? result : null;
         verified = true;
     });
 
     public string ReadApplicationJson(string tenantId, string operatorFingerprint, string objectId)
     {
-        const string scope = "Application.Read.All";
         // Keep even a maximally JSON-escaped UTF-8 body within the 64 KiB RPC frame.
         const int bodyLimit = 8192;
         string? reply = null;
@@ -450,9 +451,9 @@ public sealed class OwnedGraphSession : IDisposable
                 !string.Equals(operatorFingerprint, observation.PrincipalFingerprint, StringComparison.Ordinal) ||
                 !Guid.TryParseExact(objectId, "D", out var id) || id == Guid.Empty)
                 throw new GraphBoundaryException("GraphIdentityMismatch");
-            if (!options.Scopes.Contains(scope, StringComparer.OrdinalIgnoreCase))
+            if (!options.Scopes.Contains(ApplicationReadScope, StringComparer.OrdinalIgnoreCase))
                 throw new GraphBoundaryException("GraphDelegatedScopeMissing");
-            if (credential is not IExistingGraphCredential source || source.Current is not { } result)
+            if (applicationReadCredential is not { } result)
                 throw new GraphBoundaryException("ApplicationReadUnavailable");
             Validate(result); // Rechecks expiry, account, tenant, principal and exact grants.
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -488,6 +489,7 @@ public sealed class OwnedGraphSession : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        applicationReadCredential = null;
         lifetime.Cancel(); http.Dispose(); lifetime.Dispose();
         account = null; principal = null; approvedGrants = null; // Retain only whitelist identity/counter evidence for the terminal receipt.
         pimContinuations.Clear();

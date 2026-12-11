@@ -64,11 +64,15 @@ configured and observed delegated scopes. It sends one GET with a ten-second
 deadline and accepts at most 8 KiB of a successful response. The native verifier
 consumes that response and exposes only the documented safe evidence.
 
-Production verification remains unavailable. The existing MSAL worker offers
-no eligible application credential without acquisition or refresh. The saved
-project also lacks an independently verified workflow hostname. A synthetic
-MSAL/HTTP fixture exercises the Windows worker and the explicit local review
-while those prerequisites remain open.
+For a general-purpose binding that explicitly requests Application.Read.All,
+the worker retains the credential it already validated through the protected
+probe. The application lookup rechecks its current validity and uses it in
+that worker, without acquisition or refresh. It clears the retained result
+when the worker closes. The PIM-specific worker purposes cannot use this path.
+
+Production review still requires a native deployment handoff that supplies an
+independently verified workflow hostname for the saved project. The synthetic
+MSAL/HTTP fixture exercises the Windows worker and the explicit local review.
 
 ## Workflow hostname producer contract
 

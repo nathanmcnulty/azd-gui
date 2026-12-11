@@ -221,8 +221,8 @@ struct Reply {
     evidence: Option<ContextEvidence>,
     #[serde(default)]
     pim_plan: Option<serde_json::Value>,
-    // The production host has no eligible no-refresh credential or reviewed
-    // workflow hostname. Only the offline harness calls this worker action.
+    // Only the offline harness calls this action until the production host
+    // admits an independently verified workflow hostname.
     #[cfg(test)]
     #[serde(default)]
     application_read: Option<ApplicationReadReply>,
@@ -1494,9 +1494,11 @@ mod tests {
             "operator",
             "missingScope",
             "extraGrant",
-            "missingCredential",
+            "changedClient",
+            "expiredCredential",
             "object",
             "endpoint",
+            "interactive",
         ] {
             let fixture = Fixture::new();
             if case == "extraGrant" {
@@ -1519,13 +1521,18 @@ mod tests {
                 "operator" => parameters["operatorFingerprint"] = json!("f".repeat(64)),
                 "object" => parameters["objectId"] = json!("00000000-0000-0000-0000-000000000000"),
                 "endpoint" => parameters["uri"] = json!("https://example.invalid/"),
-                "missingCredential" => fixture.control("applicationNoCredential", 0),
+                "changedClient" => fixture.control("client", 0),
+                "expiredCredential" => fixture.control("applicationExpired", 0),
                 _ => {}
             }
-            assert!(
-                request_application(&worker, parameters).await.is_err(),
-                "{case}"
-            );
+            let rejected = if case == "interactive" {
+                worker
+                    .request_parameters("applicationRead", true, TIMEOUT, Some(parameters))
+                    .await
+            } else {
+                request_application(&worker, parameters).await
+            };
+            assert!(rejected.is_err(), "{case}");
             assert!(
                 !fixture
                     .calls()
