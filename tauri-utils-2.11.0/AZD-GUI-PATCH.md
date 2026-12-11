@@ -1,7 +1,7 @@
-# Tauri Utils 2.10.4
+# Tauri Utils 2.11.0
 
 This is the crates.io package whose SHA-256 is
-`28d1d33d4453c5df0bf1672dbc7ada69d8ed74f56a4316d964a4aa73d4ecd3ad`.
+`4b3bb2217a2c5632f25a375c305f5a1f9b3beaa7b0614a21e79f297b6b3cbc92`.
 The package manifests and source are provided under the accompanying licenses.
 The only change from that archive is to build serde_with with its macros
 feature and without its default features in the Cargo manifest. Tauri Utils
