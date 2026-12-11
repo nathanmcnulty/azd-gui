@@ -657,7 +657,8 @@ export async function getProjectEnvironmentValues(
 export async function setProjectEnvironmentValues(
   projectPath: string,
   environment: string,
-  values: ProjectEnvironmentValueInput[]
+  values: ProjectEnvironmentValueInput[],
+  expectedOptionsTenantId?: string
 ): Promise<void> {
   if (!isTauri()) {
     const environmentValues =
@@ -683,7 +684,7 @@ export async function setProjectEnvironmentValues(
     previewProjectEnvironmentValues[environment] = environmentValues;
     return;
   }
-  await invoke("set_project_environment_values", { projectPath, environment, values });
+  await invoke("set_project_environment_values", { projectPath, environment, values, expectedOptionsTenantId });
 }
 
 export async function getOperationHistory(projectPath: string, environment?: string): Promise<OperationEvent[]> {

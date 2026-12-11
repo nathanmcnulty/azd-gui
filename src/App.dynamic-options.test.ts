@@ -156,5 +156,6 @@ it("discards unsaved provider IDs when the saved environment tenant changes and 
   await fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
   await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
   expect(write.mock.calls[1][2]).toEqual([{ name: "FIXTURE_ROLE_IDS", value: option.value + "," + second }]);
+  expect(write.mock.calls[1][3]).toBe(otherTenant);
   expect(await screen.findByRole("button", { name: "Save configuration" })).toBeDisabled();
 });

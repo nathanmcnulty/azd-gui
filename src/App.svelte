@@ -2143,7 +2143,17 @@
     if (values.length === 0) return;
     environmentConfigurationBusy = true;
     environmentConfigurationError = "";
-    const write = setProjectEnvironmentValues(project.path, environment, values);
+    const writesSelections = values.some((value) => value.value && fields.some((field) =>
+      field.optionsProvider && field.environmentVariable === value.name));
+    const expectedTenant = projectEnvironmentValues.find((value) => value.name === "AZURE_TENANT_ID")?.value;
+    if (writesSelections && !expectedTenant) {
+      environmentConfigurationBusy = false;
+      environmentConfigurationError = "Set the environment tenant before saving option selections.";
+      return;
+    }
+    const write = writesSelections
+      ? setProjectEnvironmentValues(project.path, environment, values, expectedTenant)
+      : setProjectEnvironmentValues(project.path, environment, values);
     projectEnvironmentWrites.set(project.path, write);
     try {
       await write;

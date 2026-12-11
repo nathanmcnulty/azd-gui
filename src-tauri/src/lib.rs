@@ -2857,7 +2857,14 @@ fn project_configuration_fields(
         .database
         .project_by_path(project_path)?
         .ok_or_else(|| AppError::Invalid("The project is not registered.".into()))?;
-    Ok(resolve_project_template(&state.database, &project)?
+    template_configuration_fields(state, &project)
+}
+
+fn template_configuration_fields(
+    state: &AppState,
+    project: &ProjectSummary,
+) -> AppResult<Vec<models::ConfigurationField>> {
+    Ok(resolve_project_template(&state.database, project)?
         .and_then(|snapshot| snapshot.entry.manifest)
         .map(|manifest| {
             manifest
@@ -2997,9 +3004,10 @@ async fn get_project_environment_values(
     Ok(values)
 }
 
-fn reset_tenant_option_selections(
+fn bind_tenant_option_selections(
     fields: &[models::ConfigurationField],
     current_tenant: Option<&str>,
+    expected_tenant: Option<&str>,
     values: &mut Vec<(String, String)>,
 ) -> AppResult<()> {
     let provider_names: HashSet<_> = fields
@@ -3010,32 +3018,43 @@ fn reset_tenant_option_selections(
     if provider_names.is_empty() {
         return Ok(());
     }
+    let current_tenant = current_tenant
+        .and_then(|id| id.parse::<uuid::Uuid>().ok())
+        .filter(|id| !id.is_nil());
     let mut tenant_changes = values.iter().filter(|(name, _)| name == "AZURE_TENANT_ID");
-    let Some((_, new_tenant)) = tenant_changes.next() else {
-        return Ok(());
-    };
-    if tenant_changes.next().is_some() {
+    if let Some((_, new_tenant)) = tenant_changes.next() {
+        if tenant_changes.next().is_some() {
+            return Err(AppError::Invalid(
+                "Specify the environment tenant once.".into(),
+            ));
+        }
+        let tenant = new_tenant
+            .parse::<uuid::Uuid>()
+            .ok()
+            .filter(|id| !id.is_nil())
+            .ok_or_else(|| AppError::Invalid("Enter a valid environment tenant ID.".into()))?;
+        if current_tenant != Some(tenant) {
+            // Use the same azd environment write for the target and its dependent choices.
+            values.retain(|(name, _)| !provider_names.contains(name.as_str()));
+            let mut provider_names: Vec<_> = provider_names.into_iter().collect();
+            provider_names.sort_unstable();
+            values.extend(
+                provider_names
+                    .into_iter()
+                    .map(|name| (name.into(), String::new())),
+            );
+            return Ok(());
+        }
+    }
+    let writes_selections = values
+        .iter()
+        .any(|(name, value)| !value.is_empty() && provider_names.contains(name.as_str()));
+    let expected_tenant = expected_tenant.and_then(|id| id.parse::<uuid::Uuid>().ok());
+    if writes_selections && (current_tenant.is_none() || current_tenant != expected_tenant) {
         return Err(AppError::Invalid(
-            "Specify the environment tenant once.".into(),
+            "Reload the environment and confirm its tenant before saving option selections.".into(),
         ));
     }
-    let tenant = new_tenant
-        .parse::<uuid::Uuid>()
-        .ok()
-        .filter(|id| !id.is_nil())
-        .ok_or_else(|| AppError::Invalid("Enter a valid environment tenant ID.".into()))?;
-    if current_tenant.and_then(|id| id.parse::<uuid::Uuid>().ok()) == Some(tenant) {
-        return Ok(());
-    }
-    // Use the same azd environment write for the target and its dependent choices.
-    values.retain(|(name, _)| !provider_names.contains(name.as_str()));
-    let mut provider_names: Vec<_> = provider_names.into_iter().collect();
-    provider_names.sort_unstable();
-    values.extend(
-        provider_names
-            .into_iter()
-            .map(|name| (name.into(), String::new())),
-    );
     Ok(())
 }
 
@@ -3045,6 +3064,7 @@ async fn set_project_environment_values(
     project_path: String,
     environment: String,
     values: Vec<ProjectEnvironmentValueInput>,
+    expected_options_tenant_id: Option<String>,
 ) -> AppResult<()> {
     let _environment_lock = state.lock_environment_for_write().await;
     let _environment_change = state.operations.begin_environment_change()?;
@@ -3059,11 +3079,21 @@ async fn set_project_environment_values(
         .into_iter()
         .map(|value| (value.name, value.value))
         .collect::<Vec<_>>();
-    if values.iter().any(|(name, _)| name == "AZURE_TENANT_ID") {
-        deployment::validate_environment_name(&environment)?;
-        let fields = project_configuration_fields(&state, &canonical.display().to_string())?;
-        let tenant = read_target_values(&canonical, &environment).tenant_id;
-        reset_tenant_option_selections(&fields, tenant.as_deref(), &mut values)?;
+    if let Some(project) = state
+        .database
+        .project_by_path(&canonical.display().to_string())?
+    {
+        let fields = template_configuration_fields(&state, &project)?;
+        if fields.iter().any(|field| field.options_provider.is_some()) {
+            deployment::validate_environment_name(&environment)?;
+            let tenant = read_target_values(&canonical, &environment).tenant_id;
+            bind_tenant_option_selections(
+                &fields,
+                tenant.as_deref(),
+                expected_options_tenant_id.as_deref(),
+                &mut values,
+            )?;
+        }
     }
     // A GUI edit is a new intent boundary even if the user later restores the
     // previous values. Never revive a native grant across an A -> B -> A edit.
@@ -3412,7 +3442,7 @@ mod environment_value_tests {
         let current = "f1000000-0000-4000-8000-000000000001";
         let other = "f1000000-0000-4000-8000-000000000002";
         let mut same = vec![("AZURE_TENANT_ID".into(), current.to_uppercase())];
-        super::reset_tenant_option_selections(fields, Some(current), &mut same).unwrap();
+        super::bind_tenant_option_selections(fields, Some(current), None, &mut same).unwrap();
         assert_eq!(same.len(), 1);
 
         let mut changed = vec![
@@ -3420,7 +3450,7 @@ mod environment_value_tests {
             ("FIXTURE_ROLE_IDS".into(), "old-selection".into()),
             ("AZURE_LOCATION".into(), "westus".into()),
         ];
-        super::reset_tenant_option_selections(fields, Some(current), &mut changed).unwrap();
+        super::bind_tenant_option_selections(fields, Some(current), None, &mut changed).unwrap();
         assert_eq!(
             changed,
             vec![
@@ -3432,11 +3462,30 @@ mod environment_value_tests {
         );
         let mut invalid = vec![("AZURE_TENANT_ID".into(), "invalid".into())];
         assert!(
-            super::reset_tenant_option_selections(fields, Some(current), &mut invalid).is_err()
+            super::bind_tenant_option_selections(fields, Some(current), None, &mut invalid)
+                .is_err()
         );
         let mut ordinary = invalid;
-        super::reset_tenant_option_selections(&[], Some(current), &mut ordinary).unwrap();
+        super::bind_tenant_option_selections(&[], Some(current), None, &mut ordinary).unwrap();
         assert_eq!(ordinary.len(), 1);
+
+        let mut selection = vec![("FIXTURE_ROLE_IDS".into(), "old-selection".into())];
+        assert!(super::bind_tenant_option_selections(
+            fields,
+            Some(other),
+            Some(current),
+            &mut selection
+        )
+        .is_err());
+        assert!(
+            super::bind_tenant_option_selections(fields, Some(other), None, &mut selection)
+                .is_err()
+        );
+        super::bind_tenant_option_selections(fields, Some(current), Some(current), &mut selection)
+            .unwrap();
+        assert_eq!(selection[0].1, "old-selection");
+        selection[0].1.clear();
+        super::bind_tenant_option_selections(fields, Some(other), None, &mut selection).unwrap();
     }
 
     #[test]
