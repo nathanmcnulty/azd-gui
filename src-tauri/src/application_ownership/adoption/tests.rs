@@ -845,50 +845,42 @@ pub(in crate::application_ownership) async fn host_action(
     approve: bool,
     prompt: impl FnOnce(),
 ) {
-    let prior = state
-        .application_reviews
-        .0
-        .lock()
-        .unwrap()
-        .prior
-        .clone()
-        .unwrap();
-    let transport = Offline {
-        scenario: "success",
-        calls: Cell::new(0),
-        prior: &prior,
-        database_path,
-        initial: Vec::new(),
-    };
     let inputs = || {
-        fixture_assets(Path::new(
+        Some(process::tests::provision(fixture_assets(Path::new(
             &std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap(),
-        ))
+        ))))
     };
     assert!(matches!(
-        adopt_held(state, request, "forged", inputs(), &transport, |_| panic!(
-            "forged"
-        ))
-        .await,
+        adopt_held(state, request, "forged", inputs(), |_| panic!("forged")).await,
         Outcome::FailedBeforeCommit
     ));
-    let result = adopt_held(state, request, digest, inputs(), &transport, |message| {
+    let result = adopt_held(state, request, digest, inputs(), |message| {
         assert!(message.contains("Graph operator:"));
         prompt();
         approve
     })
     .await;
+    let db = Database::open(database_path).unwrap();
+    let target = registered_target(&db, &request.project_path, &request.environment).unwrap();
+    let journal = target.adoption.as_ref().unwrap();
+    assert!(journal.before.is_none() && journal.projected.is_none());
+    let path = Path::new(&request.project_path)
+        .join(".azure")
+        .join(&request.environment)
+        .join(STATE);
+    match (approve, result) {
+        (false, Outcome::Declined) => assert!(!path.exists()),
+        (true, Outcome::OwnershipRecorded { receipt }) => {
+            assert_eq!(target.object_id, receipt.application_object_id);
+            assert_eq!(uuid(&journal.operation), Some(receipt.operation_id));
+            assert_eq!(hash(&fs::read(path).unwrap()), receipt.state_sha256);
+            eprintln!("host issued one provisioned worker, verified checkpoint digest and resolved matching journal marker");
+        }
+        _ => panic!("unexpected host outcome"),
+    }
     assert!(matches!(
-        (approve, result),
-        (false, Outcome::Declined) | (true, Outcome::OwnershipRecorded { .. })
-    ));
-    assert!(matches!(
-        adopt_held(state, request, digest, inputs(), &transport, |_| panic!(
-            "replay"
-        ))
-        .await,
+        adopt_held(state, request, digest, inputs(), |_| panic!("replay")).await,
         Outcome::FailedBeforeCommit
     ));
-    assert_eq!(transport.calls.get(), usize::from(approve));
     assert!(state.application_reviews.0.lock().unwrap().held.is_none());
 }

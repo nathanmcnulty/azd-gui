@@ -10,6 +10,7 @@ use std::{io::Read, os::unix::fs::MetadataExt, time::SystemTime};
 mod checkpoint;
 mod process;
 mod protocol;
+pub(crate) use process::Provision;
 
 const STATE: &str = "azd-pim-state.json";
 // Inclusive serialized UTF-8 limit shared with the pinned native PIM entrypoint.
@@ -862,8 +863,7 @@ async fn adopt_held(
     state: &crate::AppState,
     request: &ReviewRequest,
     displayed_digest: &str,
-    assets: [Vec<u8>; 4],
-    transport: &impl Checkpoint,
+    provision: Option<Provision>,
     confirm: impl FnOnce(String) -> bool,
 ) -> Outcome {
     let review = {
@@ -889,7 +889,7 @@ async fn adopt_held(
         };
         review
     };
-    let Some(producer) = Producer::pinned(assets).filter(|_| cfg!(target_arch = "x86_64")) else {
+    let Some((producer, transport)) = provision.and_then(Provision::issue) else {
         return Outcome::FailedBeforeCommit;
     };
     transact(
@@ -897,7 +897,7 @@ async fn adopt_held(
         &state.graph_sessions,
         &review,
         &producer,
-        transport,
+        &transport,
         confirm,
     )
     .await
@@ -909,28 +909,20 @@ pub(crate) async fn adopt_existing_application(
     state: &crate::AppState,
     request: &ReviewRequest,
     displayed_digest: &str,
-    assets: [Vec<u8>; 4],
-    transport: &impl Checkpoint,
+    provision: Option<Provision>,
 ) -> Outcome {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    adopt_held(
-        state,
-        request,
-        displayed_digest,
-        assets,
-        transport,
-        |message| {
-            app.dialog()
-                .message(message)
-                .title("Confirm local application adoption")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Record explicit ownership".into(),
-                    "Cancel".into(),
-                ))
-                .blocking_show()
-        },
-    )
+    adopt_held(state, request, displayed_digest, provision, |message| {
+        app.dialog()
+            .message(message)
+            .title("Confirm local application adoption")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Record explicit ownership".into(),
+                "Cancel".into(),
+            ))
+            .blocking_show()
+    })
     .await
 }
 

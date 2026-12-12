@@ -29,12 +29,47 @@ const RUNTIME_FILES: [&str; 6] = [
     "Microsoft.CodeAnalysis.CSharp.dll",
 ];
 
-// No production constructor. A future installer must independently attest
-// the complete runtime (including Add-Type dependencies) and private scratch.
+#[path = "runtime.rs"]
+mod runtime;
+
+// Only a validated installation can issue a single-use worker. The
+// reviewed package is owned here and never reopened from project paths.
+pub(crate) struct Provision {
+    runtime: Arc<runtime::Runtime>,
+    producer: Producer,
+}
+
+impl Provision {
+    fn new(runtime: Option<Arc<runtime::Runtime>>, assets: [Vec<u8>; 4]) -> Option<Self> {
+        let runtime = runtime?;
+        runtime.check()?;
+        Some(Self {
+            runtime,
+            producer: Producer::pinned(assets)?,
+        })
+    }
+
+    pub(super) fn issue(self) -> Option<(Producer, Worker)> {
+        self.runtime.check()?;
+        Some((
+            self.producer,
+            Worker {
+                runtime: self.runtime,
+                used: AtomicBool::new(false),
+                budget: Duration::from_secs(20),
+                #[cfg(test)]
+                fixture: None,
+                #[cfg(test)]
+                pid: std::sync::atomic::AtomicU32::new(0),
+                #[cfg(test)]
+                clean_response: AtomicBool::new(false),
+            },
+        ))
+    }
+}
+
 pub(super) struct Worker {
-    runtime: PathBuf,
-    measurements: [String; RUNTIME_FILES.len()],
-    scratch: PathBuf,
+    runtime: Arc<runtime::Runtime>,
     used: AtomicBool,
     budget: Duration,
     #[cfg(test)]
@@ -51,7 +86,10 @@ fn measure(path: &Path) -> Option<String> {
         return None;
     }
     let mut bytes = Vec::new();
-    fs::File::open(path)
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
         .ok()?
         .take(meta.len() + 1)
         .read_to_end(&mut bytes)
@@ -71,25 +109,7 @@ fn stage(root: &Path, name: &str, bytes: &[u8]) -> Option<()> {
 
 impl Worker {
     fn prepare(&self, producer: &Producer, decision: &Decision) -> Option<tempfile::TempDir> {
-        if !self.runtime.is_absolute()
-            || self.runtime.canonicalize().ok()? != self.runtime
-            || !RUNTIME_FILES
-                .iter()
-                .zip(&self.measurements)
-                .all(|(name, expected)| {
-                    measure(&self.runtime.join(name)).as_ref() == Some(expected)
-                })
-        {
-            return None;
-        }
-        let scratch = self.scratch.canonicalize().ok()?;
-        if scratch.starts_with(&decision.project_root) {
-            return None;
-        }
-        let dir = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(scratch)
-            .ok()?;
+        let dir = self.runtime.workspace(Path::new(&decision.project_root))?;
         for ((name, bytes), (_, length, expected)) in producer.files().zip(ASSETS) {
             if bytes.len() != length || hash(bytes) != expected {
                 return None;
@@ -123,14 +143,15 @@ impl Worker {
         } else {
             entry
         };
-        let mut command = Command::new(self.runtime.join("pwsh"));
+        let (executable, dir) = self.runtime.launch(dir)?;
+        let mut command = Command::new(executable);
         command
             .env_clear()
-            .current_dir(dir)
-            .env("HOME", dir)
-            .env("TMPDIR", dir)
-            .env("XDG_CACHE_HOME", dir)
-            .env("DOTNET_CLI_HOME", dir)
+            .current_dir(&dir)
+            .env("HOME", &dir)
+            .env("TMPDIR", &dir)
+            .env("XDG_CACHE_HOME", &dir)
+            .env("DOTNET_CLI_HOME", &dir)
             .env("DOTNET_EnableDiagnostics", "0")
             .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
             .env("POWERSHELL_UPDATECHECK", "Off")
@@ -166,6 +187,7 @@ impl Worker {
         let remaining = self.budget.saturating_sub(start.elapsed());
         let result = timeout(remaining, async {
             tree.as_ref()?;
+            self.runtime.check()?;
             let result = exchange(
                 child.stdin.take()?,
                 child.stdout.take()?,

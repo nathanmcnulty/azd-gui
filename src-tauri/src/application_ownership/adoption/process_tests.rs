@@ -1,27 +1,16 @@
 use super::*;
-use std::{cell::Cell, sync::atomic::AtomicU32};
+use std::cell::Cell;
+
+pub(in crate::application_ownership::adoption) fn provision(assets: [Vec<u8>; 4]) -> Provision {
+    Provision::new(Some(runtime::fixture()), assets).unwrap()
+}
 
 fn worker() -> Worker {
-    // Offline fixture measurement only. No environment-selected production runtime.
-    let executable = PathBuf::from(std::env::var_os("AZD_GUI_TEST_ADOPTION_PWSH").unwrap())
-        .canonicalize()
-        .unwrap();
-    assert_eq!(executable.file_name().unwrap(), "pwsh");
-    let runtime = executable.parent().unwrap().to_owned();
-    static BASELINE: std::sync::OnceLock<[String; RUNTIME_FILES.len()]> =
-        std::sync::OnceLock::new();
-    Worker {
-        measurements: BASELINE
-            .get_or_init(|| RUNTIME_FILES.map(|name| measure(&runtime.join(name)).unwrap()))
-            .clone(),
-        runtime,
-        scratch: std::env::temp_dir(),
-        used: AtomicBool::new(false),
-        budget: Duration::from_secs(20),
-        fixture: None,
-        pid: AtomicU32::new(0),
-        clean_response: AtomicBool::new(false),
-    }
+    let path = PathBuf::from(std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap());
+    provision(ASSETS.map(|(name, _, _)| fs::read(path.join(name)).unwrap()))
+        .issue()
+        .unwrap()
+        .1
 }
 
 fn reaped(worker: &Worker) {
@@ -170,11 +159,12 @@ fn single_use_process_boundary() {
         approved: true,
     };
     let lock = Project::acquire(&decision.project_root, "dev").unwrap();
-    let mut invalid = worker();
-    invalid.measurements[0].clear();
+    let invalid = worker();
+    let mut drifted = Producer(producer.0.clone());
+    drifted.0[0][0] ^= 1;
     assert!(matches!(
         invalid.apply(
-            &producer,
+            &drifted,
             &decision,
             Uuid::new_v4(),
             &mut |_| panic!(),
