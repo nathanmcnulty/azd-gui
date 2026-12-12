@@ -581,3 +581,7 @@ pub(crate) async fn host_flow(sessions: GraphSessions) {
     assert!(!Path::new(project).join("reports").exists());
     state.graph_sessions.invalidate();
 }
+
+#[cfg(target_os = "linux")]
+#[path = "selection/typed.rs"]
+pub(crate) mod typed;

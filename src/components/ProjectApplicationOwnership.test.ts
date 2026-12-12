@@ -156,3 +156,19 @@ it("discards late and previously acknowledged results when the saved context cha
   expect(decisionButton()).toBeNull();
   expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
 });
+
+it("exposes no review or reload action without an enabled native context", async () => {
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("disabled"));
+  const gated = { ...props, requiresEnabledContext: true };
+  const view = render(ProjectApplicationOwnership, { props: gated });
+  await waitFor(() => expect(service.getProjectApplicationReviewContext).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("region", { name: "Application ownership review" })).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  await view.rerender({ ...gated, context: "enabled" });
+  await ready();
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("disabled"));
+  await view.rerender({ ...gated, context: "disabled" });
+  await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+  expect(screen.queryByText(binding.objectId)).toBeNull();
+  expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+});

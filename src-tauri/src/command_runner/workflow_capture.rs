@@ -85,8 +85,19 @@ impl CaptureInputs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReviewBinding {
+    ids: (Uuid, Uuid),
+    enabled: bool,
+    // Only matching-marker recovery may compare across switch-off.
+    except_switch: [u8; 32],
+}
+
 #[derive(PartialEq, Eq, Serialize)]
 struct SavedEnvironment {
+    // GUI-only selectors. Never flow into lifecycle CaptureInputs.
+    #[serde(skip)]
+    review: Option<ReviewBinding>,
     inputs: CaptureInputs,
     modified: SystemTime,
     digest: [u8; 32],
@@ -531,6 +542,14 @@ impl PriorTarget {
         >,
     ) -> AppResult<Self> {
         let saved = saved_environment(database, path, &context).ok_or_else(invalid)?;
+        let application = match saved.review {
+            Some(binding) if binding.enabled => binding.ids,
+            Some(_) => return Err(invalid()),
+            None => (
+                saved.inputs.application_object_id.ok_or_else(invalid)?,
+                saved.inputs.application_client_id.ok_or_else(invalid)?,
+            ),
+        };
         let workflow_id = saved.workflow_resource_id.clone().ok_or_else(invalid)?;
         if !scoped_workflow_id(&workflow_id, &context) {
             return Err(invalid());
@@ -540,10 +559,7 @@ impl PriorTarget {
             context,
             workflow_id,
             principal: saved.workflow_principal_id.ok_or_else(invalid)?,
-            application: (
-                saved.inputs.application_object_id.ok_or_else(invalid)?,
-                saved.inputs.application_client_id.ok_or_else(invalid)?,
-            ),
+            application,
             saved,
             #[cfg(test)]
             responses,
@@ -569,6 +585,10 @@ impl PriorTarget {
         (&self.workflow_id, self.principal)
     }
 
+    pub(crate) fn review_profile(&self) -> bool {
+        self.saved.review.is_some()
+    }
+
     pub(crate) fn current(
         &self,
         database: &Database,
@@ -585,12 +605,72 @@ impl PriorTarget {
             && self.context.azure_cloud.as_deref() == Some("AzureCloud")
             && self.saved.workflow_resource_id.as_ref() == Some(&self.workflow_id)
             && self.saved.workflow_principal_id == Some(self.principal)
-            && self.saved.inputs.application_object_id == Some(object)
-            && self.saved.inputs.application_client_id == client
+            && match self.saved.review {
+                Some(binding) => binding.enabled && binding.ids == self.application,
+                None => {
+                    self.saved.inputs.application_object_id == Some(object)
+                        && self.saved.inputs.application_client_id == client
+                }
+            }
             && saved_environment(database, path, &self.context).as_ref() == Some(&self.saved)
     }
 
-    async fn query(&self, _deployment: &str, spec: CommandSpec) -> AppResult<Vec<u8>> {
+    // A retained prior can only inspect the same pending operation after
+    // disabling review. Compare every saved input except the switch itself.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn recovery_current(
+        &self,
+        database: &Database,
+        path: &str,
+        environment: &str,
+        object: Uuid,
+        client: Option<Uuid>,
+    ) -> bool {
+        if self.current(database, path, environment, object, client) {
+            return true;
+        }
+        let Some(binding) = self.saved.review else {
+            return false;
+        };
+        let pair = binding.ids;
+        let Some(now) = saved_environment(database, path, &self.context) else {
+            return false;
+        };
+        self.path == path
+            && self.context.environment == environment
+            && self.application == pair
+            && pair.0 == object
+            && Some(pair.1) == client
+            && !self.principal.is_nil()
+            && self.context.azure_cloud.as_deref() == Some("AzureCloud")
+            && now.inputs.selection_revision == self.saved.inputs.selection_revision
+            && now.workflow_resource_id.as_ref() == Some(&self.workflow_id)
+            && now.workflow_principal_id == Some(self.principal)
+            && binding.enabled
+            && now.review
+                == Some(ReviewBinding {
+                    enabled: false,
+                    ..binding
+                })
+    }
+
+    async fn query(
+        &self,
+        database: &Database,
+        _deployment: &str,
+        spec: CommandSpec,
+    ) -> AppResult<Vec<u8>> {
+        if self.review_profile()
+            && !self.current(
+                database,
+                &self.path,
+                &self.context.environment,
+                self.application.0,
+                Some(self.application.1),
+            )
+        {
+            return Err(invalid());
+        }
         #[cfg(test)]
         {
             assert!(matches!(spec.executable, Executable::AzureCli));
@@ -625,24 +705,25 @@ impl PriorTarget {
         capture_arm(spec).await
     }
 
-    pub(crate) async fn read(&self, deployment: &str) -> AppResult<String> {
+    pub(crate) async fn read(&self, database: &Database, deployment: &str) -> AppResult<String> {
         let id = self.deployment_id(deployment)?;
-        let workflow = read_arm_workflow(&self.context, &id, |spec| self.query(&id, spec)).await?;
+        let workflow =
+            read_arm_workflow(&self.context, &id, |spec| self.query(database, &id, spec)).await?;
         if workflow != self.workflow_id {
             return Err(invalid());
         }
         let principal = read_workflow_principal(&self.context, &workflow, async |spec| {
-            self.query(&id, spec).await
+            self.query(database, &id, spec).await
         })
         .await?;
         if principal != self.principal {
             return Err(invalid());
         }
-        Ok(
-            read_callback(&self.context, workflow, |spec| self.query(&id, spec))
-                .await?
-                .hostname,
-        )
+        Ok(read_callback(&self.context, workflow, |spec| {
+            self.query(database, &id, spec)
+        })
+        .await?
+        .hostname)
     }
 }
 
@@ -799,7 +880,22 @@ fn saved_environment(
             None => Some(None),
         }
     };
+    use crate::application_ownership::review_profile;
+    let review = if review_profile::applies(&snapshot) {
+        let stable: BTreeMap<_, _> = entries
+            .iter()
+            .filter(|(k, _)| k.as_str() != review_profile::SWITCH)
+            .collect();
+        Some(ReviewBinding {
+            ids: review_profile::ids(&saved.values)?,
+            enabled: review_profile::enabled(&saved.values)?,
+            except_switch: Sha256::digest(serde_json::to_vec(&stable).ok()?).into(),
+        })
+    } else {
+        None
+    };
     Some(SavedEnvironment {
+        review,
         inputs: CaptureInputs {
             selection_revision,
             digest: Sha256::digest(serde_json::to_vec(&inputs).ok()?).into(),
@@ -842,6 +938,9 @@ impl Capture {
         let deployment_id = self.readback.take_locator(context)?;
         let saved = saved_environment(&persistence.database, &persistence.project_path, context)
             .ok_or_else(invalid)?;
+        if saved.review.is_some() {
+            return Err(invalid());
+        }
         // Execute the verified bytes passed by the host, away from project files.
         let assets = Arc::new(tempfile::tempdir()?);
         let mut spec = CommandSpec::new(

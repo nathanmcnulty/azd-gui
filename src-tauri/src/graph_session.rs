@@ -1652,6 +1652,44 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline typed review with synthetic authentication, Graph and ARM, real pinned PIM"]
+    async fn typed_review_uses_only_saved_gui_ids() {
+        let fixture = Fixture::new();
+        std::fs::write(
+            fixture.root.path().join("application.json"),
+            crate::application_ownership::tests::application_body().to_string(),
+        )
+        .unwrap();
+        let start = async |binding: GraphBinding| {
+            let worker = GraphWorker::spawn_with_module(
+                binding,
+                Some(&fixture.root.path().join("Fake.Graph.psm1")),
+            )
+            .await
+            .unwrap();
+            worker.authenticate().await.unwrap();
+            worker.probe().await.unwrap();
+            let sessions = GraphSessions::default();
+            sessions.replace(worker).await.unwrap();
+            sessions
+        };
+        let reads = || {
+            fixture
+                .calls()
+                .iter()
+                .filter(|c| c["kind"] == "application-read")
+                .count()
+        };
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope(
+                (),
+                crate::application_ownership::tests::selection::typed::exercise_typed(start, reads),
+            )
+            .await;
+    }
+
     const APPLICATION_TENANT: &str = "11111111-1111-4111-8111-111111111111";
     const APPLICATION_OBJECT: &str = "33333333-3333-4333-8333-333333333333";
     const APPLICATION_URI: &str = "https://graph.microsoft.com/v1.0/applications/33333333-3333-4333-8333-333333333333?$select=id,appId,signInAudience,identifierUris,api";

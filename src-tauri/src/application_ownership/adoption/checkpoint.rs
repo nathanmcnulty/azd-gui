@@ -194,3 +194,44 @@ pub(super) fn readback(bytes: &[u8]) -> Option<String> {
     }
     fingerprint(state)
 }
+
+// A matching explicit record can be reviewed. The insertion path still
+// refuses any existing application, including a matching record.
+pub(super) fn compatible(bytes: &[u8], target: &Target, host: Option<&str>) -> Option<()> {
+    if bytes.is_empty() {
+        return Some(());
+    }
+    let mut state = Node::parse(bytes)?;
+    let client = target.expected_application_id?;
+    let tenant = target.tenant_id.to_string();
+    if !matches!(state.get("tenantId"),Some(Node::Text(id)) if id==&tenant)
+        || !matches!(state.get("schemaVersion"),Some(Node::Text(v)) if v=="1.1")
+    {
+        return None;
+    }
+    let session = section(
+        section(&mut state, "optionalResources")?,
+        "sessionRevocation",
+    )?;
+    if !session
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("application"))
+    {
+        return Some(());
+    }
+    let record = session.get_mut("application")?.object()?;
+    let text = |name: &str| match record.get(name)? {
+        Node::Text(s) => Some(s.as_str()),
+        _ => None,
+    };
+    let uri = text("identifierUri")?
+        .strip_prefix("api://")?
+        .strip_suffix(&format!("/{client}"))?;
+    (text("objectId")? == target.object_id.to_string()
+        && text("clientId")? == client.to_string()
+        && text("ownershipSource")? == "explicitAdoption"
+        && text("configurationState")? == "configured"
+        && valid_endpoint_host(uri)
+        && host.is_none_or(|value| value == uri))
+    .then_some(())
+}

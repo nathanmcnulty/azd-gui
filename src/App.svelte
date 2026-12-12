@@ -3556,8 +3556,8 @@
           <section class="workspace-panel"><h2>Source</h2><p>Supported native PIM engine · https://github.com/nathanmcnulty/azd-pim</p><code>{selectedProject.revision}</code><p>Local project: {selectedProject.path}. Reports and checkpoints remain private in this workspace.</p></section>
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry ?? nativeProjectEntry} />
           {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
-            <ProjectApplicationOwnership projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
-              sourceContractDigest={selectedProjectTemplate.digest} context={data.connections} />
+            <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
+              sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} />
           {/if}
           {#key selectedProject.path}<PimPlan projects={data.projects} {selectedProject} sourceContext={selectedProjectTemplate?.digest} on:registered={registeredPilot} on:environment={pilotEnvironment} />{/key}
         {:else if selectedProject}
@@ -3601,7 +3601,7 @@
                 <ProjectVerification project={selectedProject} verificationContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate.digest]} on:finished={verificationFinished} />
               {/if}
               {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
-                <ProjectApplicationOwnership projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
+                <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
                   sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]}
                   inputsSaved={!environmentConfigurationDirty.length && !environmentConfigurationBusy && !environmentBusy} />
               {/if}

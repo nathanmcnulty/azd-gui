@@ -22,6 +22,7 @@ pub(crate) mod adoption;
 
 #[allow(dead_code)]
 pub(crate) mod admission;
+pub(crate) mod review_profile;
 use admission::PriorDeployment;
 
 const PROVIDER: &str = "entra-application-registration";
@@ -35,6 +36,8 @@ pub struct Declaration {
     object_id_field: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     application_id_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled_by: Option<String>,
 }
 
 fn invalid(message: &str) -> AppError {
@@ -112,6 +115,15 @@ fn registered_target(
     project_path: &str,
     environment: &str,
 ) -> AppResult<Target> {
+    read_target(database, project_path, environment, false)
+}
+
+fn read_target(
+    database: &Database,
+    project_path: &str,
+    environment: &str,
+    recovery: bool,
+) -> AppResult<Target> {
     let project = database
         .projects()?
         .into_iter()
@@ -134,6 +146,17 @@ fn registered_target(
         invalid("The manifest does not declare an application ownership verifier.")
     })?;
     declaration.validate(manifest)?;
+    let typed = review_profile::requires_review(&snapshot);
+    if typed {
+        review_profile::catalog(&snapshot)?;
+        snapshot.validate_binding(project.template_id.as_deref(), project.revision.as_deref())?;
+        if project.id.is_empty()
+            || Path::new(project_path).canonicalize()?.as_os_str()
+                != Path::new(project_path).as_os_str()
+        {
+            return Err(invalid("Invalid registered review path."));
+        }
+    }
     let path = Path::new(&project.path);
     let _local = crate::component_provenance::Root::open(path)
         .map_err(|_| invalid("The registered project is not a safe local folder."))?;
@@ -152,8 +175,12 @@ fn registered_target(
         object,
     ];
     keys.extend(client);
-    let saved = crate::evidence::read_environment_snapshot(path, environment, &keys)
-        .ok_or_else(|| invalid("The saved environment is unavailable."))?;
+    let saved = if typed {
+        crate::evidence::read_complete_environment_snapshot(path, environment)
+    } else {
+        crate::evidence::read_environment_snapshot(path, environment, &keys)
+    }
+    .ok_or_else(|| invalid("The saved environment is unavailable."))?;
     let environment_modified = saved
         .modified
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
@@ -185,6 +212,28 @@ fn registered_target(
     if saved.get("AZD_GUI_AZURE_CLOUD").map(String::as_str) != Some("AzureCloud") {
         return Err(invalid("Select public Azure for this verifier."));
     }
+    let inputs_digest = if typed {
+        let disabled = || invalid("Application review is disabled or the saved IDs changed.");
+        let enabled = review_profile::enabled(&saved).ok_or_else(disabled)?;
+        if !enabled && !recovery {
+            return Err(disabled());
+        }
+        let pair = review_profile::ids(&saved).ok_or_else(disabled)?;
+        if pair.0 != object_id || Some(pair.1) != expected_application_id {
+            return Err(disabled());
+        }
+        let revision = database
+            .project_selection_revision(project_path)?
+            .filter(|r| *r > 0)
+            .ok_or_else(disabled)?;
+        digest(json!([
+            project.id,
+            revision,
+            saved.iter().collect::<std::collections::BTreeMap<_, _>>()
+        ]))
+    } else {
+        digest(json!([project.id, object_id, expected_application_id]))
+    };
     let adoption = database.adoption_status(&adoption_binding(
         project_path,
         environment,
@@ -192,7 +241,7 @@ fn registered_target(
         object_id,
         expected_application_id,
     ))?;
-    Ok(Target {
+    let target = Target {
         adoption,
         tenant_id,
         subscription_id,
@@ -201,10 +250,28 @@ fn registered_target(
         resource_group: group.clone(),
         environment_modified,
         source_contract_digest: snapshot.digest,
-        inputs_digest: digest(json!([project.id, object_id, expected_application_id])),
+        inputs_digest,
         object_id,
         expected_application_id,
-    })
+    };
+    if recovery
+        && !target
+            .adoption
+            .as_ref()
+            .is_some_and(|a| a.before.is_some() && a.projected.is_some())
+    {
+        return Err(invalid("No matching pending checkpoint."));
+    }
+    if typed && !recovery {
+        #[cfg(target_os = "linux")]
+        adoption::compatible(project_path, &target, None)
+            .ok_or_else(|| invalid("Conflicting or unreadable application checkpoint."))?;
+        #[cfg(not(target_os = "linux"))]
+        return Err(invalid(
+            "Application review is unavailable on this platform.",
+        ));
+    }
+    Ok(target)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,6 +572,8 @@ impl VerificationAttempt {
 
 #[derive(Default)]
 struct ReviewState {
+    // Never consulted by selection, verification, confirmation or adoption.
+    recovery: Option<Arc<PriorDeployment>>,
     selecting: Option<Uuid>,
     reviewed: Option<Uuid>,
     held: Option<ReviewReceipt>,
@@ -515,11 +584,17 @@ struct ReviewState {
 }
 
 impl ReviewState {
+    #[cfg(target_os = "linux")]
+    fn inspection_prior(&self) -> Option<&Arc<PriorDeployment>> {
+        self.prior.as_ref().or(self.recovery.as_ref())
+    }
     fn invalidate(&mut self) {
         self.selecting = None;
         self.reviewed = None;
         self.held = None;
-        self.prior = None;
+        if let Some(prior) = self.prior.take() {
+            self.recovery = prior.review_profile().then_some(prior);
+        }
         self.in_flight = None;
         self.pending = None;
         self.revision = self.revision.wrapping_add(1);
@@ -677,7 +752,18 @@ impl Reviews {
             .lock()
             .map_err(|_| invalid("Application review is unavailable."))?;
         let target = registered_target(database, path, environment).and_then(Target::reviewable);
-        if state
+        if (state.prior.as_ref().is_some_and(|prior| {
+            prior.review_profile()
+                && !target.as_ref().is_ok_and(|t| {
+                    prior.current(
+                        database,
+                        path,
+                        environment,
+                        t.object_id,
+                        t.expected_application_id,
+                    )
+                })
+        })) || state
             .held
             .as_ref()
             .map(|receipt| &receipt.binding.target)
@@ -703,7 +789,11 @@ impl Reviews {
         state.held = None;
         state.pending = None;
         state.in_flight = None;
-        let target = resolve(state.revision)?;
+        let target = resolve(state.revision).inspect_err(|_| {
+            if state.prior.as_ref().is_some_and(|p| p.review_profile()) {
+                state.invalidate();
+            }
+        })?;
         let attempt = VerificationAttempt {
             prior: state.prior.clone(),
             id: Uuid::new_v4(),
@@ -1129,7 +1219,7 @@ async fn verify_saved_project(
     else {
         return reject(Unknown::ProviderUnavailable);
     };
-    let Ok(hostname) = prior.read().await else {
+    let Ok(hostname) = prior.read(database).await else {
         return reject(Unknown::Unavailable);
     };
     if !request.matches_prior(database, &attempt.target, &prior) {
@@ -1172,7 +1262,7 @@ async fn confirm_prior_review(
         .as_ref()
         .filter(|prior| request.matches_prior(database, &target, prior))
         .ok_or_else(changed)?;
-    if prior.read().await? != pending.endpoint_host {
+    if prior.read(database).await? != pending.endpoint_host {
         return Err(changed());
     }
     let mut state = reviews.0.lock().map_err(|_| changed())?;

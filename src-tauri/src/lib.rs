@@ -1167,6 +1167,11 @@ fn resolve_effective_requirements(
                         "Review the exact contract before resolving requirements.".into(),
                     )
                 })?;
+            if application_ownership::review_profile::requires_review(&snapshot) {
+                return Err(AppError::Invalid(
+                    "Application review requires the registered saved project.".into(),
+                ));
+            }
             (
                 snapshot,
                 environment_values.unwrap_or_default(),
@@ -1196,6 +1201,14 @@ fn resolve_effective_requirements(
                 .ok_or_else(|| {
                     AppError::Invalid("This project needs a reviewed template contract.".into())
                 })?;
+            if application_ownership::review_profile::requires_review(&snapshot) {
+                return application_ownership::review_profile::requirements(
+                    state,
+                    &path,
+                    &environment,
+                    &snapshot,
+                );
+            }
             let root = Path::new(&project.path);
             let (values, target) =
                 requirements::saved_context(snapshot.entry.manifest.as_ref(), root, &environment)?;
@@ -1420,6 +1433,15 @@ async fn request_graph_session(
     let result = async {
         state.graph_sessions.ensure_current(ticket, &worker)?;
         worker.authenticate().await?;
+        // Authentication can outlive a saved review setting. Check again
+        // before the protected probe, even for an already installed worker.
+        if snapshot
+            .requirements
+            .controller_values
+            .contains_key(application_ownership::review_profile::SWITCH)
+        {
+            selected_requirements(state.inner(), &selection, &expected_digest)?;
+        }
         state.graph_sessions.probe(&binding).await?;
         selected_requirements(state.inner(), &selection, &expected_digest)?;
         state.graph_sessions.ensure_current(ticket, &worker)?;
