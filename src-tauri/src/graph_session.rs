@@ -1576,7 +1576,7 @@ mod tests {
             assert_eq!(read["kind"], "application-read");
             assert_eq!(read["method"], "GET");
             assert_eq!(read["uri"], APPLICATION_URI);
-            assert!(calls.iter().all(|call| call["pid"] == reply.process_id));
+            assert!(calls.iter().all(|call| call["pid"] == worker.pid));
             worker.close().await;
         }
     }
