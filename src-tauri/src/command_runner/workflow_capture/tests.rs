@@ -410,13 +410,21 @@ fn callback_hostname_rejects_signed_ambiguous_or_unbounded_output() {
         valid.replace("example.logic.azure.com", "localhost"),
         valid.replace("example.logic.azure.com", "192.0.2.8"),
         valid.replace("example.logic.azure.com", "user@example.logic.azure.com"),
-        valid.replace("example.logic.azure.com", "example.logic.azure.com:443"),
+        valid.replace("example.logic.azure.com", "example.logic.azure.com:8443"),
         valid.replace("/workflows/", "/elsewhere/"),
         format!("{valid}?sig=synthetic-only"),
         format!("{valid}#fragment"),
     ] {
         let payload = json!({ "basePath": url }).to_string();
         assert!(callback_hostname(payload.as_bytes()).is_err());
+    }
+    let default_port = valid.replace("example.logic.azure.com", "example.logic.azure.com:443");
+    for url in [valid, default_port.as_str()] {
+        let projected = json!({ "basePath": url }).to_string();
+        assert_eq!(
+            callback_hostname(projected.as_bytes()).unwrap(),
+            "example.logic.azure.com"
+        );
     }
     let unexpected = json!({ "basePath": valid, "value": "not admitted" }).to_string();
     assert!(callback_hostname(unexpected.as_bytes()).is_err());

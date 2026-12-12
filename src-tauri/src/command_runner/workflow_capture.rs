@@ -359,7 +359,10 @@ fn callback_hostname(response: &[u8]) -> AppResult<String> {
         .ok_or_else(invalid)?;
     let url = reqwest::Url::parse(&path.base_path).map_err(|_| invalid())?;
     let hostname = url.domain().ok_or_else(invalid)?;
-    if !authority.eq_ignore_ascii_case(hostname)
+    if !authority
+        .strip_suffix(":443")
+        .unwrap_or(authority)
+        .eq_ignore_ascii_case(hostname)
         || !valid_endpoint_host(hostname)
         || url.query().is_some()
         || url.fragment().is_some()
