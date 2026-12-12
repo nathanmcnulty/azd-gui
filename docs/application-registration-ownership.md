@@ -115,7 +115,7 @@ environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
 The four raw producer files are pinned by length and SHA-256 to azd-pim
-`f34ce3ea0c10b6c4efa3bdd007243088810f6eb4`. The in-process contract takes
+`3ceb57d820065713888e6bff78ab3d85fdc615eb`. The in-process contract takes
 an immutable decision, a read-only evidence callback and a one-shot Boolean
 recheck. The latter compares the whole decision, saved inputs and checkpoint
 and consumes authority under the Graph registry lock before staging.
@@ -127,9 +127,40 @@ The host bounds checkpoint reads to 1 MiB. Windows persistence is disabled.
 Only `ownershipRecorded` yields a scoped receipt after matching the producer
 receipt to the actual checkpoint bytes and application record. A refusal
 yields `declined`, a known pre-commit failure yields `failedBeforeCommit`,
-and ambiguous results yield `commitUncertain`. Reconcile uncertainty before
-a fresh decision. Ownership recording says nothing about deployment
-eligibility, permission grants, activation or delivery.
+and ambiguous results yield `commitUncertain`. Ownership recording says
+nothing about deployment eligibility, permission grants, activation or delivery.
+
+### Checkpoint validation and recovery
+
+The host projects the only permitted update from the exact pre-dialog bytes.
+The PIM 1.1 schema requires the selected tenant and object-valued
+`contexts`, `conditionalAccessPolicies`, `appliedRoleRules` and
+`pendingRoleRules`. An existing application, ambiguous keys at any depth,
+or invalid optional sections block the attempt. For a new checkpoint the
+four sections start empty. The host verifies the exact application fields,
+identical seven-digit UTC `updatedAt` and `recordedAt` values, and preservation
+of unrelated data, including custom extensions. Key order and whitespace
+are immaterial. Existing numeric tokens retain their precision. The receipt
+must also match the SHA-256 of the actual file.
+
+After acceptance and fresh evidence, the host commits a pending operation
+to the GUI SQLite database (schema 7) before invoking the writer. Its key
+covers the canonical project path, environment, tenant and both application
+IDs. The row contains the operation nonce, the previous file digest or
+absence, and a digest of the projected state excluding the two generated
+timestamps. It contains no decision, checkpoint contents or authority.
+An unresolved row blocks review, confirmation and adoption across restarts
+using that database. Removing a project does not clear the row.
+
+Recovery is a separate native action. The host uses the admitted prior
+deployment, takes the GUI exclusion and both directory locks, and reads
+the exact checkpoint again. Only the unchanged original or a complete
+matching projection permits resolution of that specific nonce. Unsafe,
+foreign or malformed files remain blocked. Recovery updates only the GUI
+journal. It never writes a checkpoint, returns an ownership receipt or
+retries the operation. The retained nonce invalidates stale reviews even
+after resolution. Another attempt needs a fresh review and native decision.
+Existing ownership blocks a second insertion.
 
 The executable transport is a test double. Production still needs an
 independently qualified deployment selector and a private in-process

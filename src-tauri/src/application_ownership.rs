@@ -98,6 +98,8 @@ struct Target {
     resource_group: String,
     #[serde(skip)]
     environment_modified: u128,
+    #[serde(skip)]
+    adoption: Option<crate::persistence::AdoptionStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expected_application_id: Option<Uuid>,
 }
@@ -180,7 +182,15 @@ fn registered_target(
     if saved.get("AZD_GUI_AZURE_CLOUD").map(String::as_str) != Some("AzureCloud") {
         return Err(invalid("Select public Azure for this verifier."));
     }
+    let adoption = database.adoption_status(&adoption_binding(
+        project_path,
+        environment,
+        tenant_id,
+        object_id,
+        expected_application_id,
+    ))?;
     Ok(Target {
+        adoption,
         tenant_id,
         subscription_id,
         environment: environment.into(),
@@ -539,7 +549,8 @@ pub(crate) struct ReviewRequest {
 
 impl ReviewRequest {
     fn resolve(&self, database: &Database, revision: u64) -> AppResult<Target> {
-        let target = registered_target(database, &self.project_path, &self.environment)?;
+        let target =
+            registered_target(database, &self.project_path, &self.environment)?.reviewable()?;
         if self.context_digest != target.context_digest(revision) {
             return Err(invalid(
                 "The saved application target or source changed. Review it again.",
@@ -549,12 +560,55 @@ impl ReviewRequest {
     }
 }
 
+// Independent of worker, operator, selection revision and source refreshes.
+fn adoption_binding(
+    path: &str,
+    environment: &str,
+    tenant: Uuid,
+    object: Uuid,
+    client: Option<Uuid>,
+) -> String {
+    digest(json!([
+        "application-adoption",
+        path,
+        environment,
+        tenant,
+        object,
+        client
+    ]))
+}
+
 impl Target {
+    #[cfg(target_os = "linux")]
+    fn adoption_binding(&self, root: &str) -> String {
+        adoption_binding(
+            root,
+            &self.environment,
+            self.tenant_id,
+            self.object_id,
+            self.expected_application_id,
+        )
+    }
+
+    fn reviewable(self) -> AppResult<Self> {
+        if self
+            .adoption
+            .as_ref()
+            .is_some_and(|status| status.before.is_some() || status.projected.is_some())
+        {
+            return Err(invalid(
+                "Reconcile the previous application checkpoint before reviewing again.",
+            ));
+        }
+        Ok(self)
+    }
+
     fn context_digest(&self, revision: u64) -> String {
         digest(json!([
             "application-registration-review-context",
             self,
             self.environment_modified.to_string(),
+            self.adoption.as_ref().map(|status| &status.operation),
             revision
         ]))
     }
@@ -606,7 +660,7 @@ impl Reviews {
             .0
             .lock()
             .map_err(|_| invalid("Application review is unavailable."))?;
-        let target = registered_target(database, path, environment);
+        let target = registered_target(database, path, environment).and_then(Target::reviewable);
         if state
             .pending
             .as_ref()
@@ -1308,11 +1362,20 @@ pub(crate) mod tests {
             ["test.sqlite", "test.sqlite-wal"]
                 .map(|file| fs::read(fixture._root.path().join(file)).ok())
         };
-        let initial_database = database_files();
+        let initial_database = std::cell::RefCell::new(database_files());
+        let checkpoint = root.join(".azure/dev/azd-pim-state.json");
+        let initial_state = std::cell::RefCell::new(Vec::new());
         let unchanged = || {
-            assert_eq!(database_files(), initial_database);
+            assert_eq!(database_files(), *initial_database.borrow());
             assert_eq!(fs::read_to_string(&env).unwrap(), saved);
-            assert_eq!(fs::read_dir(root.join(".azure/dev")).unwrap().count(), 1);
+            assert_eq!(
+                fs::read_dir(root.join(".azure/dev")).unwrap().count(),
+                1 + usize::from(!initial_state.borrow().is_empty())
+            );
+            assert_eq!(
+                fs::read(&checkpoint).unwrap_or_default(),
+                *initial_state.borrow()
+            );
             assert!(!root.join("reports").exists());
             assert!(database
                 .operation_history(&fixture.project)
@@ -1380,7 +1443,17 @@ pub(crate) mod tests {
             for directory in [root.join(".azure"), root.join(".azure/dev")] {
                 fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
             }
-            for scenario in adoption::tests::SCENARIOS {
+            for &scenario in adoption::tests::SCENARIOS {
+                assert!(!checkpoint.exists());
+                *initial_state.borrow_mut() = adoption::tests::setup(
+                    scenario,
+                    &fixture._root.path().join("test.sqlite"),
+                    root,
+                    TENANT,
+                );
+                *initial_database.borrow_mut() = database_files();
+                let request = fixture.request();
+                let verify = || verify_saved_project(reviews, database, sessions, &request);
                 let arm = || queue(WORKFLOW_HOST, &workflow, principal, &deployment);
                 arm();
                 let Verification::Verified {
@@ -1397,17 +1470,30 @@ pub(crate) mod tests {
                         .unwrap();
                 unchanged();
                 arm();
-                adoption::tests::exercise(scenario, &fixture.state, sessions, receipt, || {
-                    unchanged();
-                    arm();
-                    if scenario == "graph-drift" {
-                        let mut changed = application_body();
-                        changed["appId"] = json!(OTHER);
-                        fs::write(graph_fixture.join("application.json"), changed.to_string())
-                            .unwrap();
-                    }
-                })
+                let entered = adoption::tests::exercise(
+                    scenario,
+                    &fixture.state,
+                    sessions,
+                    receipt,
+                    &request,
+                    &fixture._root.path().join("test.sqlite"),
+                    || {
+                        unchanged();
+                        arm();
+                        if scenario == "graph-drift" {
+                            let mut changed = application_body();
+                            changed["appId"] = json!(OTHER);
+                            fs::write(graph_fixture.join("application.json"), changed.to_string())
+                                .unwrap();
+                        }
+                    },
+                )
                 .await;
+                if entered {
+                    *initial_database.borrow_mut() = database_files();
+                }
+                initial_state.borrow_mut().clear();
+                assert!(!checkpoint.exists());
                 if scenario == "graph-drift" {
                     fs::write(
                         graph_fixture.join("application.json"),
@@ -1418,6 +1504,8 @@ pub(crate) mod tests {
                 unchanged();
             }
         }
+        let request = fixture.request();
+        let verify = || verify_saved_project(reviews, database, sessions, &request);
         for scenario in ["changed-host", "confirmed", "revoked"] {
             let changed = scenario == "changed-host";
             queue(WORKFLOW_HOST, &workflow, principal, &deployment);

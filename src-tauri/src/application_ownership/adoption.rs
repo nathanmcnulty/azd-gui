@@ -7,25 +7,26 @@ use crate::{
 };
 use std::{io::Read, os::unix::fs::MetadataExt, time::SystemTime};
 
+mod checkpoint;
 mod process;
 mod protocol;
 
 const STATE: &str = "azd-pim-state.json";
 const MAX_STATE: u64 = 1024 * 1024;
 
-// azd-pim f34ce3ea0c10b6c4efa3bdd007243088810f6eb4. Script, both imported
+// azd-pim 3ceb57d820065713888e6bff78ab3d85fdc615eb. Script, both imported
 // modules and compiled helper, in that order.
 // Pin raw bytes, never a path supplied by the project or the renderer.
 const ASSETS: [(&str, usize, &str); 4] = [
     (
         "Adopt-Application.Native.ps1",
-        7916,
-        "ec92ad871582051509090fb7dad6e74c64c61769d10293f31ac01d4c8b156359",
+        8215,
+        "0c53a8b3bf4e209eb275637a2eeebcfcd8732de052ec060562698a36cf95e7c8",
     ),
     (
         "AzdPim.Common.psm1",
-        22893,
-        "23048c3fc1ec8329663d7db56640ee19ec5c68946ea3438459233bda619f6cb2",
+        26954,
+        "5643d943493433d1ed2760e30c4c310abebaeaa9fa65febaaf4f9bd6dfb9592b",
     ),
     (
         "AzdPim.Optional.psm1",
@@ -34,8 +35,8 @@ const ASSETS: [(&str, usize, &str); 4] = [
     ),
     (
         "AzdPim.Checkpoint.cs",
-        7981,
-        "b5e97f4407d68e30a5630d15dc46b7fd474b16201a17027cc16f6a32f6def622",
+        9842,
+        "1ca6aefe10dc8dffdf976bb65bfa8474249aa323a4a7f71653b0e5ce9278fae9",
     ),
 ];
 
@@ -222,11 +223,13 @@ struct Transaction<'a> {
     prior: &'a Arc<PriorDeployment>,
     project: Project,
     initial: Vec<u8>,
+    projected: String,
+    selected_target: Target,
 }
 
 impl Transaction<'_> {
     fn selected(&self) -> bool {
-        let target = &self.review.binding.target;
+        let target = &self.selected_target;
         let path = self.prior.project();
         self.prior.current(
             self.database,
@@ -320,7 +323,7 @@ impl Transaction<'_> {
     }
 
     fn commit(
-        &self,
+        mut self,
         producer: &Producer,
         transport: &impl Checkpoint,
         decision: &Decision,
@@ -335,6 +338,32 @@ impl Transaction<'_> {
             Consumed,
             Rejected,
         }
+        // The native decision and both evidence reads have completed. A
+        // crash from this commit through resolution leaves a durable fence.
+        let binding = self.selected_target.adoption_binding(self.prior.project());
+        let previous = self
+            .selected_target
+            .adoption
+            .as_ref()
+            .map(|s| s.operation.as_str());
+        let operation = nonce.to_string();
+        if !matches!(
+            self.database.begin_adoption(
+                &binding,
+                previous,
+                &operation,
+                &decision.expected_state_sha256,
+                &self.projected,
+            ),
+            Ok(true)
+        ) {
+            return Outcome::FailedBeforeCommit;
+        }
+        self.selected_target.adoption = Some(crate::persistence::AdoptionStatus {
+            operation: operation.clone(),
+            before: Some(decision.expected_state_sha256.clone()),
+            projected: Some(self.projected.clone()),
+        });
         let phase = Cell::new(Phase::Ready);
         let result = transport.apply(
             producer,
@@ -356,13 +385,18 @@ impl Transaction<'_> {
                     && self.consume(|| phase.set(Phase::Consumed))
             },
         );
+        // The synchronous producer has returned and released its root lock.
+        // Exclude independent PIM writers while validating and resolving.
+        if self.project.directories[0].directory().try_lock().is_err() {
+            return Outcome::CommitUncertain;
+        }
         let Some(bytes) = self
             .project
             .snapshot(&decision.project_root, &decision.environment)
         else {
             return Outcome::CommitUncertain;
         };
-        match result {
+        let outcome = match result {
             Some(Response::Declined {}) if bytes == self.initial => Outcome::Declined,
             Some(Response::FailedBeforeCommit {}) if bytes == self.initial => {
                 Outcome::FailedBeforeCommit
@@ -371,7 +405,7 @@ impl Transaction<'_> {
                 if phase.get() == Phase::Consumed
                     && self.selected()
                     && bytes != self.initial
-                    && receipt.matches(decision, &bytes) =>
+                    && receipt.matches(decision, &bytes, &self.projected) =>
             {
                 let scope_digest = digest(json!([
                     nonce,
@@ -393,29 +427,117 @@ impl Transaction<'_> {
                     },
                 }
             }
-            _ => Outcome::CommitUncertain,
+            _ => return Outcome::CommitUncertain,
+        };
+        if matches!(
+            self.database.resolve_adoption(&binding, &operation),
+            Ok(true)
+        ) {
+            outcome
+        } else {
+            Outcome::CommitUncertain
         }
     }
 }
 
 impl Recorded {
-    fn matches(&self, decision: &Decision, bytes: &[u8]) -> bool {
-        let Ok(state) = serde_json::from_slice::<Value>(bytes) else {
-            return false;
-        };
-        let app = &state["optionalResources"]["sessionRevocation"]["application"];
+    fn matches(&self, decision: &Decision, bytes: &[u8], projected: &str) -> bool {
         self.application_object_id == decision.object_id.to_string()
             && self.application_client_id == decision.client_id.to_string()
             && self.ownership_source == "explicitAdoption"
             && self.state_sha256 == hash(bytes)
-            && state["tenantId"] == decision.tenant_id.to_string()
-            && state["schemaVersion"] == "1.1"
-            && app["objectId"] == self.application_object_id
-            && app["clientId"] == self.application_client_id
-            && app["ownershipSource"] == self.ownership_source
-            && app["configurationState"] == "configured"
-            && app["identifierUri"] == format!("api://{}/{}", decision.hostname, decision.client_id)
+            && checkpoint::readback(bytes).as_deref() == Some(projected)
     }
+}
+
+fn state_hash(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        "absent".into()
+    } else {
+        hash(bytes)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reconciliation {
+    Unchanged,
+    MatchesProjection,
+}
+
+// Native recovery after restart obtains the pending nonce from the database,
+// never from a renderer, project file, or producer response.
+pub(crate) fn pending_operation(database: &Database, prior: &PriorDeployment) -> Option<Uuid> {
+    let root = prior.project();
+    let env = &prior.scope().0.environment;
+    let target = registered_target(database, root, env).ok()?;
+    if !prior.current(
+        database,
+        root,
+        env,
+        target.object_id,
+        target.expected_application_id,
+    ) {
+        return None;
+    }
+    let pending = target.adoption?;
+    pending.before?;
+    pending.projected?;
+    uuid(&pending.operation)
+}
+
+// Explicit native recovery only. Never invoke the producer, mint a receipt,
+// or retry a decision. The GUI journal is the only writable resource here.
+pub(crate) fn reconcile(
+    state: &crate::AppState,
+    prior: &PriorDeployment,
+    operation: Uuid,
+) -> Option<Reconciliation> {
+    let _writes = state.environment_writes.try_lock().ok()?;
+    let _exclusive = state.operations.begin_preparation().ok()?;
+    reconcile_checkpoint(&state.database, prior, operation)
+}
+
+fn reconcile_checkpoint(
+    database: &Database,
+    prior: &PriorDeployment,
+    operation: Uuid,
+) -> Option<Reconciliation> {
+    let root = prior.project();
+    let env = &prior.scope().0.environment;
+    let project = Project::acquire(root, env)?;
+    project.directories[0].directory().try_lock().ok()?;
+    let target = registered_target(database, root, env).ok()?;
+    let pending = target.adoption.as_ref()?;
+    if pending.operation != operation.to_string()
+        || !prior.current(
+            database,
+            root,
+            env,
+            target.object_id,
+            target.expected_application_id,
+        )
+    {
+        return None;
+    }
+    let before = pending.before.as_ref()?;
+    let projected = pending.projected.as_ref()?;
+    let bytes = project.snapshot(root, env)?;
+    let result = if &state_hash(&bytes) == before {
+        Reconciliation::Unchanged
+    } else if checkpoint::readback(&bytes).as_ref() == Some(projected) {
+        Reconciliation::MatchesProjection
+    } else {
+        return None;
+    };
+    if registered_target(database, root, env).ok()? != target
+        || project.snapshot(root, env)? != bytes
+        || !database
+            .resolve_adoption(&target.adoption_binding(root), &pending.operation)
+            .ok()?
+    {
+        return None;
+    }
+    Some(result)
 }
 
 async fn transact(
@@ -456,11 +578,15 @@ async fn transact(
     let Some(initial) = project.snapshot(root, &target.environment) else {
         return Outcome::FailedBeforeCommit;
     };
-    let expected = if initial.is_empty() {
-        "absent".into()
-    } else {
-        hash(&initial)
+    let Some(projected) = checkpoint::projected(
+        &initial,
+        target,
+        review.application_id,
+        &review.endpoint_host,
+    ) else {
+        return Outcome::FailedBeforeCommit;
     };
+    let expected = state_hash(&initial);
     let tx = Transaction {
         reviews,
         database,
@@ -469,6 +595,8 @@ async fn transact(
         prior,
         project,
         initial,
+        projected,
+        selected_target: target.clone(),
     };
     if tx.evidence().await.is_none() {
         return Outcome::FailedBeforeCommit;
