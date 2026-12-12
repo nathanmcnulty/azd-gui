@@ -20,9 +20,13 @@ use windows_sys::Win32::{
         GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     },
     Storage::FileSystem::{
-        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
+    System::{
+        SystemServices::FILE_PERSISTENT_ACLS,
+        Threading::{GetCurrentProcess, OpenProcessToken},
+    },
 };
 
 struct LocalAllocation(*mut c_void);
@@ -118,5 +122,30 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    Ok(unsafe { File::from_raw_handle(handle) })
+    let file = unsafe { File::from_raw_handle(handle) };
+    // A redirected temporary directory can reside on a filesystem that
+    // accepts CreateFileW but cannot preserve the supplied ACL.
+    let mut flags = 0;
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & FILE_PERSISTENT_ACLS == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "deployment locator filesystem does not preserve Windows ACLs",
+        ));
+    }
+    Ok(file)
 }
