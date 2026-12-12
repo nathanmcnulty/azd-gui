@@ -629,7 +629,12 @@ impl GraphWorker {
             };
             return Err(invalid(message));
         }
-        if reply.application_read.is_some() != (action == "applicationRead") {
+        if reply.application_read.is_some() != (action == "applicationRead")
+            || reply.application_read.as_ref().is_some_and(|application| {
+                !(100..=599).contains(&application.status)
+                    || (application.status != 200 && application.body.is_some())
+            })
+        {
             return Err(invalid("Unexpected application read reply."));
         }
         if action != "initialize" {
