@@ -2792,7 +2792,8 @@ $plan=Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json -Depth 100
         )
         .unwrap();
         let reply = worker.request("probe", false).await.unwrap();
-        let frame = format!("{reply:?}");
+        assert!(reply.application_read.is_none() && reply.pim_plan.is_none());
+        let frame = serde_json::to_string(&reply.evidence.unwrap()).unwrap();
         assert!(!frame.contains("offline-only-token"));
         assert!(!frame.contains("accessToken"));
         worker.probe().await.unwrap(); // Fake rotates its token; HTTP must use each latest result.
