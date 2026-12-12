@@ -21,6 +21,11 @@ on:
         type: boolean
         required: false
         default: false
+      qualify_windows_host:
+        description: Run only the offline Windows GUI host proof on its reviewed experiment branch
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +36,9 @@ concurrency:
 
 jobs:
   validate:
+    if: >-
+      github.ref != 'refs/heads/codex/gui-pim-windows-host-06d8fab' &&
+      !inputs.qualify_windows_host
     name: Validate (${{ inputs.runner }})
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
@@ -104,3 +112,80 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./tools/Test-GraphProcessAdapter.ps1 -BuildRoot (Join-Path $env:RUNNER_TEMP 'graph-offline-adapter')
+
+  windows-host:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      toJSON(inputs.qualify_windows_host) == 'true' &&
+      toJSON(inputs.qualify_gtk) == 'false' && inputs.runner == 'windows-latest' &&
+      github.repository == 'nathanmcnulty/azd-gui' &&
+      github.ref == 'refs/heads/codex/gui-pim-windows-host-06d8fab' &&
+      github.actor == 'nathanmcnulty' && github.triggering_actor == 'nathanmcnulty' &&
+      github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Verify exact dispatch context before checkout
+        env:
+          WORKFLOW_COMMIT: ${{ github.workflow_sha }}
+          OPT_IN: ${{ toJSON(inputs.qualify_windows_host) }}
+          GTK: ${{ toJSON(inputs.qualify_gtk) }}
+          REQUESTED_RUNNER: ${{ inputs.runner }}
+        run: |
+          # Actions expressions compare strings without regard to case.
+          $expected = @{
+            GITHUB_EVENT_NAME = 'workflow_dispatch'
+            OPT_IN = 'true'
+            GTK = 'false'
+            REQUESTED_RUNNER = 'windows-latest'
+            GITHUB_REPOSITORY = 'nathanmcnulty/azd-gui'
+            GITHUB_REPOSITORY_ID = '1315887959'
+            GITHUB_REPOSITORY_OWNER_ID = '6653432'
+            GITHUB_REF = 'refs/heads/codex/gui-pim-windows-host-06d8fab'
+            GITHUB_ACTOR = 'nathanmcnulty'
+            GITHUB_TRIGGERING_ACTOR = 'nathanmcnulty'
+            GITHUB_ACTOR_ID = '6653432'
+            GITHUB_RUN_ATTEMPT = '1'
+            WORKFLOW_COMMIT = $env:GITHUB_SHA
+          }
+          foreach ($key in $expected.Keys) {
+            if (-not [string]::Equals([Environment]::GetEnvironmentVariable($key),$expected[$key],[StringComparison]::Ordinal)) {
+              throw 'Unapproved qualification context.'
+            }
+          }
+          if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z') {
+            throw 'Missing dispatch identity.'
+          }
+
+      - name: Read only the supervisor and its parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          set-safe-directory: false
+
+      - name: Verify ancestry and qualify the detached GUI fixture
+        run: |
+          $parent = '06d8fabcbec24e7e64b3d342d58577c16e49e025'
+          if (-not $env:GITHUB_SHA.Equals((git rev-parse HEAD)) -or -not $parent.Equals((git show -s --format=%P HEAD))) {
+            throw 'Unexpected supervisor ancestry.'
+          }
+          $files = @(git diff --name-only --no-renames $parent HEAD)
+          if ($LASTEXITCODE -ne 0 -or -not ($files -join ',').Equals('.github/scripts/Invoke-WindowsHost.ps1,.github/workflows/ci.yml')) {
+            throw 'Unexpected supervisor delta.'
+          }
+          ./.github/scripts/Invoke-WindowsHost.ps1
+
+      - name: Retain only the verified summary for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gui-host-evidence.json
+          if-no-files-found: error
+          retention-days: 1
