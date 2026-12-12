@@ -27,13 +27,17 @@ struct Offline<'a> {
 impl Checkpoint for Offline<'_> {
     fn apply(
         &self,
-        _: &Producer,
+        producer: &Producer,
         decision: &Decision,
+        operation: Uuid,
         read: &mut dyn FnMut(&Decision) -> Option<Value>,
         recheck: &mut dyn FnMut(&Decision) -> bool,
     ) -> Option<Response> {
         self.calls.set(self.calls.get() + 1);
         assert!(Project::acquire(&decision.project_root, "dev").is_none());
+        if self.scenario == "success" && std::env::var_os("AZD_GUI_TEST_ADOPTION_PWSH").is_some() {
+            return process::tests::real(producer, decision, operation, read, recheck);
+        }
         // The producer owns the other lock. GUI must not take it recursively.
         let root = Path::new(&decision.project_root);
         let producer_lock = fs::File::open(root).unwrap();
@@ -127,7 +131,7 @@ pub(in crate::application_ownership) async fn exercise(
         scenario,
         calls: Cell::new(0),
     };
-    // The synthetic transport executes no code. The asset-pin test is separate.
+    // The real worker also rechecks these pins before staging.
     let producer = match std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR") {
         Some(dir) => {
             Producer::pinned(fixture_assets(Path::new(&dir))).expect("unexpected producer bytes")
@@ -195,6 +199,9 @@ pub(in crate::application_ownership) async fn exercise(
             assert_eq!(receipt.state_sha256, hash(&fs::read(&path).unwrap()));
             assert_eq!(receipt.ownership_source, "explicitAdoption");
             assert_eq!(receipt.scope_digest.len(), 64);
+            if std::env::var_os("AZD_GUI_TEST_ADOPTION_PWSH").is_some() {
+                eprintln!("verified independent ownership receipt and state digest");
+            }
             assert!(!serde_json::to_string(&receipt).unwrap().contains(root));
         }
         _ => panic!("unexpected outcome for {scenario}"),

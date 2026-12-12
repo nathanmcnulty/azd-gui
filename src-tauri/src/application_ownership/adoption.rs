@@ -1,11 +1,14 @@
-//! Private pre-lifecycle transaction. No command, shell, environment import or
-//! lifecycle launch. Only an in-process trusted host may implement Checkpoint.
+//! Private pre-lifecycle transaction. No renderer command, environment import
+//! or lifecycle launch. The unregistered worker is owned by this transaction.
 use super::*;
 use crate::{
     component_provenance::{ReadError, Root},
     graph_session::GraphSessions,
 };
 use std::{io::Read, os::unix::fs::MetadataExt, time::SystemTime};
+
+mod process;
+mod protocol;
 
 const STATE: &str = "azd-pim-state.json";
 const MAX_STATE: u64 = 1024 * 1024;
@@ -199,13 +202,13 @@ pub(crate) struct OwnershipReceipt {
     state_sha256: String,
 }
 
-// The only implementation today is the offline fixture. Neither callback
-// may escape the synchronous call. No process or IPC fallback.
+// Neither callback may escape this synchronous call.
 pub(crate) trait Checkpoint {
     fn apply(
         &self,
         producer: &Producer,
         decision: &Decision,
+        operation: Uuid,
         read_evidence: &mut dyn FnMut(&Decision) -> Option<Value>,
         recheck: &mut dyn FnMut(&Decision) -> bool,
     ) -> Option<Response>;
@@ -336,6 +339,7 @@ impl Transaction<'_> {
         let result = transport.apply(
             producer,
             decision,
+            nonce,
             &mut |provided| {
                 if phase.replace(Phase::Rejected) != Phase::Ready
                     || provided != decision
