@@ -750,6 +750,22 @@ impl Capture {
         }
         for (key, value) in [
             (WORKFLOW_ID, verified.workflow.workflow_resource_id.clone()),
+            (
+                "AZD_GUI_APPROVED_WORKFLOW_RESOURCE_ID",
+                verified.workflow.workflow_resource_id.clone(),
+            ),
+            (
+                "AZD_GUI_APPROVED_WORKFLOW_HOSTNAME",
+                verified.workflow.hostname.clone(),
+            ),
+            (
+                "AZD_GUI_APPROVED_APPLICATION_OBJECT_ID",
+                approved.0.to_string(),
+            ),
+            (
+                "AZD_GUI_APPROVED_APPLICATION_CLIENT_ID",
+                approved.1.to_string(),
+            ),
             (APPLICATION_OBJECT_ID, approved.0.to_string()),
             (APPLICATION_CLIENT_ID, approved.1.to_string()),
             (
