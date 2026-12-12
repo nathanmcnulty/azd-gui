@@ -610,7 +610,24 @@ pub(crate) async fn dispatch_case(
     assert_eq!(baseline, (1, 0));
     match case {
         "modal-picker" | "modal-confirm" | "modal-picker-saved" | "modal-confirm-saved" => {
+            use std::future::{poll_fn, Future};
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::Arc;
+            use std::task::{Context, Wake, Waker};
             use tokio::sync::oneshot;
+
+            struct SelectionWake {
+                notified: Arc<AtomicBool>,
+                executor: Waker,
+            }
+
+            impl Wake for SelectionWake {
+                fn wake(self: Arc<Self>) {
+                    self.notified.store(true, Ordering::Relaxed);
+                    self.executor.wake_by_ref();
+                }
+            }
+
             let confirming = case.starts_with("modal-confirm");
             let binding = registered_target(&state.database, path, "dev")
                 .unwrap()
@@ -644,16 +661,30 @@ pub(crate) async fn dispatch_case(
                     },
                     w.replies.clone(),
                 ));
-                tokio::select! {
-                    biased;
-                    _ = &mut command => panic!("{case} {fault} did not wait for input"),
-                    result = ready => result.unwrap(),
+                let notified = Arc::new(AtomicBool::new(false));
+                {
+                    let command_with_wake_probe = poll_fn(|cx| {
+                        let waker = Waker::from(Arc::new(SelectionWake {
+                            notified: Arc::clone(&notified),
+                            executor: cx.waker().clone(),
+                        }));
+                        command.as_mut().poll(&mut Context::from_waker(&waker))
+                    });
+                    tokio::pin!(command_with_wake_probe);
+                    tokio::select! {
+                        biased;
+                        _ = &mut command_with_wake_probe => {
+                            panic!("{case} {fault} did not wait for input")
+                        }
+                        result = ready => result.unwrap(),
+                    }
                 }
                 assert!(state.environment_writes.try_lock().is_err());
                 assert!(state.operations.begin_preparation().is_err());
                 let reads = (1, if confirming { index + 1 } else { 0 });
                 assert_eq!(counts(), reads);
                 tokio::time::pause();
+                notified.store(false, Ordering::Relaxed);
                 match fault {
                     "ticket" => state.application_reviews.invalidate(),
                     "saved" => {
@@ -661,6 +692,14 @@ pub(crate) async fn dispatch_case(
                         tokio::time::advance(Duration::from_secs(2)).await;
                     }
                     _ => worker.cancel(),
+                }
+                if fault != "saved" {
+                    // Check before polling again. A lost wake can still return
+                    // an error if the test polls the revoked future directly.
+                    assert!(
+                        notified.load(Ordering::Relaxed),
+                        "{case} {fault} did not wake the pending selector"
+                    );
                 }
                 // No UI response or further clock advance. Receiver closure
                 // requests dismissal on the GTK context.
