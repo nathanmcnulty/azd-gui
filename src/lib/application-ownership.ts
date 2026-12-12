@@ -64,6 +64,13 @@ export async function getProjectApplicationReviewContext(
   return invoke("get_project_application_review_context", { projectPath, environment });
 }
 
+export async function selectProjectApplicationDeployment(
+  request: ApplicationReviewRequest
+): Promise<{ state: "cancelled" } | { state: "selected"; contextDigest: string }> {
+  if (!isTauri()) throw new Error("Native deployment selection is unavailable.");
+  return invoke("select_project_application_deployment", { request });
+}
+
 export async function verifyProjectApplication(request: ApplicationReviewRequest): Promise<ApplicationVerification> {
   if (!isTauri()) return { state: "unknown", reason: "unavailable" };
   return invoke("verify_project_application_ownership", { request });

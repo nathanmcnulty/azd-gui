@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import {
-    getProjectApplicationReviewContext, verifyProjectApplication, confirmProjectApplicationReview,
+    getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication, confirmProjectApplicationReview,
     type ApplicationTarget, type ApplicationReviewContext, type ApplicationVerification, type ApplicationReviewReceipt
   } from "../lib/application-ownership";
 
@@ -87,13 +87,33 @@
   }
 
   async function verify() {
-    if (!target || !inputsSaved || busy) return;
-    const displayed = target;
+    if (!target || !inputsSaved || busy || (requiresEnabledContext && target.reviewSignInVerified !== true)) return;
+    let displayed = target;
     const current = ++generation;
     busy = true;
     clearEvidence();
     status = "Checking the saved application.";
     try {
+      if (requiresEnabledContext) {
+        status = "Select an existing deployment in the native window.";
+        const selection = await selectProjectApplicationDeployment({ projectPath, environment, contextDigest: displayed.contextDigest });
+        if (current !== generation) return;
+        if (selection.state === "cancelled") {
+          await loadContext("Deployment selection cancelled. Ownership is unchanged.");
+          return;
+        }
+        const fresh = await getProjectApplicationReviewContext(projectPath, environment);
+        if (current !== generation) return;
+        if (selection.state !== "selected" || fresh.contextDigest !== selection.contextDigest
+          || fresh.contextDigest === displayed.contextDigest || fresh.reviewSignInVerified !== true
+          || !matchesTarget(fresh, displayed) || fresh.resourceGroup !== displayed.resourceGroup) {
+          await loadContext("The saved review changed. Select the deployment again.");
+          return;
+        }
+        target = fresh;
+        displayed = fresh;
+        status = "Checking the saved application.";
+      }
       const next = await verifyProjectApplication({ projectPath, environment, contextDigest: displayed.contextDigest });
       if (current !== generation) return;
       if (next.state !== "verified") {
@@ -159,12 +179,15 @@
         ? "The last local check found a verified Graph sign-in for this application review."
         : "The last local check found no verified Graph sign-in for this application review."}
     </p>
+    {#if target.reviewSignInVerified && !result && !receipt}
+      <p>Verification opens a native window to select an existing ARM deployment. Reviewing it leaves ownership unchanged.</p>
+    {/if}
     {#if !result && !receipt}
       <button class="secondary" disabled={busy} on:click={() => loadContext()}>Recheck review sign-in locally</button>
     {/if}
   {/if}
   <p role="status">{status}</p>
-  <button class="secondary" disabled={!target || !inputsSaved || busy} on:click={verify}>Verify existing application</button>
+  <button class="secondary" disabled={!target || !inputsSaved || busy || (requiresEnabledContext && target.reviewSignInVerified !== true)} on:click={verify}>Verify existing application</button>
   {#if !target && inputsSaved && environment && !busy}
     <button class="secondary" on:click={() => loadContext()}>Reload saved application target</button>
   {/if}

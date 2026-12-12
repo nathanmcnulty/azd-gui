@@ -3351,6 +3351,7 @@ pub fn run() {
             start_project_verification,
             get_project_verification_target,
             application_ownership::get_project_application_review_context,
+            application_ownership::select_project_application_deployment,
             application_ownership::verify_project_application_ownership,
             application_ownership::confirm_project_application_review,
             cancel_operation,

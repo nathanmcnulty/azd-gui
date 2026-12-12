@@ -1168,6 +1168,39 @@ pub(crate) async fn get_project_application_review_context(
 }
 
 #[tauri::command]
+pub(crate) async fn select_project_application_deployment(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    request: ReviewRequest,
+) -> AppResult<Value> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+    {
+        use admission::picker;
+        admission::select_pilot(
+            state.inner(),
+            &request,
+            async || picker::deployment_id(&app).await,
+            async |message| {
+                picker::confirm(
+                    &app,
+                    "Select existing deployment",
+                    "Use for review",
+                    message,
+                )
+                .await
+            },
+        )
+        .await
+        .map_err(|_| invalid("Existing deployment review is unavailable or changed."))
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", not(test))))]
+    {
+        let _ = (app, state, request);
+        Err(invalid("Existing deployment review is unavailable."))
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn verify_project_application_ownership(
     state: tauri::State<'_, crate::AppState>,
     request: ReviewRequest,

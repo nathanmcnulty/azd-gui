@@ -119,6 +119,7 @@ impl PriorDeployment {
 // selection. Supersession can never install an older pending result.
 struct Ticket<'a> {
     reviews: &'a Reviews,
+    displayed_revision: u64,
     nonce: Uuid,
     issued: Instant,
 }
@@ -126,11 +127,13 @@ struct Ticket<'a> {
 impl<'a> Ticket<'a> {
     fn begin(reviews: &'a Reviews) -> AppResult<Self> {
         let mut state = reviews.0.lock().map_err(|_| changed())?;
+        let displayed_revision = state.revision;
         state.invalidate();
         let nonce = Uuid::new_v4();
         state.selecting = Some(nonce);
         Ok(Self {
             reviews,
+            displayed_revision,
             nonce,
             issued: Instant::now(),
         })
@@ -209,6 +212,7 @@ impl<'a> Selection<'a> {
         sessions: &'a GraphSessions,
         path: &str,
         environment: &str,
+        displayed: Option<(&str, u64)>,
         #[cfg(test)] replies: Replies,
     ) -> AppResult<Self> {
         // Exact registration precedes every filesystem lookup. The independent
@@ -275,7 +279,16 @@ impl<'a> Selection<'a> {
         } else {
             crate::requirements::resolve(&source, &controllers, environment, scope)?
         };
-        let worker = sessions.application_worker(&requirements)?;
+        let worker = if let Some((digest, revision)) = displayed {
+            if !review_profile::typed(manifest)
+                || target.clone().reviewable()?.context_digest(revision) != digest
+            {
+                return Err(changed());
+            }
+            sessions.completed_review_worker(&requirements)?
+        } else {
+            sessions.application_worker(&requirements)?
+        };
         let saved = PriorTarget::capture(
             database,
             path,
@@ -385,8 +398,7 @@ pub(super) async fn select(
         select_for_review(
             state,
             sessions,
-            path,
-            environment,
+            (path, environment, None),
             async || choose(),
             async |message| confirm(message),
             replies
@@ -400,8 +412,7 @@ pub(super) async fn select(
 async fn select_for_review(
     state: &crate::AppState,
     sessions: &GraphSessions,
-    path: &str,
-    environment: &str,
+    (path, environment, digest): (&str, &str, Option<&str>),
     choose: impl AsyncFnOnce() -> Option<String>,
     confirm: impl AsyncFnOnce(String) -> bool,
     #[cfg(test)] replies: Replies,
@@ -414,6 +425,7 @@ async fn select_for_review(
         sessions,
         path,
         environment,
+        digest.map(|value| (value, ticket.displayed_revision)),
         #[cfg(test)]
         replies,
     )?;
@@ -461,6 +473,7 @@ async fn select_for_review(
     )
 }
 
+#[cfg(test)]
 // Path is only a lookup key. Require exact registration and derive the
 // selected environment before entering the fully guarded selection.
 pub(super) async fn choose_registered(
@@ -479,8 +492,11 @@ pub(super) async fn choose_registered(
     select_for_review(
         state,
         &state.graph_sessions,
-        &project.path,
-        project.environment.as_deref().ok_or_else(changed)?,
+        (
+            &project.path,
+            project.environment.as_deref().ok_or_else(changed)?,
+            None,
+        ),
         choose,
         confirm,
         #[cfg(test)]
@@ -493,22 +509,36 @@ pub(super) async fn choose_registered(
 #[path = "admission/picker.rs"]
 pub(super) mod picker;
 
-// Unregistered until the manifest, runtime and ARM identity are qualified.
-#[cfg(all(target_os = "linux", not(test)))]
-pub(crate) async fn select_existing_deployment(
-    app: &tauri::AppHandle,
+// Only the new revision crosses IPC. The deployment and both leases stay native.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) async fn select_pilot(
     state: &crate::AppState,
-    path: &str,
-) -> AppResult<SelectionResult> {
-    choose_registered(
+    request: &ReviewRequest,
+    choose: impl AsyncFnOnce() -> Option<String>,
+    confirm: impl AsyncFnOnce(String) -> bool,
+    #[cfg(test)] issuer: Replies,
+) -> AppResult<Value> {
+    match select_for_review(
         state,
-        path,
-        async || picker::deployment_id(app).await,
-        async |message| {
-            picker::confirm(app, "Select existing deployment", "Use for review", message).await
-        },
+        &state.graph_sessions,
+        (
+            &request.project_path,
+            &request.environment,
+            Some(&request.context_digest),
+        ),
+        choose,
+        confirm,
+        #[cfg(test)]
+        issuer,
     )
-    .await
+    .await?
+    {
+        SelectionResult::Review { context } => {
+            Ok(json!({"state":"selected","contextDigest":context.context_digest}))
+        }
+        SelectionResult::Cancelled => Ok(json!({"state":"cancelled"})),
+        SelectionResult::RecoveryRequired => Err(changed()),
+    }
 }
 
 #[test]
@@ -520,6 +550,7 @@ fn native_tickets_reject_forgery_expiry_supersession_and_replay() {
     assert!(first.consume(&mut reviews.0.lock().unwrap()).is_err());
     drop(first);
     let forged = Ticket {
+        displayed_revision: 0,
         nonce: Uuid::new_v4(),
         reviews: &reviews,
         issued: Instant::now(),

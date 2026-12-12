@@ -4,7 +4,9 @@ use std::{cell::Cell, rc::Rc};
 use tauri::Manager;
 use tokio::sync::oneshot;
 
-pub(super) async fn deployment_id(app: &tauri::AppHandle) -> Option<String> {
+pub(in crate::application_ownership) async fn deployment_id(
+    app: &tauri::AppHandle,
+) -> Option<String> {
     show(app, "Select an existing ARM deployment", "Verify ID", None).await
 }
 

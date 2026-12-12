@@ -71,9 +71,12 @@ when the worker closes. The PIM-specific worker purposes cannot use this path.
 
 ## Existing deployment review before azd
 
-The unregistered Linux host command `select_existing_deployment` resolves
-an exact registered project path and its selected environment from the host
-database. A native GTK dialog on the main window asks for one full ARM
+For an enabled saved review, **Verify existing application** first invokes
+`select_project_application_deployment`. Its only request fields are
+`projectPath`, `environment` and the displayed `contextDigest`. The Linux x64
+host checks the registered path and selected environment in its database,
+then checks the digest against the revision captured at ticket reservation.
+A native GTK dialog on the main window asks for one full ARM
 deployment resource ID, with cancellation as the default.
 The picker has no default from reports, saved variables, the azd locator or
 renderer state. Names, URLs, queries and IDs outside the selected resource
@@ -81,8 +84,10 @@ group are rejected. There is no search or latest-deployment fallback.
 
 Before displaying the picker, the host checks the exact registered template
 against its trusted bundled entry and immutable azd-pim revision. The manifest
-must opt into both application ID fields. The host resolves the saved
-requirements and checks the existing general-purpose Graph worker, including
+must opt into the typed GUI-only fields. The host requires exactly one saved
+`AZD_GUI_PIM_REVIEW_ENABLED=true` and the two distinct saved review IDs.
+It resolves the saved requirements and acquires the completed scoped Graph
+worker under the same registry lock used for local status, checking
 its approved scopes, tenant, account, verified principal and generation.
 It never signs in, refreshes credentials or asks for additional scopes.
 
@@ -95,11 +100,15 @@ repeats the reads and checks the saved input snapshot, source and selection
 revision, worker and principal again. A single-use ticket expires after five
 minutes. A cancelled, replaced or stale attempt cannot install a selection.
 
-The command returns cancellation, a fresh review context derived under the
-installation locks, or a recovery-required status. The caller must replace
-its old context before verification. The installed selection grants no
-checkpoint write or lifecycle action. The wizard receives no ticket, credential or
-deployment capability. A new selection invalidates the old review. The host
+The command returns only `{"state":"cancelled"}` or
+`{"state":"selected","contextDigest":"…"}`. Errors, including a pending
+recovery, return a generic refusal. The panel reloads local status and requires
+the new digest, unchanged target and verified scoped sign-in before calling
+`verify_project_application_ownership`. Cancellation also reloads the spent
+context. Recording a decision still requires separate acknowledgement.
+The installed selection grants no checkpoint write or lifecycle action.
+The wizard receives no ticket, credential or deployment capability.
+A new selection invalidates the old review. The host
 holds the environment and operation guards across selection and confirmation.
 
 The GTK picker and selection confirmation share the remaining five-minute
@@ -110,10 +119,11 @@ explicit affirmative response received before expiry can proceed. Adoption
 and journal resolution use the same dialog lifetime rules with their own
 original review and inspection deadlines.
 
-Production remains disabled. There is no registered picker or renderer
-command for this action. The bundled pilot and reviewed PIM manifest still
-lack the ownership opt-in. Native picker behavior, the dialog, authenticated
-live reads and runtime provenance remain unqualified. Tests use a synthetic
+The command is registered but production admission remains disabled.
+Platforms other than Linux x64 refuse before opening any dialog.
+The bundled pilot and reviewed PIM manifest still lack the ownership opt-in.
+Native picker behavior, the dialog, authenticated live reads and runtime
+provenance remain unqualified. Tests use a synthetic
 reviewed catalog entry, scripted picker and confirmation, synthetic ARM
 responses and the owned worker with offline authentication and HTTP adapters.
 
@@ -145,6 +155,41 @@ installed executable, account label, cached subscription or provider output
 can grant authority. Qualifying a real CLI distribution, isolated credential
 context and independent proof of the ARM caller remains separate work.
 Generic lifecycle reads are unchanged.
+
+### Production issuer review boundary
+
+The source baseline is GUI #248 at
+`0270ed0653f48466f8782feee8c27658b125dced`. The following is the boundary
+for a separate production review. This pilot approves no live issuer.
+
+1. Keep `application_ownership/review_profile.rs::catalog` independent of
+   project and renderer data. A production catalog change and a qualified
+   saved Graph sign-in path each require separate review. The test manifest
+   and fake authentication module have no deployment authority.
+2. In `command_runner/workflow_capture/arm.rs`, the non-test
+   `Lease::issue` and `Lease::guard` currently refuse. Only a trusted host
+   may supply independently verified immutable provider bytes, exclusive
+   credential configuration, expiry, AzureCloud, subscription, tenant and a
+   delegated ARM user matching the private scoped Graph subject. Bind the
+   exact worker and registry generation. Revalidate these through dispatch
+   and the final guarded action. Revoke on drift, contention or expiry.
+3. The non-test `PriorTarget::query` in `command_runner/workflow_capture.rs`
+   independently refuses. A qualified lease must own transport for only
+   the four existing bound requests, with bounded responses and currentness
+   checks before and after each. Never consult PATH, ambient credentials,
+   saved deployment locators or the generic lifecycle runner.
+4. Keep adoption separate. The non-test runtime admission in
+   `application_ownership/adoption/runtime.rs`, the pinned producer and
+   an explicit native adoption decision remain independent requirements.
+   No selection or review receipt authorizes a write.
+
+The ignored Linux x64 test
+`saved_pilot_selection_reaches_verifier_without_writes` uses only the
+test-only `arm::offline` issuer, synthetic dialog responses and the offline
+Graph worker. It checks cancellation, stale and revoked inputs and a held
+review against the database, WAL, saved environment and operation history.
+Run it with explicit ignored-test inclusion alongside the existing typed
+review and ARM lease tests. It provides no live tenant or platform qualification.
 
 ## Explicit adoption transaction
 

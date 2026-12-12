@@ -395,7 +395,7 @@ pub(crate) async fn dispatch_case(
     sessions.install(ticket, worker.clone()).await.unwrap();
     let drift = || fs::write(file.with_file_name("azd-pim-state.json"), b"{}").unwrap();
     let off = env.replace(ENABLED, "AZD_GUI_PIM_REVIEW_ENABLED=false\n");
-    if case == "status" {
+    if matches!(case, "status" | "pilot") {
         let legacy = Wizard::new();
         let ordinary = saved_review_context(&legacy.fixture.state, &legacy.fixture.project, "dev")
             .await
@@ -435,6 +435,111 @@ pub(crate) async fn dispatch_case(
         let mut expected = before.clone();
         expected["reviewSignInVerified"] = json!(true);
         assert_eq!(status().await.unwrap(), expected);
+        #[cfg(target_arch = "x86_64")]
+        if case == "pilot" {
+            let before = w.durable();
+            let blocked = async |input: ReviewRequest, issuer| {
+                assert!(admission::select_pilot(
+                    state,
+                    &input,
+                    async || panic!("inadmissible picker"),
+                    async |_| panic!("inadmissible confirmation"),
+                    issuer
+                )
+                .await
+                .is_err());
+            };
+            let mut forged = json!({"projectPath":path,"environment":"dev","contextDigest":expected["contextDigest"]});
+            forged["deploymentId"] = json!(w.id);
+            assert!(serde_json::from_value::<ReviewRequest>(forged).is_err());
+            let stale = w.fixture.request();
+            blocked(w.fixture.request(), Default::default()).await;
+            blocked(stale, w.replies.clone()).await;
+            let cancelled = admission::select_pilot(
+                state,
+                &w.fixture.request(),
+                async || None,
+                async |_| panic!("cancelled"),
+                w.replies.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(cancelled, json!({"state":"cancelled"}));
+            assert_eq!(counts(), (1, 0));
+            let pick = async |accept: bool| {
+                let input = w.fixture.request();
+                w.queue("ok");
+                admission::select_pilot(
+                    state,
+                    &input,
+                    async || Some(w.id.clone()),
+                    async |message: String| {
+                        assert!(
+                            message.contains(&w.id.to_ascii_lowercase())
+                                && message.contains(APPLICATION)
+                        );
+                        if accept {
+                            w.queue("ok");
+                        }
+                        accept
+                    },
+                    w.replies.clone(),
+                )
+                .await
+                .unwrap()
+            };
+            assert_eq!(pick(false).await, json!({"state":"cancelled"}));
+            assert_eq!(counts(), (1, 1));
+            w.empty();
+            assert_eq!(before, w.durable());
+            let old = w.fixture.request();
+            let selected = pick(true).await;
+            let fresh = status().await.unwrap();
+            assert_eq!(fresh["reviewSignInVerified"], true);
+            assert_ne!(fresh["contextDigest"], old.context_digest);
+            assert_eq!(
+                selected,
+                json!({"state":"selected","contextDigest":fresh["contextDigest"]})
+            );
+            let input: ReviewRequest = serde_json::from_value(json!({
+                "projectPath":path,"environment":"dev","contextDigest":selected["contextDigest"]
+            }))
+            .unwrap();
+            w.queue("ok");
+            let Verification::Verified {
+                verification_digest,
+                ..
+            } = verify_registered(state, &input).await.unwrap()
+            else {
+                panic!("expected verified application")
+            };
+            w.queue("ok");
+            let public = confirm_and_hold(state, &input, &verification_digest)
+                .await
+                .unwrap();
+            assert_eq!(public["kind"], "ownershipReviewDecision");
+            assert!(state.application_reviews.0.lock().unwrap().held.is_some());
+            assert_eq!(counts(), (1, 4));
+            assert!(w.replies.lock().unwrap().is_empty());
+            assert_eq!(before, w.durable());
+            worker.cancel();
+            assert_eq!(status().await.unwrap()["reviewSignInVerified"], false);
+            assert!(!matches!(
+                verify_registered(state, &input).await,
+                Ok(Verification::Verified { .. })
+            ));
+            blocked(w.fixture.request(), admission::Replies::admitted()).await;
+            assert_eq!(counts(), (1, 4));
+            w.empty();
+            assert_eq!(before, w.durable());
+            let disabled = w.fixture.request();
+            fs::write(&file, &off).unwrap();
+            blocked(disabled, admission::Replies::admitted()).await;
+            assert!(status().await.is_err());
+            assert_eq!(counts(), (1, 4));
+            worker.close().await;
+            return;
+        }
         let mut generic:crate::models::ConnectionStatus=serde_json::from_value(json!({
             "id":"graphPowerShell","name":"Graph","required":true,"reason":"generic","state":"disconnected"
         })).unwrap();

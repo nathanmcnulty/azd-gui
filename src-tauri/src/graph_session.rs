@@ -1413,11 +1413,20 @@ impl GraphSessions {
     }
 
     pub(crate) fn review_sign_in_verified(&self, snapshot: &RequirementSnapshot) -> bool {
-        GraphWorker::saved_review(snapshot)
-            && self.current.lock().is_ok_and(|registry| {
-                registry.review_sign_in_complete
-                    && self.checked_application_worker(&registry, snapshot).is_ok()
-            })
+        self.completed_review_worker(snapshot).is_ok()
+    }
+
+    // Snapshot the completed sign-in and exact worker under one registry lock.
+    pub(crate) fn completed_review_worker(
+        &self,
+        snapshot: &RequirementSnapshot,
+    ) -> AppResult<ApplicationWorker> {
+        let unavailable = || invalid("Complete sign-in for this saved review.");
+        let registry = self.current.lock().map_err(|_| unavailable())?;
+        if !GraphWorker::saved_review(snapshot) || !registry.review_sign_in_complete {
+            return Err(unavailable());
+        }
+        self.checked_application_worker(&registry, snapshot)
     }
 
     pub(crate) fn application_worker(
@@ -2040,7 +2049,7 @@ mod tests {
             )
             .await
             .unwrap();
-            if case != "status" {
+            if !matches!(case, "status" | "pilot") {
                 worker.authenticate().await.unwrap();
                 worker.checked_probe(|| Ok(())).await.unwrap();
             }
@@ -2073,6 +2082,13 @@ mod tests {
     #[ignore = "offline scoped sign-in with synthetic authentication and Graph"]
     async fn saved_review_status_is_local_and_bound_to_completed_sign_in() {
         dispatch_fixture("status").await;
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "offline saved command route with synthetic Graph and ARM"]
+    async fn saved_pilot_selection_reaches_verifier_without_writes() {
+        dispatch_fixture("pilot").await;
     }
 
     #[cfg(target_os = "linux")]
