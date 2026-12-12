@@ -209,7 +209,7 @@ struct ProgressFrame {
     evidence: ContextEvidence,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Reply {
     sequence: u64,
@@ -221,21 +221,17 @@ struct Reply {
     evidence: Option<ContextEvidence>,
     #[serde(default)]
     pim_plan: Option<serde_json::Value>,
-    // Only the offline harness calls this action until the production host
-    // admits an independently verified workflow hostname.
-    #[cfg(test)]
     #[serde(default)]
     application_read: Option<ApplicationReadReply>,
     #[serde(default)]
     error_code: Option<String>,
 }
 
-#[cfg(test)]
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ApplicationReadReply {
-    status: u16,
-    body: Option<String>,
+pub(crate) struct ApplicationReadReply {
+    pub(crate) status: u16,
+    pub(crate) body: Option<String>,
 }
 
 struct Transport {
@@ -633,6 +629,9 @@ impl GraphWorker {
             };
             return Err(invalid(message));
         }
+        if reply.application_read.is_some() != (action == "applicationRead") {
+            return Err(invalid("Unexpected application read reply."));
+        }
         if action != "initialize" {
             let evidence = reply
                 .evidence
@@ -764,7 +763,6 @@ impl GraphWorker {
                 ok: true,
                 evidence: Some(progress.evidence),
                 pim_plan: None,
-                #[cfg(test)]
                 application_read: None,
                 error_code: None,
             },
@@ -1166,6 +1164,77 @@ impl GraphSessions {
         }
     }
 
+    /// Use the already admitted worker and its most recent verified credential.
+    /// The caller needs independently verified deployment evidence before calling.
+    #[allow(dead_code)]
+    pub(crate) async fn read_existing_application(
+        &self,
+        binding: &GraphBinding,
+        operator: &str,
+        object_id: Uuid,
+    ) -> AppResult<ApplicationReadReply> {
+        if object_id.is_nil()
+            || operator.len() != 64
+            || !operator
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            || binding.purpose.is_some()
+            || !binding
+                .scopes
+                .iter()
+                .any(|scope| scope.eq_ignore_ascii_case("Application.Read.All"))
+        {
+            return Err(invalid(
+                "An exact application and approved read session are required.",
+            ));
+        }
+        let (worker, generation) = {
+            let registry = self
+                .current
+                .lock()
+                .map_err(|_| invalid("Graph sessions unavailable."))?;
+            let worker = registry
+                .worker
+                .as_ref()
+                .filter(|worker| &worker.binding == binding)
+                .cloned()
+                .ok_or_else(|| invalid("No owned Graph session for this application review."))?;
+            (worker, registry.generation)
+        };
+        let observed = worker.process_evidence()?;
+        if !observed.active
+            || observed.context.verification_reads == 0
+            || observed.context.principal_fingerprint.as_deref() != Some(operator)
+        {
+            return Err(invalid(
+                "Graph verification for the approved operator is unavailable.",
+            ));
+        }
+        let response = worker
+            .request_parameters(
+                "applicationRead",
+                false,
+                TIMEOUT,
+                Some(serde_json::json!({
+                    "tenantId": binding.tenant_id,
+                    "operatorFingerprint": operator,
+                    "objectId": object_id
+                })),
+            )
+            .await;
+        let reply = match response {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.invalidate_worker(&worker);
+                return Err(error);
+            }
+        };
+        self.ensure_current(generation, &worker)?;
+        reply
+            .application_read
+            .ok_or_else(|| invalid("Owned application evidence absent."))
+    }
+
     pub async fn verified_binding(&self) -> AppResult<Option<(GraphBinding, ContextEvidence)>> {
         let worker = self
             .current
@@ -1452,20 +1521,34 @@ mod tests {
             )
             .unwrap();
 
-            let reply = request_application(
-                &worker,
-                application_parameters(APPLICATION_TENANT, &operator, APPLICATION_OBJECT),
-            )
-            .await
-            .unwrap();
-            let context = reply.evidence.unwrap();
+            let sessions = GraphSessions::default();
+            sessions.replace(worker.clone()).await.unwrap();
+            let object = Uuid::parse_str(APPLICATION_OBJECT).unwrap();
+            let mut foreign = worker.binding.clone();
+            foreign.tenant_id = "44444444-4444-4444-8444-444444444444".into();
+            let other_operator = "0".repeat(64);
+            for (binding, supplied_operator, object) in [
+                (&foreign, operator.as_str(), object),
+                (&worker.binding, other_operator.as_str(), object),
+                (&worker.binding, operator.as_str(), Uuid::nil()),
+            ] {
+                assert!(sessions
+                    .read_existing_application(binding, supplied_operator, object)
+                    .await
+                    .is_err());
+            }
+            assert_eq!(fixture.calls().len(), 2 * probes as usize + 1);
+            let response = sessions
+                .read_existing_application(&worker.binding, &operator, object)
+                .await
+                .unwrap();
+            let context = worker.process_evidence().unwrap().context;
             assert_eq!(context.tenant_id, APPLICATION_TENANT);
             assert_eq!(
                 context.principal_fingerprint.as_deref(),
                 Some(operator.as_str())
             );
             assert_eq!(context.verification_reads, probes);
-            let response = reply.application_read.unwrap();
             assert_eq!(response.status, status);
             assert_eq!(response.body.is_some(), status == 200 && mode == "good");
             ownership::verify_worker_response(
