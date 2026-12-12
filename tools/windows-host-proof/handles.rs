@@ -26,52 +26,79 @@ enum Refusal {
 }
 
 fn private(file: &File, sid: &str) -> Result<(), Refusal> {
+    let sid: Vec<u16> = sid.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut expected = null_mut();
     let mut descriptor = null_mut();
-    let mut text = null_mut();
-    let mut count = 0;
+    let mut owner = null_mut();
+    let mut acl = null_mut();
     let fields = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-    // SAFETY: live file, separate output buffers. Both Win32 allocations
-    // remain live through conversion and are released with LocalFree.
+    // SAFETY: Windows owns the returned descriptor, ACE and SID buffers. The
+    // owner and ACE borrow the descriptor until both allocations are released.
     unsafe {
-        if GetSecurityInfo(
+        if ConvertStringSidToSidW(sid.as_ptr(), &mut expected) == 0 {
+            return Err(Refusal::Conversion);
+        }
+        let result = if GetSecurityInfo(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
             fields,
+            &mut owner,
             null_mut(),
-            null_mut(),
-            null_mut(),
+            &mut acl,
             null_mut(),
             &mut descriptor,
         ) != 0
         {
-            return Err(Refusal::Security);
-        }
-        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor,
-            SDDL_REVISION_1,
-            fields,
-            &mut text,
-            &mut count,
-        ) != 0;
-        // NTFS can mark the protected DACL auto-inherited. Still require
-        // exactly one explicit full-control allow ACE and the same owner.
-        let converted = ok && !text.is_null() && count > 0;
-        let matched = converted
-            && String::from_utf16_lossy(std::slice::from_raw_parts(text, count as usize))
-                .trim_end_matches('\0')
-                .replace("D:PAI(", "D:P(")
-                == format!("O:{sid}D:P(A;;FA;;;{sid})");
-        if ok {
-            LocalFree(text.cast());
-        }
-        LocalFree(descriptor);
-        if !converted {
-            Err(Refusal::Conversion)
-        } else if !matched {
-            Err(Refusal::Mismatch)
-        } else {
+            Err(Refusal::Security)
+        } else if private_dacl(descriptor, owner, acl, expected) {
             Ok(())
+        } else {
+            Err(Refusal::Mismatch)
+        };
+        if !descriptor.is_null() {
+            LocalFree(descriptor);
         }
+        LocalFree(expected);
+        result
+    }
+}
+
+// SAFETY: non-null inputs point into live Windows-validated allocations.
+unsafe fn private_dacl(
+    descriptor: PSECURITY_DESCRIPTOR,
+    owner: PSID,
+    acl: *const ACL,
+    expected: PSID,
+) -> bool {
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    let mut control = 0;
+    let mut revision = 0;
+    let mut entry = null_mut();
+    unsafe {
+        if descriptor.is_null()
+            || owner.is_null()
+            || acl.is_null()
+            || GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0
+            || control & (SE_DACL_PRESENT | SE_DACL_PROTECTED)
+                != (SE_DACL_PRESENT | SE_DACL_PROTECTED)
+            || EqualSid(owner, expected) == 0
+            || (*acl).AceCount != 1
+            || GetAce(acl, 0, &mut entry) == 0
+            || entry.is_null()
+        {
+            return false;
+        }
+        let header = &*entry.cast::<ACE_HEADER>();
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE || header.AceFlags != 0 {
+            return false;
+        }
+        let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        if usize::from(header.AceSize) != sid_offset + GetLengthSid(expected) as usize {
+            return false;
+        }
+        let ace = &*entry.cast::<ACCESS_ALLOWED_ACE>();
+        ace.Mask == FILE_ALL_ACCESS
+            && EqualSid(std::ptr::addr_of!(ace.SidStart).cast_mut().cast(), expected) != 0
     }
 }
 
