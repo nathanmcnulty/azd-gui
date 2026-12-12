@@ -90,22 +90,53 @@ saved selection and original Graph session again.
 The owned application read carries its worker reference, registry generation,
 tenant, canonical account and principal fingerprint through verification and
 review. Only the fingerprint enters the public operator binding. Replacement
-invalidates the result even for the same account. The native launch gate
-checks expiry while holding the registry lock immediately before spawn.
+invalidates the result even for the same account.
 
-A UI review receipt grants no write. A separate native decision must cover
-the operation, application and exact workflow identity. The protected
-producer environment includes `AZD_GUI_APPROVED_WORKFLOW_PRINCIPAL_ID`,
-`AZD_GUI_APPROVED_TENANT_ID`, `AZD_GUI_APPROVED_SUBSCRIPTION_ID` and
-`AZD_GUI_APPROVED_OPERATOR_ACCOUNT` alongside the workflow ID, hostname and
-application IDs. Generic hooks remain blocked.
+## Explicit adoption transaction
 
-Standalone PIM persistence remains disconnected. Its proposed host handoff
-uses a typed decision with the exact selectors, environment, deadline,
-explicit approval and expected state hash or `absent`. A trusted read-only
-evidence callback and a one-shot Boolean recheck under the project lock
-are required before commit. This GUI slice supplies no live selector,
-callback transport, state writer or script invocation.
+The lifecycle runner has no adoption decision or checkpoint capability.
+The reviewed deployment producer is restricted to the offline Windows
+fixture. Generic Graph hooks remain blocked. Neither an azd deployment
+locator nor a serialized UI review can start an adoption.
+
+A successful review creates a private, single-use handle. The unregistered
+native transaction consumes it on the first attempt, including refusal or
+contention. It excludes GUI operations and environment edits and takes a
+nonblocking lock on the existing private `.azure` directory. The host keeps
+the lock through checkpoint readback. The PIM writer separately locks the
+project root. No lock file, operation history, requirements snapshot or
+lifecycle process is needed.
+
+The host rechecks the canonical registered target, saved selection, exact
+ARM evidence and Graph application before and after the native dialog.
+The original worker and generation must still be active. The dialog names
+the exact application, operator, workflow, managed identity, source,
+environment, checkpoint digest or absence, deadline and operation nonce.
+Only the affirmative action permits the private checkpoint call.
+
+The four raw producer files are pinned by length and SHA-256 to azd-pim
+`f34ce3ea0c10b6c4efa3bdd007243088810f6eb4`. The in-process contract takes
+an immutable decision, a read-only evidence callback and a one-shot Boolean
+recheck. The latter compares the whole decision, saved inputs and checkpoint
+and consumes authority under the Graph registry lock before staging.
+No decision travels via a child environment, renderer or editable script.
+Linux x64 qualification requires a canonical owned project, safe ancestors,
+private 0700 directories and an absent or single-link 0600 checkpoint.
+The host bounds checkpoint reads to 1 MiB. Windows persistence is disabled.
+
+Only `ownershipRecorded` yields a scoped receipt after matching the producer
+receipt to the actual checkpoint bytes and application record. A refusal
+yields `declined`, a known pre-commit failure yields `failedBeforeCommit`,
+and ambiguous results yield `commitUncertain`. Reconcile uncertainty before
+a fresh decision. Ownership recording says nothing about deployment
+eligibility, permission grants, activation or delivery.
+
+The executable transport is a test double. Production still needs an
+independently qualified deployment selector and a private in-process
+PowerShell host that executes only the verified bytes and binds both
+callbacks. The native dialog and transaction have no IPC registration.
+The offline pin test accepts a restored scripts directory through
+`AZD_GUI_TEST_ADOPTION_PIN_DIR` in test builds only.
 
 ## Workflow hostname producer contract
 

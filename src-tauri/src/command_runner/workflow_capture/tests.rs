@@ -162,7 +162,6 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
             producer_sha256: hex::encode(Sha256::digest(script.as_bytes())),
             script,
             readback,
-            admission: Some(HookAdmission::OfflineFixture),
             completion,
             offline_powershell: None,
         },
@@ -706,115 +705,6 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
     let emitted = serde_json::to_string(&*events.lock().unwrap()).unwrap();
     assert!(!emitted.contains("example.logic.azure.com"));
     assert!(!emitted.contains("synthetic failure after role linking"));
-}
-
-#[tokio::test]
-async fn reviewed_adoption_waits_for_exact_native_approval_before_starting_the_hook() {
-    for scenario in [
-        "approved",
-        "declined",
-        "wrong-operation",
-        "changed-target",
-        "foreign-workflow",
-        "missing-principal",
-        "foreign-principal",
-        "wrong-approval-principal",
-    ] {
-        let fixture = Fixture::new();
-        if scenario != "missing-principal" {
-            let principal = if scenario == "foreign-principal" {
-                APP_OBJECT
-            } else {
-                PRINCIPAL
-            };
-            let saved = fs::read_to_string(fixture.saved()).unwrap();
-            fs::write(
-                fixture.saved(),
-                format!("{saved}{WORKFLOW_PRINCIPAL}={principal}\n"),
-            )
-            .unwrap();
-        }
-        if scenario == "foreign-workflow" {
-            let foreign = fs::read_to_string(fixture.saved())
-                .unwrap()
-                .replace("pim-revoke-sessions-example", "pim-revoke-sessions-other");
-            fs::write(fixture.saved(), foreign).unwrap();
-        }
-        let script = format!(
-            "if ($env:{WORKFLOW_ID} -cne '{}' -or $env:{APPLICATION_OBJECT_ID} -cne '{APP_OBJECT}' -or $env:{APPLICATION_CLIENT_ID} -cne '{APP_CLIENT}' -or $env:AZD_GUI_APPROVED_WORKFLOW_PRINCIPAL_ID -cne '{PRINCIPAL}' -or $env:AZD_GUI_APPROVED_TENANT_ID -cne '11111111-1111-4111-8111-111111111111' -or $env:AZD_GUI_APPROVED_SUBSCRIPTION_ID -cne '22222222-2222-4222-8222-222222222222' -or $env:AZD_GUI_APPROVED_OPERATOR_ACCOUNT -cne 'operator@example.test') {{ exit 19 }}; {EMIT}",
-            WORKFLOW.to_ascii_lowercase()
-        );
-        let (mut candidate, receiver) = capture(&fixture, script);
-        let (target, ready) = oneshot::channel();
-        let (decision, approval) = oneshot::channel();
-        candidate.admission = Some(HookAdmission::ApprovedAdoption {
-            identity_response: json!({"id": WORKFLOW, "principalId": PRINCIPAL})
-                .to_string()
-                .into_bytes(),
-            target,
-            decision: approval,
-        });
-        let (sink, events) = record_events();
-        let operation = fixture.launch(candidate, sink).unwrap();
-        let challenge = tokio::time::timeout(Duration::from_secs(10), ready)
-            .await
-            .unwrap();
-        if matches!(
-            scenario,
-            "foreign-workflow" | "missing-principal" | "foreign-principal"
-        ) {
-            assert!(challenge.is_err());
-            assert!(result(receiver).await.is_none());
-            fixture.assert_operation(&operation, "failed");
-            assert!(!events.lock().unwrap().iter().any(|e| e.state == "running"));
-            continue;
-        }
-        let mut challenge = challenge.unwrap();
-        assert_eq!(challenge.workflow_principal_id.to_string(), PRINCIPAL);
-        assert_eq!(challenge.operation_id, operation);
-        assert_eq!(
-            challenge.workflow_resource_id,
-            WORKFLOW.to_ascii_lowercase()
-        );
-        assert!(!events.lock().unwrap().iter().any(|e| e.state == "running"));
-
-        if scenario == "declined" {
-            drop(decision);
-        } else {
-            if scenario == "wrong-operation" {
-                challenge.operation_id = Uuid::new_v4().to_string();
-            }
-            if scenario == "wrong-approval-principal" {
-                challenge.workflow_principal_id = Uuid::new_v4();
-            }
-            let approval = crate::application_ownership::tests::approve_test_adoption(
-                &fixture.database,
-                &fixture.project.path,
-                "dev",
-                challenge,
-                Uuid::parse_str(APP_CLIENT).unwrap(),
-            )
-            .unwrap();
-            if scenario == "changed-target" {
-                fs::write(
-                    fixture.saved(),
-                    SAVED_TARGET.replace("rg-fixture", "rg-other"),
-                )
-                .unwrap();
-            }
-            decision.send(approval).ok().unwrap();
-        }
-
-        let receipt = result(receiver).await;
-        if scenario == "approved" {
-            assert!(receipt.is_some());
-            fixture.assert_operation(&operation, "succeeded");
-        } else {
-            assert!(receipt.is_none());
-            fixture.assert_operation(&operation, "failed");
-            assert!(!events.lock().unwrap().iter().any(|e| e.state == "running"));
-        }
-    }
 }
 
 #[tokio::test]

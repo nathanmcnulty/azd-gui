@@ -1037,16 +1037,12 @@ fn spawn_native_operation(
 
     let result_id = operation_id.clone();
     tauri::async_runtime::spawn(async move {
-        let workflow = if let Some((mut capture, prepared)) = workflow {
+        let workflow = if let Some((capture, prepared)) = workflow {
             let persistence = persistence.as_ref().expect("reviewed workflow persistence");
             let readback = tokio::select! {
                 biased;
                 _ = &mut cancel_receiver => None,
-                result = async {
-                    let mut verified = prepared.verify(persistence).await?;
-                    capture.authorize(&mut verified, &mut spec, &operation_id, persistence).await?;
-                    Ok::<_, AppError>(verified)
-                } => Some(result),
+                result = prepared.verify(persistence) => Some(result),
             };
             match readback {
                 Some(Ok(verified)) => Some((capture, verified)),
@@ -1099,12 +1095,8 @@ fn spawn_native_operation(
             }
         };
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let spawn = if let Some((_, verified)) = &workflow {
-            operations
-                .spawn_reviewed_if_reserved(&operation_id, || {
-                    verified.while_approved(|| command.spawn())
-                })
-                .and_then(Option::transpose)
+        let spawn = if workflow.is_some() {
+            operations.spawn_reviewed_if_reserved(&operation_id, || command.spawn())
         } else {
             Ok(Some(command.spawn()))
         };

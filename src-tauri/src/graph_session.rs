@@ -865,10 +865,20 @@ pub(crate) struct AdoptionSession {
 }
 
 impl AdoptionSession {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn same_worker(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.registry.ptr_eq(&other.registry)
+            && self.worker.ptr_eq(&other.worker)
+            && self.identity() == other.identity()
+            && self.account == other.account
+    }
+
     pub(crate) fn identity(&self) -> (Uuid, &str) {
         (self.tenant, &self.operator)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn account(&self) -> &str {
         &self.account
     }
@@ -1583,11 +1593,23 @@ mod tests {
         crate::command_runner::READ_ONLY_WIZARD
             .scope(
                 (),
-                ownership::exercise_wizard(&sessions, worker.binding.clone(), operator),
+                ownership::exercise_wizard(
+                    &sessions,
+                    worker.binding.clone(),
+                    #[cfg(target_os = "linux")]
+                    fixture.root.path(),
+                    operator,
+                ),
             )
             .await;
         let calls = fixture.calls();
-        assert_eq!(calls.len(), 7);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            calls.len(),
+            6 + crate::application_ownership::adoption::tests::GRAPH_READS
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(calls.len(), 6);
         for read in &calls[3..] {
             assert_eq!(read["kind"], "application-read");
             assert_eq!(read["method"], "GET");
@@ -1599,7 +1621,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "offline real PowerShell application worker; substitutes MSAL and HTTP"]
     async fn application_worker_replacement_cannot_adopt_an_earlier_read() {
-        use crate::application_ownership::{tests as ownership, AdoptionTarget};
+        use crate::application_ownership::tests as ownership;
         let fixture = Fixture::new();
         std::fs::write(
             fixture.root.path().join("application.json"),
@@ -1617,21 +1639,8 @@ mod tests {
                 .read_existing_application(&worker.binding, &operator, object)
                 .await
                 .unwrap();
-            let delayed = ownership::verify_worker_response(read.clone(), 200, None).unwrap();
             let receipt = ownership::verify_worker_response(read, 200, None).unwrap();
-            let target = AdoptionTarget {
-                operation_id: Uuid::new_v4().to_string(),
-                workflow_resource_id: "/subscriptions/22222222-2222-4222-8222-222222222222/resourcegroups/rg-fixture/providers/microsoft.logic/workflows/example".into(),
-                hostname: "example.logic.azure.com".into(),
-                workflow_principal_id: Uuid::new_v4(),
-            };
-            let approval = receipt
-                .approve_adoption(target.clone(), |_, _| true)
-                .unwrap();
-            assert_eq!(
-                approval.while_current(|| sessions.current.try_lock().is_err()),
-                Some(true)
-            );
+            assert!(receipt.is_current());
 
             let next = if replacement == "pimPlan" {
                 let mut plan = binding();
@@ -1668,10 +1677,7 @@ mod tests {
             } else {
                 assert!(new_read.is_err());
             }
-            assert!(delayed
-                .approve_adoption(target, |_, _| panic!("stale prompt"))
-                .is_err());
-            assert!(approval.while_current(|| panic!("stale launch")).is_none());
+            assert!(!receipt.is_current());
             sessions.invalidate();
             next.close().await;
             worker.close().await;
