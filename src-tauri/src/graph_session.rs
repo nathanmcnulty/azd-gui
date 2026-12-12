@@ -1726,6 +1726,34 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[ignore = "offline host with synthetic ARM, identity and dialogs and pinned PIM"]
+    async fn native_host_selection_review_recovery_and_one_shot_adoption() {
+        use crate::application_ownership::tests as ownership;
+        let fixture = Fixture::new();
+        let root = fixture.root.path();
+        std::fs::write(
+            root.join("application.json"),
+            ownership::application_body().to_string(),
+        )
+        .unwrap();
+        let sessions = GraphSessions::default();
+        let worker = GraphWorker::spawn_with_module(
+            ownership::selector_binding(),
+            Some(&root.join("Fake.Graph.psm1")),
+        )
+        .await
+        .unwrap();
+        worker.authenticate().await.unwrap();
+        worker.probe().await.unwrap();
+        sessions.replace(worker.clone()).await.unwrap();
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope((), ownership::selection::host_flow(sessions))
+            .await;
+        worker.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     #[ignore = "offline post-admission dispatch with real owned workers and synthetic MSAL, HTTP and ARM"]
     async fn replacement_at_dispatch_never_receives_a_post_admission_read() {
         use crate::application_ownership::tests as ownership;

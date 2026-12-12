@@ -616,7 +616,12 @@ fn exercise_oversized(
 
     write_checkpoint(path, original);
     assert_eq!(
-        resolve_oversized(state, prior, &proof),
+        inspect_pending_application(state, prior.project())
+            .unwrap()
+            .resolve(state, |message| {
+                assert!(message.contains(&proof.sha256));
+                true
+            }),
         Some(Reconciliation::MatchesProjection)
     );
     assert!(resolve_oversized(state, prior, &proof).is_none());
@@ -797,4 +802,93 @@ fn checkpoint_rejects_ambiguous_and_ineligible_input() {
         large("12345678901234567890123456"),
         large("12345678901234567890123457")
     );
+}
+
+pub(in crate::application_ownership) fn host_recovery(
+    state: &crate::AppState,
+    project: &str,
+    operation: Uuid,
+    unchanged: impl Fn(),
+) {
+    assert!(inspect_pending_application(state, "foreign").is_none());
+    let inspect = || inspect_pending_application(state, project).unwrap();
+    assert!(inspect()
+        .resolve(state, |message| {
+            assert!(message.contains(&operation.to_string()));
+            unchanged();
+            false
+        })
+        .is_none());
+    let stale = inspect();
+    let expired = PendingInspection {
+        issued: Instant::now() - REVIEW_LIFETIME,
+        ..inspect()
+    };
+    assert!(expired.resolve(state, |_| panic!("expired")).is_none());
+    unchanged();
+    assert_eq!(
+        inspect().resolve(state, |_| {
+            unchanged();
+            true
+        }),
+        Some(Reconciliation::Unchanged)
+    );
+    assert!(stale.resolve(state, |_| panic!("stale")).is_none());
+    assert!(inspect_pending_application(state, project).is_none());
+}
+
+pub(in crate::application_ownership) async fn host_action(
+    state: &crate::AppState,
+    request: &ReviewRequest,
+    digest: &str,
+    database_path: &Path,
+    approve: bool,
+    prompt: impl FnOnce(),
+) {
+    let prior = state
+        .application_reviews
+        .0
+        .lock()
+        .unwrap()
+        .prior
+        .clone()
+        .unwrap();
+    let transport = Offline {
+        scenario: "success",
+        calls: Cell::new(0),
+        prior: &prior,
+        database_path,
+        initial: Vec::new(),
+    };
+    let inputs = || {
+        fixture_assets(Path::new(
+            &std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap(),
+        ))
+    };
+    assert!(matches!(
+        adopt_held(state, request, "forged", inputs(), &transport, |_| panic!(
+            "forged"
+        ))
+        .await,
+        Outcome::FailedBeforeCommit
+    ));
+    let result = adopt_held(state, request, digest, inputs(), &transport, |message| {
+        assert!(message.contains("Graph operator:"));
+        prompt();
+        approve
+    })
+    .await;
+    assert!(matches!(
+        (approve, result),
+        (false, Outcome::Declined) | (true, Outcome::OwnershipRecorded { .. })
+    ));
+    assert!(matches!(
+        adopt_held(state, request, digest, inputs(), &transport, |_| panic!(
+            "replay"
+        ))
+        .await,
+        Outcome::FailedBeforeCommit
+    ));
+    assert_eq!(transport.calls.get(), usize::from(approve));
+    assert!(state.application_reviews.0.lock().unwrap().held.is_none());
 }

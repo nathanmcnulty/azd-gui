@@ -507,6 +507,7 @@ impl VerificationAttempt {
 struct ReviewState {
     selecting: Option<Uuid>,
     reviewed: Option<Uuid>,
+    held: Option<ReviewReceipt>,
     prior: Option<Arc<PriorDeployment>>,
     in_flight: Option<VerificationAttempt>,
     pending: Option<Pending>,
@@ -517,6 +518,7 @@ impl ReviewState {
     fn invalidate(&mut self) {
         self.selecting = None;
         self.reviewed = None;
+        self.held = None;
         self.prior = None;
         self.in_flight = None;
         self.pending = None;
@@ -544,8 +546,18 @@ pub(crate) struct ReviewContext {
     context_digest: String,
 }
 
+impl ReviewContext {
+    fn new(target: Target, revision: u64) -> Self {
+        Self {
+            context_digest: target.context_digest(revision),
+            resource_group: target.resource_group.clone(),
+            target,
+        }
+    }
+}
+
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReviewRequest {
     project_path: String,
     environment: String,
@@ -666,20 +678,16 @@ impl Reviews {
             .map_err(|_| invalid("Application review is unavailable."))?;
         let target = registered_target(database, path, environment).and_then(Target::reviewable);
         if state
-            .pending
+            .held
             .as_ref()
-            .map(|pending| &pending.target)
+            .map(|receipt| &receipt.binding.target)
+            .or_else(|| state.pending.as_ref().map(|pending| &pending.target))
             .or_else(|| state.in_flight.as_ref().map(|attempt| &attempt.target))
             .is_some_and(|active| target.as_ref().ok() != Some(active))
         {
             state.invalidate();
         }
-        let target = target?;
-        Ok(ReviewContext {
-            context_digest: target.context_digest(state.revision),
-            resource_group: target.resource_group.clone(),
-            target,
-        })
+        Ok(ReviewContext::new(target?, state.revision))
     }
 
     fn begin_verification(
@@ -692,6 +700,7 @@ impl Reviews {
             .map_err(|_| invalid("Application review is unavailable."))?;
         state.selecting = None;
         state.reviewed = None;
+        state.held = None;
         state.pending = None;
         state.in_flight = None;
         let target = resolve(state.revision)?;
@@ -1047,14 +1056,7 @@ pub(crate) async fn verify_project_application_ownership(
     state: tauri::State<'_, crate::AppState>,
     request: ReviewRequest,
 ) -> AppResult<Verification> {
-    let _lock = state.environment_writes.lock().await;
-    verify_saved_project(
-        &state.application_reviews,
-        &state.database,
-        &state.graph_sessions,
-        &request,
-    )
-    .await
+    verify_registered(&state, &request).await
 }
 
 #[tauri::command]
@@ -1062,15 +1064,42 @@ pub(crate) async fn confirm_project_application_review(
     state: tauri::State<'_, crate::AppState>,
     request: ReviewRequest,
     verification_digest: String,
-) -> AppResult<ReviewReceipt> {
+) -> AppResult<Value> {
+    confirm_and_hold(&state, &request, &verification_digest).await
+}
+
+async fn verify_registered(
+    state: &crate::AppState,
+    request: &ReviewRequest,
+) -> AppResult<Verification> {
     let _lock = state.environment_writes.lock().await;
-    confirm_prior_review(
+    verify_saved_project(
         &state.application_reviews,
         &state.database,
-        &request,
-        &verification_digest,
+        &state.graph_sessions,
+        request,
     )
     .await
+}
+
+// The registered command returns the same public review projection. Only
+// host memory retains the actual receipt, session, prior and random handle.
+async fn confirm_and_hold(
+    state: &crate::AppState,
+    request: &ReviewRequest,
+    digest: &str,
+) -> AppResult<Value> {
+    let _lock = state.environment_writes.lock().await;
+    let reviews = &state.application_reviews;
+    let receipt = confirm_prior_review(reviews, &state.database, request, digest).await?;
+    let public = serde_json::to_value(&receipt)?;
+    let changed = || invalid("The application review changed. Verify again.");
+    let mut active = reviews.0.lock().map_err(|_| changed())?;
+    if active.reviewed != Some(receipt.handle) || !receipt.is_current() {
+        return Err(changed());
+    }
+    active.held = Some(receipt);
+    Ok(public)
 }
 
 impl ReviewRequest {

@@ -71,9 +71,10 @@ when the worker closes. The PIM-specific worker purposes cannot use this path.
 
 ## Existing deployment review before azd
 
-The unregistered native command `select_existing_deployment` takes the
-registered project and environment from the host. A separate native picker
-must request one full ARM deployment resource ID or return cancellation.
+The unregistered Linux host command `select_existing_deployment` resolves
+an exact registered project path and its selected environment from the host
+database. A native GTK dialog on the main window asks for one full ARM
+deployment resource ID, with cancellation as the default.
 The picker has no default from reports, saved variables, the azd locator or
 renderer state. Names, URLs, queries and IDs outside the selected resource
 group are rejected. There is no search or latest-deployment fallback.
@@ -94,8 +95,10 @@ repeats the reads and checks the saved input snapshot, source and selection
 revision, worker and principal again. A single-use ticket expires after five
 minutes. A cancelled, replaced or stale attempt cannot install a selection.
 
-The installed selection allows a fresh wizard review. It grants no checkpoint
-write or lifecycle action. The wizard receives no ticket, credential or
+The command returns cancellation, a fresh review context derived under the
+installation locks, or a recovery-required status. The caller must replace
+its old context before verification. The installed selection grants no
+checkpoint write or lifecycle action. The wizard receives no ticket, credential or
 deployment capability. A new selection invalidates the old review. The host
 holds the environment and operation guards across selection and confirmation.
 
@@ -122,9 +125,13 @@ The reviewed deployment producer is restricted to the offline Windows
 fixture. Generic Graph hooks remain blocked. Neither an azd deployment
 locator nor a serialized UI review can start an adoption.
 
-A successful review creates a private, single-use handle. The unregistered
-native transaction consumes it on the first attempt, including refusal or
-contention. It excludes GUI operations and environment edits and takes a
+The registered confirmation command returns only the public review fields.
+The host retains the complete receipt and its single-use random handle.
+Starting another verification or invalidating the selection discards them.
+The displayed receipt digest and review context can reject stale actions.
+They cannot reconstruct a receipt or authorize an adoption. The unregistered
+native transaction takes the stored receipt on the first matching attempt,
+including refusal or contention. It excludes GUI operations and environment edits and takes a
 nonblocking lock on the existing private `.azure` directory. The host keeps
 the lock through checkpoint readback. The PIM writer separately locks the
 project root. No lock file, operation history, requirements snapshot or
@@ -177,9 +184,11 @@ timestamps. It contains no decision, checkpoint contents or authority.
 An unresolved row blocks review, confirmation and adoption across restarts
 using that database. Removing a project does not clear the row.
 
-Recovery is a separate native action. The host uses the admitted prior
-deployment, takes the GUI exclusion and both directory locks, and reads
-the exact checkpoint again. Only the unchanged original or a complete
+Recovery requires two separate native actions. The host uses the current
+admission to inspect a pending checkpoint under GUI exclusion and both
+directory locks. It retains private evidence for at most five minutes.
+After explicit native confirmation it reacquires the locks, checks the same
+admission, and repeats the inspection before a conditional journal update. Only the unchanged original or a complete
 matching projection permits resolution of that specific nonce. Unsafe,
 foreign or malformed files remain blocked. Recovery updates only the GUI
 journal. It never writes a checkpoint, returns an ownership receipt or

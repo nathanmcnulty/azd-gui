@@ -428,3 +428,156 @@ pub(crate) async fn dispatch(sessions: &GraphSessions, adoption: bool, arm_swap:
     assert!(wizard.replies.lock().unwrap().is_empty());
     assert_eq!(before, wizard.durable());
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn host_flow(sessions: GraphSessions) {
+    use admission::SelectionResult;
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = Wizard::new();
+    w.fixture.state.graph_sessions = sessions;
+    let state = &w.fixture.state;
+    let project = w.fixture.project.as_str();
+    for dir in [".azure", ".azure/dev"] {
+        fs::set_permissions(
+            Path::new(project).join(dir),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let before = w.durable();
+    let stale = w.fixture.request();
+    let choose = || {
+        admission::choose_registered(
+            state,
+            project,
+            async || Some(w.id.clone()),
+            |message| {
+                assert!(message.contains("Graph operator:"));
+                w.queue("ok");
+                true
+            },
+            w.replies.clone(),
+        )
+    };
+    assert!(matches!(
+        admission::choose_registered(state, project, async || None, unexpected, w.replies.clone())
+            .await
+            .unwrap(),
+        SelectionResult::Cancelled
+    ));
+    assert!(admission::choose_registered(
+        state,
+        "unregistered",
+        async || panic!("unregistered picker"),
+        unexpected,
+        w.replies.clone()
+    )
+    .await
+    .is_err());
+    w.queue("ok");
+    let result = choose().await.unwrap();
+    let public = serde_json::to_string(&result).unwrap();
+    for private in [
+        "dev-prior",
+        project,
+        "operator@example.test",
+        PRINCIPAL,
+        WORKFLOW_HOST,
+        "handle",
+        "authority",
+    ] {
+        assert!(!public.contains(private));
+    }
+    let SelectionResult::Review { context } = result else {
+        panic!("fresh context required")
+    };
+    assert_ne!(stale.context_digest, context.context_digest);
+    assert!(verify_registered(state, &stale).await.is_err());
+    let request = w.fixture.request();
+    assert_eq!(request.context_digest, context.context_digest);
+    assert_eq!(w.durable(), before);
+    // Simulate a restart with an unresolved operation and only the original file.
+    let target = registered_target(&state.database, project, "dev").unwrap();
+    let operation = Uuid::new_v4();
+    assert!(state
+        .database
+        .begin_adoption(
+            &target.adoption_binding(project),
+            None,
+            &operation.to_string(),
+            "absent",
+            &"a".repeat(64)
+        )
+        .unwrap());
+    let pending = w.durable();
+    w.queue("ok");
+    assert!(matches!(
+        choose().await.unwrap(),
+        SelectionResult::RecoveryRequired
+    ));
+    assert!(verify_registered(state, &request).await.is_err());
+    adoption::tests::host_recovery(state, project, operation, || {
+        assert_eq!(w.durable(), pending)
+    });
+    assert!(verify_registered(state, &request).await.is_err());
+    let request = w.fixture.request();
+    let initial = w.durable();
+    for approve in [false, true] {
+        w.queue("ok");
+        let Verification::Verified {
+            verification_digest,
+            ..
+        } = verify_registered(state, &request).await.unwrap()
+        else {
+            panic!("verification required")
+        };
+        w.queue("ok");
+        let public = confirm_and_hold(state, &request, &verification_digest)
+            .await
+            .unwrap();
+        let text = public.to_string();
+        for private in [
+            "handle",
+            "authority",
+            "prior",
+            "endpointHost",
+            project,
+            "dev-prior",
+            "operator@example.test",
+            PRINCIPAL,
+        ] {
+            assert!(!text.contains(private));
+        }
+        assert_eq!(public["kind"], "ownershipReviewDecision");
+        assert!(serde_json::from_value::<ReviewRequest>(public.clone()).is_err());
+        let forged = json!({"projectPath":project,"environment":"dev","contextDigest":request.context_digest,"handle":Uuid::new_v4()});
+        assert!(serde_json::from_value::<ReviewRequest>(forged).is_err());
+        assert_eq!(w.durable(), initial);
+        w.queue("ok");
+        adoption::tests::host_action(
+            state,
+            &request,
+            public["receiptDigest"].as_str().unwrap(),
+            &w.fixture._root.path().join("test.sqlite"),
+            approve,
+            || {
+                assert_eq!(w.durable(), initial);
+                if approve {
+                    w.queue("ok");
+                }
+            },
+        )
+        .await;
+        assert!(w.replies.lock().unwrap().is_empty());
+        if !approve {
+            assert_eq!(w.durable(), initial);
+        }
+    }
+    assert!(state
+        .database
+        .operation_history(project)
+        .unwrap()
+        .is_empty());
+    assert!(!Path::new(project).join("reports").exists());
+    state.graph_sessions.invalidate();
+}

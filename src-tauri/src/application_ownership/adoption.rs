@@ -495,8 +495,9 @@ pub(crate) fn pending_operation(database: &Database, prior: &PriorDeployment) ->
     uuid(&pending.operation)
 }
 
-// Explicit native recovery only. Never invoke the producer, mint a receipt,
-// or retry a decision. The GUI journal is the only writable resource here.
+// Low-level recovery probes for the pre-existing restart and migration tests.
+// The host goes through inspection and a separate native decision below.
+#[cfg(test)]
 pub(crate) fn reconcile(
     state: &crate::AppState,
     prior: &PriorDeployment,
@@ -534,6 +535,7 @@ fn locked_pending(
     Some((project, target))
 }
 
+#[cfg(test)]
 fn reconcile_checkpoint(
     database: &Database,
     prior: &PriorDeployment,
@@ -564,10 +566,11 @@ fn reconcile_checkpoint(
     Some(result)
 }
 
-// Private evidence of an existing oversized amendment, never an ownership
+// Private evidence of a pending checkpoint, never an ownership
 // receipt. A projection alone cannot bind the exact bytes seen at inspection.
 #[derive(PartialEq, Eq)]
-pub(crate) struct OversizedInspection {
+pub(crate) struct Inspection {
+    result: Reconciliation,
     operation: Uuid,
     binding: String,
     before: String,
@@ -576,43 +579,36 @@ pub(crate) struct OversizedInspection {
     pub(crate) sha256: String,
 }
 
+#[cfg(test)]
 pub(crate) fn inspect_oversized(
     state: &crate::AppState,
     prior: &PriorDeployment,
     operation: Uuid,
-) -> Option<OversizedInspection> {
-    with_oversized(state, prior, operation, Some)
+) -> Option<Inspection> {
+    with_inspection(state, prior, operation, Some).filter(|p| p.bytes > MAX_STATE)
 }
 
 // Explicit second action only. Reacquire exclusion and repeat the complete
 // inspection. No replacement, receipt, implicit repair or producer retry.
+#[cfg(test)]
 pub(crate) fn resolve_oversized(
     state: &crate::AppState,
     prior: &PriorDeployment,
-    inspected: &OversizedInspection,
+    inspected: &Inspection,
 ) -> Option<Reconciliation> {
-    with_oversized(state, prior, inspected.operation, |current| {
-        if current != *inspected {
+    with_inspection(state, prior, inspected.operation, |current| {
+        if current.bytes <= MAX_STATE || current != *inspected {
             return None;
         }
-        state
-            .database
-            .resolve_inspected_adoption(
-                &current.binding,
-                &current.operation.to_string(),
-                &current.before,
-                &current.projected,
-            )
-            .ok()?
-            .then_some(Reconciliation::MatchesProjection)
+        current.clear(&state.database)
     })
 }
 
-fn with_oversized<T>(
+fn with_inspection<T>(
     state: &crate::AppState,
     prior: &PriorDeployment,
     operation: Uuid,
-    finish: impl FnOnce(OversizedInspection) -> Option<T>,
+    finish: impl FnOnce(Inspection) -> Option<T>,
 ) -> Option<T> {
     let _writes = state.environment_writes.try_lock().ok()?;
     let _exclusive = state.operations.begin_preparation().ok()?;
@@ -624,12 +620,18 @@ fn with_oversized<T>(
     let before = pending.before.as_ref()?;
     let projected = pending.projected.as_ref()?;
     let bytes = project.snapshot_bounded(root, env, MAX_RECOVERY_STATE)?;
-    if bytes.len() as u64 <= MAX_STATE || checkpoint::readback(&bytes).as_ref() != Some(projected) {
+    let sha256 = state_hash(&bytes);
+    let result = if &sha256 == before {
+        if bytes.len() as u64 > MAX_STATE {
+            return None;
+        }
+        Reconciliation::Unchanged
+    } else if checkpoint::readback(&bytes).as_ref() == Some(projected) {
+        Reconciliation::MatchesProjection
+    } else {
         return None;
-    }
-    let sha256 = hash(&bytes);
-    if &sha256 == before
-        || project.snapshot_bounded(root, env, MAX_RECOVERY_STATE)? != bytes
+    };
+    if project.snapshot_bounded(root, env, MAX_RECOVERY_STATE)? != bytes
         || registered_target(database, root, env).ok()? != target
         || !prior.current(
             database,
@@ -641,7 +643,12 @@ fn with_oversized<T>(
     {
         return None;
     }
-    finish(OversizedInspection {
+    let active = state.application_reviews.0.lock().ok()?;
+    if !std::ptr::eq(active.prior.as_deref()?, prior) {
+        return None;
+    }
+    finish(Inspection {
+        result,
         operation,
         binding: target.adoption_binding(root),
         before: before.clone(),
@@ -649,6 +656,98 @@ fn with_oversized<T>(
         bytes: bytes.len() as u64,
         sha256,
     })
+}
+
+// A native inspection is host memory only. No operation, prior, proof or
+// resolution decision can be supplied in renderer JSON.
+pub(crate) struct PendingInspection {
+    prior: Arc<PriorDeployment>,
+    proof: Inspection,
+    issued: Instant,
+}
+
+pub(crate) fn inspect_pending_application(
+    state: &crate::AppState,
+    project_path: &str,
+) -> Option<PendingInspection> {
+    let prior = state.application_reviews.0.lock().ok()?.prior.clone()?;
+    if prior.project() != project_path {
+        return None;
+    }
+    let operation = pending_operation(&state.database, &prior)?;
+    let proof = with_inspection(state, &prior, operation, Some)?;
+    Some(PendingInspection {
+        prior,
+        proof,
+        issued: Instant::now(),
+    })
+}
+
+impl PendingInspection {
+    fn resolve(
+        self,
+        state: &crate::AppState,
+        confirm: impl FnOnce(String) -> bool,
+    ) -> Option<Reconciliation> {
+        let prior = &self.prior;
+        let proof = &self.proof;
+        let (scope, _) = prior.scope();
+        let target =
+            registered_target(&state.database, prior.project(), &scope.environment).ok()?;
+        if self.issued.elapsed() >= REVIEW_LIFETIME
+            || !state.application_reviews.0.lock().ok()?.prior.as_ref().is_some_and(|p| Arc::ptr_eq(p, prior))
+            || pending_operation(&state.database, prior)? != proof.operation
+            || !confirm(format!(
+                "Resolve this pending application checkpoint?\n\nProject: {:?}\nEnvironment: {}\nTenant: {}\nApplication object: {}\nClient: {}\nOperation: {}\nResult: {}\nBytes: {}\nCheckpoint: {}\n\nOnly the GUI pending marker will be cleared. No checkpoint write, receipt or retry.",
+                prior.project(), scope.environment, target.tenant_id, target.object_id, target.expected_application_id?,
+                proof.operation, match proof.result {
+                    Reconciliation::Unchanged => "Original state unchanged",
+                    Reconciliation::MatchesProjection => "Matches the expected adoption update",
+                }, proof.bytes, proof.sha256,
+            )) {
+            return None;
+        }
+        with_inspection(state, prior, proof.operation, |current| {
+            if self.issued.elapsed() >= REVIEW_LIFETIME || &current != proof {
+                return None;
+            }
+            current.clear(&state.database)
+        })
+    }
+}
+
+// Separate native action, deliberately unregistered.
+pub(crate) fn resolve_pending_application(
+    app: &tauri::AppHandle,
+    state: &crate::AppState,
+    inspection: PendingInspection,
+) -> Option<Reconciliation> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    inspection.resolve(state, |message| {
+        app.dialog()
+            .message(message)
+            .title("Resolve pending application checkpoint")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Clear pending marker".into(),
+                "Cancel".into(),
+            ))
+            .blocking_show()
+    })
+}
+
+impl Inspection {
+    fn clear(self, database: &Database) -> Option<Reconciliation> {
+        database
+            .resolve_inspected_adoption(
+                &self.binding,
+                &self.operation.to_string(),
+                &self.before,
+                &self.projected,
+            )
+            .ok()?
+            .then_some(self.result)
+    }
 }
 
 async fn transact(
@@ -728,7 +827,7 @@ async fn transact(
     };
     let expires_at = format!("{}Z", &deadline[..19]);
     let message = format!(
-        "Record explicit ownership of this existing application in local PIM state?\n\nProject: {root:?} ({:?})\nEnvironment: {}\nSource: {:?} @ {:?}\nContract: {}\nSelection: {revision}\nOperator: {account}\nTenant: {}\nSubscription: {}\nResource group: {}\nDeployment: {}\nWorkflow: {workflow}\nManaged identity: {principal}\nHost: {}\nApplication object ID: {}\nClient ID: {}\nCurrent checkpoint SHA-256: {expected}\nExpires: {expires_at}\nOperation: {nonce}\n\nThis records ownership only. No deployment or permission changes.",
+        "Record explicit ownership of this existing application in local PIM state?\n\nProject: {root:?} ({:?})\nEnvironment: {}\nSource: {:?} @ {:?}\nContract: {}\nSelection: {revision}\nGraph operator: {account}\nTenant: {}\nSubscription: {}\nResource group: {}\nDeployment: {}\nWorkflow: {workflow}\nManaged identity: {principal}\nHost: {}\nApplication object ID: {}\nClient ID: {}\nCurrent checkpoint SHA-256: {expected}\nExpires: {expires_at}\nOperation: {nonce}\n\nThis records ownership only. No deployment or permission changes.",
         context.project_id, target.environment, context.template_id, context.revision.as_deref().unwrap_or_default(),
         target.source_contract_digest, target.tenant_id, target.subscription_id, target.resource_group,
         prior.deployment(),review.endpoint_host,target.object_id,review.application_id
@@ -757,19 +856,40 @@ async fn transact(
     tx.commit(producer, transport, &decision, evidence, nonce)
 }
 
-// Deliberately unregistered. Never take a renderer decision, handle or transport.
-pub(crate) async fn adopt_existing_application(
-    app: &tauri::AppHandle,
+// Public digests only reject stale UI actions. A match can never create a
+// receipt. Take the original once, including on denial or producer failure.
+async fn adopt_held(
     state: &crate::AppState,
-    review: ReviewReceipt,
+    request: &ReviewRequest,
+    displayed_digest: &str,
     assets: [Vec<u8>; 4],
     transport: &impl Checkpoint,
+    confirm: impl FnOnce(String) -> bool,
 ) -> Outcome {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    if !cfg!(target_arch = "x86_64") {
-        return Outcome::FailedBeforeCommit;
-    }
-    let Some(producer) = Producer::pinned(assets) else {
+    let review = {
+        let Ok(mut active) = state.application_reviews.0.lock() else {
+            return Outcome::FailedBeforeCommit;
+        };
+        let Some(held) = active.held.as_ref() else {
+            return Outcome::FailedBeforeCommit;
+        };
+        if active.reviewed != Some(held.handle)
+            || held.receipt_digest != displayed_digest
+            || held.binding.target.context_digest(active.revision) != request.context_digest
+            || held.binding.target.environment != request.environment
+            || held
+                .prior
+                .as_ref()
+                .is_none_or(|prior| prior.project() != request.project_path)
+        {
+            return Outcome::FailedBeforeCommit;
+        }
+        let Some(review) = active.held.take() else {
+            return Outcome::FailedBeforeCommit;
+        };
+        review
+    };
+    let Some(producer) = Producer::pinned(assets).filter(|_| cfg!(target_arch = "x86_64")) else {
         return Outcome::FailedBeforeCommit;
     };
     transact(
@@ -777,6 +897,27 @@ pub(crate) async fn adopt_existing_application(
         &state.graph_sessions,
         &review,
         &producer,
+        transport,
+        confirm,
+    )
+    .await
+}
+
+// Deliberately unregistered. Never take a renderer decision, handle or transport.
+pub(crate) async fn adopt_existing_application(
+    app: &tauri::AppHandle,
+    state: &crate::AppState,
+    request: &ReviewRequest,
+    displayed_digest: &str,
+    assets: [Vec<u8>; 4],
+    transport: &impl Checkpoint,
+) -> Outcome {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    adopt_held(
+        state,
+        request,
+        displayed_digest,
+        assets,
         transport,
         |message| {
             app.dialog()

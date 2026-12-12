@@ -113,7 +113,7 @@ impl<'a> Ticket<'a> {
         Ok(())
     }
 
-    fn install(self, prior: PriorDeployment) -> AppResult<()> {
+    fn install(self, prior: PriorDeployment, target: Target) -> AppResult<SelectionResult> {
         let mut state = self.reviews.0.lock().map_err(|_| changed())?;
         self.consume(&mut state)?;
         let prior = Arc::new(prior);
@@ -125,7 +125,13 @@ impl<'a> Ticket<'a> {
                 }
                 state.invalidate();
                 state.prior = Some(prior.clone());
-                Ok(())
+                // Bind the refreshed context to this installation under both locks.
+                Ok(match target.reviewable() {
+                    Ok(target) => SelectionResult::Review {
+                        context: Box::new(ReviewContext::new(target, state.revision)),
+                    },
+                    Err(_) => SelectionResult::RecoveryRequired,
+                })
             })
             .ok_or_else(changed)?
     }
@@ -298,8 +304,15 @@ impl<'a> Selection<'a> {
     }
 }
 
-// Only the native command below supplies the picker and confirmation.
-// Both UI actions live within one operation guard.
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub(crate) enum SelectionResult {
+    Cancelled,
+    Review { context: Box<ReviewContext> },
+    RecoveryRequired,
+}
+
+#[cfg(test)]
 pub(super) async fn select(
     state: &crate::AppState,
     sessions: &GraphSessions,
@@ -307,8 +320,33 @@ pub(super) async fn select(
     environment: &str,
     choose: impl FnOnce() -> Option<String>,
     confirm: impl FnOnce(String) -> bool,
-    #[cfg(test)] replies: Replies,
+    replies: Replies,
 ) -> AppResult<bool> {
+    Ok(matches!(
+        select_for_review(
+            state,
+            sessions,
+            path,
+            environment,
+            async || choose(),
+            confirm,
+            replies
+        )
+        .await?,
+        SelectionResult::Review { .. }
+    ))
+}
+
+// Both UI actions live within one operation guard.
+async fn select_for_review(
+    state: &crate::AppState,
+    sessions: &GraphSessions,
+    path: &str,
+    environment: &str,
+    choose: impl AsyncFnOnce() -> Option<String>,
+    confirm: impl FnOnce(String) -> bool,
+    #[cfg(test)] replies: Replies,
+) -> AppResult<SelectionResult> {
     let _writes = state.environment_writes.try_lock().map_err(|_| changed())?;
     let _exclusive = state.operations.begin_preparation()?;
     let ticket = Ticket::begin(&state.application_reviews)?;
@@ -320,8 +358,8 @@ pub(super) async fn select(
         #[cfg(test)]
         replies,
     )?;
-    let Some(input) = choose() else {
-        return Ok(false);
+    let Some(input) = choose().await else {
+        return Ok(SelectionResult::Cancelled);
     };
     let id = selection.saved.deployment_id(&input)?;
     let (host, original) = selection.verify(&ticket, &id).await?;
@@ -330,7 +368,7 @@ pub(super) async fn select(
     let target = &selection.target;
     let client = target.expected_application_id.ok_or_else(changed)?;
     let message = format!(
-        "Use this existing deployment for read-only application review?\n\nProject: {path:?} ({:?})\nEnvironment: {environment}\nSelection revision: {revision}\nSource: {:?} @ {:?}\nContract: {}\nGraph requirements: {}\nGraph client: {}\nOperator: {:?}\nTenant: {}\nSubscription: {}\nResource group: {}\nDeployment: {id}\nWorkflow: {workflow}\nManaged identity: {principal}\nHost: {host}\nApplication object ID: {}\nClient ID: {client}\n\nThis does not record ownership, deploy or grant permissions.",
+        "Use this existing deployment for read-only application review?\n\nProject: {path:?} ({:?})\nEnvironment: {environment}\nSelection revision: {revision}\nSource: {:?} @ {:?}\nContract: {}\nGraph requirements: {}\nGraph client: {}\nGraph operator: {:?}\nTenant: {}\nSubscription: {}\nResource group: {}\nDeployment: {id}\nWorkflow: {workflow}\nManaged identity: {principal}\nHost: {host}\nApplication object ID: {}\nClient ID: {client}\n\nThis does not record ownership, deploy or grant permissions.",
         context.project_id,
         context.template_id,
         context.revision.as_deref().unwrap_or_default(),
@@ -344,40 +382,70 @@ pub(super) async fn select(
         target.object_id,
     );
     if !confirm(message) {
-        return Ok(false);
+        return Ok(SelectionResult::Cancelled);
     }
     let (fresh, session) = selection.verify(&ticket, &id).await?;
     if fresh != host || !session.same_worker(&original) {
         return Err(changed());
     }
-    ticket.install(PriorDeployment {
-        #[cfg(test)]
-        responses: selection.saved.responses.clone(),
-        target: selection.saved,
-        id,
-        hostname: host,
-        session,
-        worker: selection.worker,
-    })?;
-    Ok(true)
+    ticket.install(
+        PriorDeployment {
+            #[cfg(test)]
+            responses: selection.saved.responses.clone(),
+            target: selection.saved,
+            id,
+            hostname: host,
+            session,
+            worker: selection.worker,
+        },
+        selection.target,
+    )
 }
 
-// Intentionally unregistered. The trusted picker must ask for a full ARM ID.
-#[cfg(not(test))]
+// Path is only a lookup key. Require exact registration and derive the
+// selected environment before entering the fully guarded selection.
+pub(super) async fn choose_registered(
+    state: &crate::AppState,
+    path: &str,
+    choose: impl AsyncFnOnce() -> Option<String>,
+    confirm: impl FnOnce(String) -> bool,
+    #[cfg(test)] replies: Replies,
+) -> AppResult<SelectionResult> {
+    let project = state
+        .database
+        .projects()?
+        .into_iter()
+        .find(|p| p.path == path)
+        .ok_or_else(changed)?;
+    select_for_review(
+        state,
+        &state.graph_sessions,
+        &project.path,
+        project.environment.as_deref().ok_or_else(changed)?,
+        choose,
+        confirm,
+        #[cfg(test)]
+        replies,
+    )
+    .await
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "admission/picker.rs"]
+mod picker;
+
+// Unregistered until the manifest, runtime and ARM identity are qualified.
+#[cfg(all(target_os = "linux", not(test)))]
 pub(crate) async fn select_existing_deployment(
     app: &tauri::AppHandle,
     state: &crate::AppState,
     path: &str,
-    environment: &str,
-    native_picker: impl FnOnce() -> Option<String>,
-) -> AppResult<bool> {
+) -> AppResult<SelectionResult> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    select(
+    choose_registered(
         state,
-        &state.graph_sessions,
         path,
-        environment,
-        native_picker,
+        async || picker::deployment_id(app).await,
         |message| {
             app.dialog()
                 .message(message)
