@@ -1567,6 +1567,37 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "offline real PowerShell application worker; substitutes MSAL and HTTP"]
+    async fn wizard_prior_deployment_reads_only_before_native_decision() {
+        use crate::application_ownership::tests as ownership;
+        let fixture = Fixture::new();
+        std::fs::write(
+            fixture.root.path().join("application.json"),
+            ownership::application_body().to_string(),
+        )
+        .unwrap();
+        let sessions = GraphSessions::default();
+        let worker = fixture.application_worker(true).await;
+        worker.authenticate().await.unwrap();
+        let operator = worker.probe().await.unwrap().principal_fingerprint.unwrap();
+        sessions.replace(worker.clone()).await.unwrap();
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope(
+                (),
+                ownership::exercise_wizard(&sessions, worker.binding.clone(), operator),
+            )
+            .await;
+        let calls = fixture.calls();
+        assert_eq!(calls.len(), 7);
+        for read in &calls[3..] {
+            assert_eq!(read["kind"], "application-read");
+            assert_eq!(read["method"], "GET");
+            assert_eq!(read["uri"], APPLICATION_URI);
+        }
+        worker.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "offline real PowerShell application worker; substitutes MSAL and HTTP"]
     async fn application_worker_replacement_cannot_adopt_an_earlier_read() {
         use crate::application_ownership::{tests as ownership, AdoptionTarget};
         let fixture = Fixture::new();

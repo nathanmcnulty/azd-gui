@@ -25,8 +25,14 @@ use tokio::{
 use uuid::Uuid;
 
 mod workflow_capture;
+pub(crate) use workflow_capture::PriorDeployment;
 #[cfg(all(test, windows))]
 mod workflow_producer;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static READ_ONLY_WIZARD: ();
+}
 
 const MAX_CAPTURE_BYTES_PER_STREAM: usize = 4 * 1024 * 1024;
 const MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
@@ -359,6 +365,11 @@ impl CommandSpec {
     }
 
     fn process(&self) -> AppResult<(Command, PathBuf)> {
+        #[cfg(test)]
+        assert!(
+            READ_ONLY_WIZARD.try_with(|_| ()).is_err(),
+            "unexpected wizard child command"
+        );
         self.validate()?;
         let executable = self.executable.resolve(&self.environment)?;
         let mut command = Command::new(&executable);
@@ -987,6 +998,11 @@ fn spawn_native_operation(
     launch: OperationLaunch,
     persistence: Option<OperationPersistence>,
 ) -> AppResult<String> {
+    #[cfg(test)]
+    assert!(
+        READ_ONLY_WIZARD.try_with(|_| ()).is_err(),
+        "unexpected wizard lifecycle or hook launch"
+    );
     let operation_id = Uuid::new_v4().to_string();
     let (mut spec, workflow) = match launch {
         OperationLaunch::Command(spec) => (spec, None),

@@ -47,9 +47,8 @@ The pinned azd-pim producer derives the expected URI as
 api://{workflowHost}/{applicationId}. The native verification needs a
 workflow DNS host independently bound to the saved deployment target.
 An unavailable host keeps verification unavailable, including when the
-Graph body contains a plausible URI. Confirmation checks the same host
-again before consuming the pending verification. The mock provides its
-reviewed host independently of the mock application response.
+Graph body contains a plausible URI. Confirmation consumes the pending verification once and checks the same
+host again. Any failed recheck requires another verification.
 See [the pinned azd-pim producer](https://github.com/nathanmcnulty/azd-pim/blob/97054a7c8bb67c4a4de52caccb68442c1e1ce769/scripts/AzdPim.Optional.psm1#L562-L587).
 
 An explicit null requestedAccessTokenVersion has effective version 1,
@@ -70,9 +69,43 @@ probe. The application lookup rechecks its current validity and uses it in
 that worker, without acquisition or refresh. It clears the retained result
 when the worker closes. The PIM-specific worker purposes cannot use this path.
 
-Production review still requires a native deployment handoff that supplies an
-independently verified workflow hostname for the saved project. The synthetic
-MSAL/HTTP fixture exercises the Windows worker and the explicit local review.
+## Existing deployment review before azd
+
+The wizard can verify an existing deployment before any lifecycle operation.
+Only the offline fixture currently supplies the private native admission.
+Production fails closed until an independent selector is qualified. The
+renderer, project files, saved reports and held azd locator cannot supply
+this admission. There is no deployment search or latest-deployment fallback.
+
+The admission pins the exact deployment resource ID, registered project and
+source revision, contract digest, saved selection revision and snapshot,
+environment, public Azure tenant, subscription and resource group. This route
+requires both saved application IDs, the workflow resource ID and its managed
+identity principal to agree with the private selection. The native reader
+checks the enabled subscription, succeeded deployment and exact workflow
+output before reading the workflow's `identity.principalId` and projected
+callback hostname. Confirmation repeats those ARM reads and verifies the
+saved selection and original Graph session again.
+
+The owned application read carries its worker reference, registry generation,
+tenant, canonical account and principal fingerprint through verification and
+review. Only the fingerprint enters the public operator binding. Replacement
+invalidates the result even for the same account. The native launch gate
+checks expiry while holding the registry lock immediately before spawn.
+
+A UI review receipt grants no write. A separate native decision must cover
+the operation, application and exact workflow identity. The protected
+producer environment includes `AZD_GUI_APPROVED_WORKFLOW_PRINCIPAL_ID`,
+`AZD_GUI_APPROVED_TENANT_ID`, `AZD_GUI_APPROVED_SUBSCRIPTION_ID` and
+`AZD_GUI_APPROVED_OPERATOR_ACCOUNT` alongside the workflow ID, hostname and
+application IDs. Generic hooks remain blocked.
+
+Standalone PIM persistence remains disconnected. Its proposed host handoff
+uses a typed decision with the exact selectors, environment, deadline,
+explicit approval and expected state hash or `absent`. A trusted read-only
+evidence callback and a one-shot Boolean recheck under the project lock
+are required before commit. This GUI slice supplies no live selector,
+callback transport, state writer or script invocation.
 
 ## Workflow hostname producer contract
 
@@ -129,10 +162,8 @@ existing workflow trigger's hostname from ARM's `listCallbackUrl` metadata
 action. The CLI projects `basePath` alone and disables file logging for that
 child. The native reader validates the unsigned HTTPS path and retains only
 the DNS hostname. The later hook
-observation must agree on both the workflow ID and hostname. The coordinator
-still needs to retain the private locator when it starts azd, present
-verification for explicit adoption at the pre-hook boundary, and dispatch the
-one approved hook under the same operation.
+observation must agree on both the workflow ID and hostname. This later capture cannot establish authority for the wizard's
+pre-lifecycle review. The private locator is issued too late for that purpose.
 
 The capture permits writes to the pinned
 producer's known deployment outputs. Every other saved value must match the
@@ -237,7 +268,7 @@ the ownership panel clears its evidence and reloads that saved target.
 The operator can inspect the current target before another verification.
 If the source changed, reopen the project to load its current contract.
 
-The verifier has an unavailable production transport in this slice. Synthetic
+The verifier requires a privately admitted existing deployment. Synthetic
 tests exercise the native registered caller and the project review view.
 An unverified IPC response is only a status and fixed reason, since an
 unavailable or foreign identity cannot supply the verified evidence binding.

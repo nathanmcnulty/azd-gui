@@ -195,7 +195,14 @@ fn deployment_id(locator: &[u8], context: &OperationEvidenceContext) -> AppResul
         return Err(invalid());
     }
     let locator: AzdDeploymentLocator = serde_json::from_slice(line).map_err(|_| invalid())?;
-    let deployment_id = locator.deployment_id.to_ascii_lowercase();
+    if !locator.layer.is_empty() {
+        return Err(invalid());
+    }
+    scoped_deployment_id(&locator.deployment_id, context)
+}
+
+fn scoped_deployment_id(id: &str, context: &OperationEvidenceContext) -> AppResult<String> {
+    let deployment_id = id.to_ascii_lowercase();
     let subscription = context
         .subscription_id
         .as_deref()
@@ -215,8 +222,7 @@ fn deployment_id(locator: &[u8], context: &OperationEvidenceContext) -> AppResul
     let group = group.to_ascii_lowercase();
     let prefix = format!("/subscriptions/{subscription}/resourcegroups/{group}/providers/microsoft.resources/deployments/");
     let name = deployment_id.strip_prefix(&prefix).ok_or_else(invalid)?;
-    if !locator.layer.is_empty()
-        || matches!(name, "" | "." | "..")
+    if matches!(name, "" | "." | "..")
         || name.len() > 64
         || !name
             .bytes()
@@ -406,6 +412,18 @@ where
     T: Future<Output = AppResult<Vec<u8>>>,
 {
     let workflow_resource_id = read_arm_workflow(context, deployment_id, &mut query).await?;
+    read_callback(context, workflow_resource_id, query).await
+}
+
+async fn read_callback<F, T>(
+    context: &OperationEvidenceContext,
+    workflow_resource_id: String,
+    mut query: F,
+) -> AppResult<Observation>
+where
+    F: FnMut(CommandSpec) -> T,
+    T: Future<Output = AppResult<Vec<u8>>>,
+{
     let subscription = context
         .subscription_id
         .as_deref()
@@ -503,6 +521,143 @@ async fn capture_arm(spec: CommandSpec) -> AppResult<Vec<u8>> {
         return Err(invalid());
     }
     Ok(output.stdout)
+}
+
+/// Independent native admission for an already deployed workflow. No IPC
+/// deserializer, project-file importer or azd locator can create one. Only
+/// the offline fixture supplies this capability until a selector is qualified.
+pub(crate) struct PriorDeployment {
+    path: String,
+    context: OperationEvidenceContext,
+    deployment_id: String,
+    workflow_id: String,
+    principal: Uuid,
+    application: (Uuid, Uuid),
+    saved: SavedEnvironment,
+    pub(crate) binding: crate::graph_session::GraphBinding,
+    pub(crate) operator: String,
+    #[cfg(test)]
+    pub(crate) responses: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+}
+
+impl PriorDeployment {
+    pub(crate) fn matches(&self, target: &AdoptionTarget) -> bool {
+        self.workflow_id == target.workflow_resource_id
+            && self.principal == target.workflow_principal_id
+    }
+
+    pub(crate) fn current(
+        &self,
+        database: &Database,
+        path: &str,
+        environment: &str,
+        object: Uuid,
+        client: Option<Uuid>,
+    ) -> bool {
+        self.path == path
+            && self.context.environment == environment
+            && self.application.0 == object
+            && Some(self.application.1) == client
+            && !self.principal.is_nil()
+            && self.context.azure_cloud.as_deref() == Some("AzureCloud")
+            && self
+                .context
+                .tenant_id
+                .as_ref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&self.binding.tenant_id))
+            && self.saved.workflow_resource_id.as_ref() == Some(&self.workflow_id)
+            && self.saved.workflow_principal_id == Some(self.principal)
+            && self.saved.inputs.application_object_id == Some(object)
+            && self.saved.inputs.application_client_id == client
+            && saved_environment(database, path, &self.context).as_ref() == Some(&self.saved)
+    }
+
+    async fn query(&self, spec: CommandSpec) -> AppResult<Vec<u8>> {
+        #[cfg(test)]
+        {
+            assert!(matches!(spec.executable, Executable::AzureCli));
+            assert_eq!(spec.args[0], "rest");
+            let mut replies = self.responses.lock().unwrap();
+            let subscription = self.context.subscription_id.as_deref().unwrap();
+            assert_eq!(spec.args[6], subscription);
+            let (method, path) = match replies.len() {
+                4 => (
+                    "GET",
+                    format!("/subscriptions/{subscription}?api-version=2022-12-01"),
+                ),
+                3 => (
+                    "GET",
+                    format!(
+                        "{}?api-version=2025-04-01",
+                        self.deployment_id.to_ascii_lowercase()
+                    ),
+                ),
+                2 => (
+                    "GET",
+                    format!("{}?api-version=2019-05-01", self.workflow_id),
+                ),
+                1 => (
+                    "POST",
+                    format!(
+                        "{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
+                        self.workflow_id
+                    ),
+                ),
+                _ => panic!("unexpected prior deployment request"),
+            };
+            assert_eq!(spec.args[2], method);
+            assert_eq!(spec.args[4], format!("https://management.azure.com{path}"));
+            replies.pop_front().ok_or_else(invalid)
+        }
+        #[cfg(not(test))]
+        capture_arm(spec).await
+    }
+
+    pub(crate) async fn read(&self) -> AppResult<String> {
+        let id = scoped_deployment_id(&self.deployment_id, &self.context)?;
+        let workflow = read_arm_workflow(&self.context, &id, |spec| self.query(spec)).await?;
+        if workflow != self.workflow_id {
+            return Err(invalid());
+        }
+        let principal = read_workflow_principal(&self.context, &workflow, async |spec| {
+            self.query(spec).await
+        })
+        .await?;
+        if principal != self.principal {
+            return Err(invalid());
+        }
+        Ok(
+            read_callback(&self.context, workflow, |spec| self.query(spec))
+                .await?
+                .hostname,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        database: &Database,
+        path: &str,
+        context: OperationEvidenceContext,
+        binding: crate::graph_session::GraphBinding,
+        operator: String,
+    ) -> Self {
+        let saved = saved_environment(database, path, &context).unwrap();
+        Self {
+            path: path.into(),
+            context,
+            saved,
+            binding,
+            operator,
+            deployment_id: "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-prior".into(),
+            workflow_id: "/subscriptions/22222222-2222-4222-8222-222222222222/resourcegroups/rg-fixture/providers/microsoft.logic/workflows/example".into(),
+            principal: Uuid::parse_str("cccccccc-cccc-4ccc-8ccc-cccccccccccc").unwrap(),
+            application: (
+                Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
+                Uuid::parse_str("44444444-4444-4444-8444-444444444444").unwrap(),
+            ),
+            responses: Default::default(),
+        }
+    }
 }
 
 impl PreparedCapture {

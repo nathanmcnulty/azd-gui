@@ -1,6 +1,7 @@
 //! Local review boundary for the registered application verifier.
 //! Production transport stays unavailable until a separately qualified provider is installed.
 use crate::{
+    command_runner::PriorDeployment,
     error::{AppError, AppResult},
     models::{ConfigurationField, TemplateManifest},
     persistence::Database,
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use uuid::Uuid;
@@ -267,6 +268,7 @@ impl GraphApplication {
     }
 }
 
+#[cfg(test)]
 fn application_request(object_id: Uuid) -> AppResult<reqwest::Request> {
     let mut url = reqwest::Url::parse(&format!(
         "https://graph.microsoft.com/v1.0/applications/{object_id}"
@@ -352,6 +354,7 @@ pub(crate) enum Unknown {
     Cancelled,
 }
 
+#[cfg(test)]
 trait Transport {
     fn identity(&self) -> Result<Identity, Unknown>;
 
@@ -363,7 +366,9 @@ trait Transport {
     fn read(&self, tenant: Uuid, request: reqwest::Request) -> Result<ApplicationRead, Unknown>;
 }
 
+#[cfg(test)]
 struct OfflineTransport;
+#[cfg(test)]
 impl Transport for OfflineTransport {
     fn identity(&self) -> Result<Identity, Unknown> {
         // Production has no no-refresh application credential or independently
@@ -415,6 +420,7 @@ pub(crate) enum Verification {
 }
 
 struct Pending {
+    prior: Option<Arc<PriorDeployment>>,
     authority: AdoptionAuthority,
     target: Target,
     identity: Identity,
@@ -427,6 +433,7 @@ struct Pending {
 
 #[derive(Clone)]
 struct VerificationAttempt {
+    prior: Option<Arc<PriorDeployment>>,
     id: Uuid,
     target: Target,
 }
@@ -473,6 +480,7 @@ impl VerificationAttempt {
 
 #[derive(Default)]
 struct ReviewState {
+    prior: Option<Arc<PriorDeployment>>,
     in_flight: Option<VerificationAttempt>,
     pending: Option<Pending>,
     revision: u64,
@@ -480,6 +488,7 @@ struct ReviewState {
 
 impl ReviewState {
     fn invalidate(&mut self) {
+        self.prior = None;
         self.in_flight = None;
         self.pending = None;
         self.revision = self.revision.wrapping_add(1);
@@ -554,6 +563,19 @@ fn binding_values(target: &Target, identity: &Identity) -> Value {
 }
 
 impl Reviews {
+    /// Only a trusted native selector may supply this capability. A new
+    /// selection invalidates the displayed context and every pending read.
+    #[allow(dead_code)]
+    pub(crate) fn admit_prior(&self, prior: Arc<PriorDeployment>) -> AppResult<()> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| invalid("Application review is unavailable."))?;
+        state.invalidate();
+        state.prior = Some(prior);
+        Ok(())
+    }
+
     pub(crate) fn invalidate(&self) {
         if let Ok(mut state) = self.0.lock() {
             state.invalidate();
@@ -600,6 +622,7 @@ impl Reviews {
         state.in_flight = None;
         let target = resolve(state.revision)?;
         let attempt = VerificationAttempt {
+            prior: state.prior.clone(),
             id: Uuid::new_v4(),
             target,
         };
@@ -607,6 +630,7 @@ impl Reviews {
         Ok(attempt)
     }
 
+    #[cfg(test)]
     fn verify(
         &self,
         resolve: impl Fn(u64) -> AppResult<Target>,
@@ -751,6 +775,7 @@ impl Reviews {
         ]));
         let binding = Box::new(Binding::new(target.clone(), &identity));
         state.pending = Some(Pending {
+            prior: attempt.prior,
             authority: response.authority,
             target,
             identity,
@@ -769,12 +794,7 @@ impl Reviews {
         })
     }
 
-    fn confirm(
-        &self,
-        resolve: impl FnOnce(u64) -> AppResult<Target>,
-        transport: &impl Transport,
-        expected_digest: &str,
-    ) -> AppResult<ReviewReceipt> {
+    fn take_pending(&self) -> AppResult<(Pending, u64)> {
         let mut state = self
             .0
             .lock()
@@ -782,18 +802,46 @@ impl Reviews {
         let pending = state.pending.take().ok_or_else(|| {
             invalid("Verify this exact application again before recording the review.")
         })?;
-        let target = resolve(state.revision)?;
-        if pending.issued.elapsed() >= REVIEW_LIFETIME
-            || !pending.authority.current(&pending.identity)
-            || pending.target != target
-            || expected_digest != pending.digest
-            || transport.identity().ok().as_ref() != Some(&pending.identity)
+        Ok((pending, state.revision))
+    }
+
+    #[cfg(test)]
+    fn confirm(
+        &self,
+        resolve: impl FnOnce(u64) -> AppResult<Target>,
+        transport: &impl Transport,
+        expected_digest: &str,
+    ) -> AppResult<ReviewReceipt> {
+        let (pending, revision) = self.take_pending()?;
+        let target = resolve(revision)?;
+        if transport.identity().ok().as_ref() != Some(&pending.identity)
             || transport.reviewed_endpoint_host(&target) != Some(pending.endpoint_host.as_str())
         {
             return Err(invalid(
                 "The application review context changed. Verify again.",
             ));
         }
+        pending.receipt(target, expected_digest)
+    }
+}
+
+impl Pending {
+    fn check(&self, target: &Target, expected_digest: &str) -> AppResult<()> {
+        if self.issued.elapsed() >= REVIEW_LIFETIME
+            || !self.authority.current(&self.identity)
+            || &self.target != target
+            || expected_digest != self.digest
+        {
+            return Err(invalid(
+                "The application review context changed. Verify again.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn receipt(self, target: Target, expected_digest: &str) -> AppResult<ReviewReceipt> {
+        self.check(&target, expected_digest)?;
+        let pending = self;
         let reviewed_at = crate::timestamp::now();
         let binding = binding_values(&target, &pending.identity);
         let receipt_digest = digest(json!([
@@ -805,6 +853,7 @@ impl Reviews {
             pending.digest
         ]));
         Ok(ReviewReceipt {
+            prior: pending.prior,
             authority: pending.authority,
             binding: Binding::new(target, &pending.identity),
             kind: "ownershipReviewDecision",
@@ -822,6 +871,8 @@ impl Reviews {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewReceipt {
+    #[serde(skip)]
+    prior: Option<Arc<PriorDeployment>>,
     #[serde(skip)]
     authority: AdoptionAuthority,
     kind: &'static str,
@@ -904,9 +955,17 @@ impl ReviewReceipt {
         target: AdoptionTarget,
         confirm: impl FnOnce(&Self, &AdoptionTarget) -> bool,
     ) -> AppResult<AdoptionApproval> {
+        #[cfg(not(test))]
+        if self.prior.is_none() {
+            return Err(invalid("An existing deployment must be verified first."));
+        }
         if uuid(&target.operation_id).is_none()
             || target.workflow_principal_id.is_nil()
             || self.endpoint_host != target.hostname
+            || self
+                .prior
+                .as_ref()
+                .is_some_and(|prior| !prior.matches(&target))
             || !self.is_current()
             || !confirm(&self, &target)
             || !self.is_current()
@@ -945,6 +1004,15 @@ impl AdoptionApproval {
         if &self.target != target
             || !self.review.is_current()
             || registered != self.review.binding.target
+            || self.review.prior.as_ref().is_some_and(|prior| {
+                !prior.current(
+                    database,
+                    project_path,
+                    environment,
+                    registered.object_id,
+                    registered.expected_application_id,
+                )
+            })
         {
             return Err(invalid(
                 "Application adoption approval no longer matches the operation.",
@@ -1005,7 +1073,13 @@ pub(crate) async fn verify_project_application_ownership(
     request: ReviewRequest,
 ) -> AppResult<Verification> {
     let _lock = state.environment_writes.lock().await;
-    verify_saved_project(&state.application_reviews, &state.database, &request)
+    verify_saved_project(
+        &state.application_reviews,
+        &state.database,
+        &state.graph_sessions,
+        &request,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1015,26 +1089,105 @@ pub(crate) async fn confirm_project_application_review(
     verification_digest: String,
 ) -> AppResult<ReviewReceipt> {
     let _lock = state.environment_writes.lock().await;
-    confirm_saved_project(
+    confirm_prior_review(
         &state.application_reviews,
         &state.database,
         &request,
-        &OfflineTransport,
         &verification_digest,
     )
+    .await
 }
 
-fn verify_saved_project(
+impl ReviewRequest {
+    fn matches_prior(&self, database: &Database, target: &Target, prior: &PriorDeployment) -> bool {
+        prior.current(
+            database,
+            &self.project_path,
+            &self.environment,
+            target.object_id,
+            target.expected_application_id,
+        )
+    }
+}
+
+async fn verify_saved_project(
+    reviews: &Reviews,
+    database: &Database,
+    sessions: &crate::graph_session::GraphSessions,
+    request: &ReviewRequest,
+) -> AppResult<Verification> {
+    let resolve = |revision| request.resolve(database, revision);
+    let attempt = reviews.begin_verification(resolve)?;
+    let id = attempt.id;
+    let reject = |reason| reviews.reject_verification(id, Verification::Unknown { reason });
+    let prior = attempt.prior.clone();
+    let Some(prior) = prior.filter(|prior| request.matches_prior(database, &attempt.target, prior))
+    else {
+        return reject(Unknown::ProviderUnavailable);
+    };
+    let Ok(hostname) = prior.read().await else {
+        return reject(Unknown::Unavailable);
+    };
+    if !request.matches_prior(database, &attempt.target, &prior) {
+        return reject(Unknown::Cancelled);
+    }
+    let identity = Identity {
+        tenant: attempt.target.tenant_id,
+        operator: prior.operator.clone(),
+    };
+    let admitted = match attempt.admit(identity, Some(&hostname)) {
+        Ok(value) => value,
+        Err(result) => return reviews.reject_verification(id, result),
+    };
+    let response = sessions
+        .read_existing_application(
+            &prior.binding,
+            &prior.operator,
+            admitted.attempt.target.object_id,
+        )
+        .await
+        .map_err(|_| Unknown::ProviderUnavailable);
+    if !request.matches_prior(database, &admitted.attempt.target, &prior) {
+        return reject(Unknown::Cancelled);
+    }
+    reviews.finish_verification(resolve, admitted, response)
+}
+
+async fn confirm_prior_review(
     reviews: &Reviews,
     database: &Database,
     request: &ReviewRequest,
-) -> AppResult<Verification> {
-    reviews.verify(
-        |revision| request.resolve(database, revision),
-        &OfflineTransport,
-    )
+    digest: &str,
+) -> AppResult<ReviewReceipt> {
+    // Consume before awaiting. A declined, failed or cancelled recheck cannot be replayed.
+    let (pending, revision) = reviews.take_pending()?;
+    let target = request.resolve(database, revision)?;
+    pending.check(&target, digest)?;
+    let changed = || invalid("The existing deployment changed. Verify again.");
+    let prior = pending
+        .prior
+        .as_ref()
+        .filter(|prior| request.matches_prior(database, &target, prior))
+        .ok_or_else(changed)?;
+    if prior.read().await? != pending.endpoint_host {
+        return Err(changed());
+    }
+    let state = reviews.0.lock().map_err(|_| changed())?;
+    if state.revision != revision
+        || !state
+            .prior
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, prior))
+        || state.pending.is_some()
+        || state.in_flight.is_some()
+        || !request.matches_prior(database, &target, prior)
+    {
+        return Err(changed());
+    }
+    pending.receipt(request.resolve(database, revision)?, digest)
 }
 
+#[cfg(test)]
 fn confirm_saved_project(
     reviews: &Reviews,
     database: &Database,
@@ -1262,6 +1415,182 @@ pub(crate) mod tests {
             assert!(request.body().is_none() && request.headers().is_empty());
             self.read_count.set(self.read_count.get() + 1);
             self.response.clone()
+        }
+    }
+
+    pub(crate) async fn exercise_wizard(
+        sessions: &crate::graph_session::GraphSessions,
+        binding: crate::graph_session::GraphBinding,
+        operator: String,
+    ) {
+        let fixture = Fixture::new();
+        let database = &fixture.state.database;
+        let reviews = &fixture.state.application_reviews;
+        let workflow = format!("/subscriptions/{SUBSCRIPTION}/resourcegroups/rg-fixture/providers/microsoft.logic/workflows/example");
+        let principal = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let root = Path::new(&fixture.project);
+        let env = root.join(".azure/dev/.env");
+        let saved = format!(
+            "{}AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID={workflow}\nAZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID={principal}\n",
+            fs::read_to_string(&env).unwrap()
+        );
+        fs::write(&env, &saved).unwrap();
+        let database_files = || {
+            ["test.sqlite", "test.sqlite-wal"]
+                .map(|file| fs::read(fixture._root.path().join(file)).ok())
+        };
+        let initial_database = database_files();
+        let unchanged = || {
+            assert_eq!(database_files(), initial_database);
+            assert_eq!(fs::read_to_string(&env).unwrap(), saved);
+            assert_eq!(fs::read_dir(root.join(".azure/dev")).unwrap().count(), 1);
+            assert!(!root.join("reports").exists());
+            assert!(database
+                .operation_history(&fixture.project)
+                .unwrap()
+                .is_empty());
+        };
+        let request = fixture.request();
+        let verify = || verify_saved_project(reviews, database, sessions, &request);
+        // Even a complete saved selection supplies no authority.
+        assert!(matches!(
+            verify().await.unwrap(),
+            Verification::Unknown {
+                reason: Unknown::ProviderUnavailable
+            }
+        ));
+        unchanged();
+        let context = crate::expected_evidence_context(
+            database,
+            &database.project_by_path(&fixture.project).unwrap().unwrap(),
+        )
+        .unwrap()
+        .current;
+        let prior = Arc::new(PriorDeployment::fixture(
+            database,
+            &fixture.project,
+            context,
+            binding,
+            operator,
+        ));
+        reviews.admit_prior(prior.clone()).unwrap();
+        assert!(verify().await.is_err());
+        let request = fixture.request();
+        let verify = || verify_saved_project(reviews, database, sessions, &request);
+        let deployment = format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-prior");
+        let queue = |host: &str, output: &str, identity: &str, id: &str| {
+            let replies = [
+                json!({"subscriptionId": SUBSCRIPTION, "tenantId": TENANT, "state": "Enabled"}),
+                json!({"id": id, "properties": {"provisioningState": "Succeeded", "outputs": {
+                    "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID": {"type": "String", "value": output}
+                }}}),
+                json!({"id": workflow, "principalId": identity}),
+                json!({"basePath": format!("https://{host}/workflows/fixture/triggers/manual/paths/invoke")}),
+            ];
+            *prior.responses.lock().unwrap() =
+                replies.map(|value| value.to_string().into_bytes()).into();
+        };
+        let foreign_deployment = format!("{deployment}-other");
+        let foreign_workflow = format!("{workflow}-other");
+        for (id, output, identity, remaining) in [
+            (&foreign_deployment, &workflow, principal, 2),
+            (&deployment, &foreign_workflow, principal, 2),
+            (&deployment, &workflow, OTHER, 1),
+        ] {
+            queue(WORKFLOW_HOST, output, identity, id);
+            assert!(matches!(
+                verify().await.unwrap(),
+                Verification::Unknown { .. }
+            ));
+            assert_eq!(prior.responses.lock().unwrap().len(), remaining);
+            unchanged();
+        }
+        for scenario in ["changed-host", "declined", "approved", "revoked"] {
+            let changed = scenario == "changed-host";
+            queue(WORKFLOW_HOST, &workflow, principal, &deployment);
+            let Verification::Verified {
+                verification_digest,
+                ..
+            } = verify().await.unwrap()
+            else {
+                panic!("expected owned application verification")
+            };
+            assert!(prior.responses.lock().unwrap().is_empty());
+            unchanged();
+            queue(
+                if changed {
+                    "changed.logic.azure.com"
+                } else {
+                    WORKFLOW_HOST
+                },
+                &workflow,
+                principal,
+                &deployment,
+            );
+            if scenario == "revoked" {
+                sessions.invalidate();
+                assert!(
+                    confirm_prior_review(reviews, database, &request, &verification_digest)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(prior.responses.lock().unwrap().len(), 4);
+                unchanged();
+                continue;
+            }
+            let receipt =
+                confirm_prior_review(reviews, database, &request, &verification_digest).await;
+            assert!(prior.responses.lock().unwrap().is_empty());
+            assert!(
+                confirm_prior_review(reviews, database, &request, &verification_digest)
+                    .await
+                    .is_err()
+            );
+            unchanged();
+            if changed {
+                assert!(receipt.is_err());
+            } else {
+                let receipt = receipt.unwrap();
+                let serialized = serde_json::to_string(&receipt).unwrap();
+                assert!(
+                    !serialized.contains("dev-prior")
+                        && !serialized.contains("operator@example.test")
+                );
+                let target = AdoptionTarget {
+                    operation_id: Uuid::new_v4().to_string(),
+                    workflow_resource_id: workflow.clone(),
+                    hostname: WORKFLOW_HOST.into(),
+                    workflow_principal_id: uuid(principal).unwrap(),
+                };
+                let mut asked = false;
+                let decision = receipt.approve_adoption(target.clone(), |_, presented| {
+                    unchanged();
+                    assert!(presented == &target);
+                    asked = true;
+                    scenario == "approved"
+                });
+                assert!(asked);
+                if scenario == "approved" {
+                    let mut approval = decision.unwrap();
+                    let selectors = approval
+                        .admit(&target, database, &fixture.project, "dev")
+                        .unwrap();
+                    assert_eq!(selectors.tenant.to_string(), TENANT);
+                    assert_eq!(selectors.subscription.to_string(), SUBSCRIPTION);
+                    assert_eq!(selectors.account, "operator@example.test");
+                    assert_eq!(
+                        selectors.application,
+                        (uuid(OBJECT).unwrap(), uuid(APPLICATION).unwrap())
+                    );
+                    approval.review.issued = Instant::now() - REVIEW_LIFETIME;
+                    assert!(approval
+                        .while_current(|| panic!("expired launch"))
+                        .is_none());
+                } else {
+                    assert!(decision.is_err());
+                }
+                unchanged();
+            }
         }
     }
 
@@ -2101,8 +2430,8 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_current_deployment_receipt_cannot_supply_workflow_hostname_provenance() {
+    #[tokio::test]
+    async fn a_current_deployment_receipt_cannot_supply_workflow_hostname_provenance() {
         let fixture = Fixture::new();
         let database = &fixture.state.database;
         let project = database.project_by_path(&fixture.project).unwrap().unwrap();
@@ -2158,8 +2487,10 @@ pub(crate) mod tests {
         let result = verify_saved_project(
             &fixture.state.application_reviews,
             database,
+            &fixture.state.graph_sessions,
             &fixture.request(),
         )
+        .await
         .unwrap();
         assert!(matches!(
             result,
