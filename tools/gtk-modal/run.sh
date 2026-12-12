@@ -59,7 +59,7 @@ timeout -k 5s 60s xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
     bash -ec '
         exec env -i DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" \
             HOME="$1/home" XDG_RUNTIME_DIR="$1/runtime" TMPDIR="$1/runtime" \
-            PATH="$1/home" LANG=C.UTF-8 GDK_BACKEND=x11 GSETTINGS_BACKEND=memory \
+            PATH="$1/home" LANG=C.UTF-8 GDK_BACKEND=x11 GDK_CORE_DEVICE_EVENTS=1 GSETTINGS_BACKEND=memory \
             DBUS_SESSION_BUS_ADDRESS="unix:path=$1/runtime/no-bus" \
             G_DEBUG=fatal-criticals NO_AT_BRIDGE=1 AZD_GUI_GTK_FIXTURE=xvfb \
             "$(command -v strace)" -f -qq -s 4096 -e trace=execve,execveat -o "$1/exec.log" "$1/probe"
