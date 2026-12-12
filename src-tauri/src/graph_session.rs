@@ -1729,6 +1729,37 @@ mod tests {
     #[ignore = "offline host with synthetic ARM, identity and dialogs and pinned PIM"]
     async fn native_host_selection_review_recovery_and_one_shot_adoption() {
         use crate::application_ownership::tests as ownership;
+        let (_fixture, sessions, worker) = selection_worker().await;
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope((), ownership::selection::host_flow(sessions))
+            .await;
+        worker.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline wizard lifetime with verified worker and fake dialogs"]
+    async fn dropped_and_expired_selection_release_both_guards_without_late_admission() {
+        use crate::application_ownership::tests as ownership;
+        let (fixture, sessions, worker) = selection_worker().await;
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope((), ownership::selection::selection_lifetime(sessions))
+            .await;
+        // Only the cancelled confirmation reached the first Graph read.
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|v| v["kind"] == "application-read")
+                .count(),
+            1
+        );
+        worker.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn selection_worker() -> (Fixture, GraphSessions, Arc<GraphWorker>) {
+        use crate::application_ownership::tests as ownership;
         let fixture = Fixture::new();
         let root = fixture.root.path();
         std::fs::write(
@@ -1746,10 +1777,7 @@ mod tests {
         worker.authenticate().await.unwrap();
         worker.probe().await.unwrap();
         sessions.replace(worker.clone()).await.unwrap();
-        crate::command_runner::READ_ONLY_WIZARD
-            .scope((), ownership::selection::host_flow(sessions))
-            .await;
-        worker.close().await;
+        (fixture, sessions, worker)
     }
 
     #[cfg(target_os = "linux")]

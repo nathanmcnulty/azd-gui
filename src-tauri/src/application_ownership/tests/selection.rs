@@ -451,7 +451,7 @@ pub(crate) async fn host_flow(sessions: GraphSessions) {
             state,
             project,
             async || Some(w.id.clone()),
-            |message| {
+            async |message| {
                 assert!(message.contains("Graph operator:"));
                 w.queue("ok");
                 true
@@ -460,16 +460,22 @@ pub(crate) async fn host_flow(sessions: GraphSessions) {
         )
     };
     assert!(matches!(
-        admission::choose_registered(state, project, async || None, unexpected, w.replies.clone())
-            .await
-            .unwrap(),
+        admission::choose_registered(
+            state,
+            project,
+            async || None,
+            async |m| unexpected(m),
+            w.replies.clone()
+        )
+        .await
+        .unwrap(),
         SelectionResult::Cancelled
     ));
     assert!(admission::choose_registered(
         state,
         "unregistered",
         async || panic!("unregistered picker"),
-        unexpected,
+        async |m| unexpected(m),
         w.replies.clone()
     )
     .await
@@ -518,11 +524,13 @@ pub(crate) async fn host_flow(sessions: GraphSessions) {
     assert!(verify_registered(state, &request).await.is_err());
     adoption::tests::host_recovery(state, project, operation, || {
         assert_eq!(w.durable(), pending)
-    });
+    })
+    .await;
     assert!(verify_registered(state, &request).await.is_err());
     let request = w.fixture.request();
     let initial = w.durable();
-    for approve in [false, true] {
+    // Drop the native decision future, then decline, then approve fresh reviews.
+    for approve in [None, Some(false), Some(true)] {
         w.queue("ok");
         let Verification::Verified {
             verification_digest,
@@ -562,14 +570,14 @@ pub(crate) async fn host_flow(sessions: GraphSessions) {
             approve,
             || {
                 assert_eq!(w.durable(), initial);
-                if approve {
+                if approve == Some(true) {
                     w.queue("ok");
                 }
             },
         )
         .await;
         assert!(w.replies.lock().unwrap().is_empty());
-        if !approve {
+        if approve != Some(true) {
             assert_eq!(w.durable(), initial);
         }
     }
@@ -579,5 +587,75 @@ pub(crate) async fn host_flow(sessions: GraphSessions) {
         .unwrap()
         .is_empty());
     assert!(!Path::new(project).join("reports").exists());
+    state.graph_sessions.invalidate();
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn selection_lifetime(sessions: GraphSessions) {
+    use tokio::sync::oneshot;
+    let mut wizard = Wizard::new();
+    wizard.fixture.state.graph_sessions = sessions;
+    let state = &wizard.fixture.state;
+    let before = wizard.durable();
+    for (confirming, expire) in [(false, false), (true, false), (false, true)] {
+        wizard.queue("ok");
+        let (input, picker) = oneshot::channel();
+        let (accept, answer) = oneshot::channel();
+        let (opened, ready) = oneshot::channel();
+        let opened = std::cell::Cell::new(Some(opened));
+        let mut command = Box::pin(admission::choose_registered(
+            state,
+            &wizard.fixture.project,
+            async || {
+                if confirming {
+                    return Some(wizard.id.clone());
+                }
+                opened.take().unwrap().send(()).unwrap();
+                picker.await.ok()
+            },
+            async |_| {
+                assert!(confirming);
+                opened.take().unwrap().send(()).unwrap();
+                answer.await.unwrap_or(false)
+            },
+            wizard.replies.clone(),
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut command => panic!("selection did not wait for input"),
+            result = ready => result.unwrap(),
+        }
+        assert!(state.environment_writes.try_lock().is_err());
+        assert!(state.operations.begin_preparation().is_err());
+        assert!(state
+            .application_reviews
+            .0
+            .lock()
+            .unwrap()
+            .selecting
+            .is_some());
+        if expire {
+            // The actual worker has already been verified. Advance only the
+            // idle native input timer, with no outstanding cloud adapter call.
+            tokio::time::pause();
+            tokio::time::advance(REVIEW_LIFETIME + Duration::from_secs(1)).await;
+            assert!(matches!(
+                command.await.unwrap(),
+                admission::SelectionResult::Cancelled
+            ));
+        } else {
+            drop(command);
+        }
+        assert!(state.environment_writes.try_lock().is_ok());
+        assert!(state.operations.begin_preparation().is_ok());
+        assert!(input.send(wizard.id.clone()).is_err());
+        assert!(accept.send(true).is_err());
+        assert_eq!(
+            wizard.replies.lock().unwrap().len(),
+            if confirming { 0 } else { 4 }
+        );
+        wizard.empty();
+        assert_eq!(wizard.durable(), before);
+    }
     state.graph_sessions.invalidate();
 }
