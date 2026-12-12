@@ -1,7 +1,7 @@
 use super::*;
 use std::{cell::Cell, fs, io::Write, os::unix::fs::OpenOptionsExt};
 
-pub(in crate::application_ownership) const SCENARIOS: &[&str] = &[
+const SCENARIOS: &[&str] = &[
     "busy",
     "pending",
     "resolved",
@@ -31,8 +31,38 @@ pub(in crate::application_ownership) const SCENARIOS: &[&str] = &[
     "existing",
     "success",
 ];
+pub(in crate::application_ownership) fn scenarios() -> impl Iterator<Item = &'static str> {
+    let real = std::env::var_os("AZD_GUI_TEST_ADOPTION_PWSH").is_some();
+    SCENARIOS
+        .iter()
+        .copied()
+        .chain(
+            ["size-unicode", "size-below", "size-limit", "size-over"]
+                .into_iter()
+                .filter(move |_| real),
+        )
+        .chain(std::env::var_os("AZD_GUI_TEST_LEGACY_CHECKPOINT").map(|_| "legacy-size"))
+}
+
 // One verification each, then zero, one or two fresh reads around the dialog.
-pub(crate) const GRAPH_READS: usize = SCENARIOS.len() + 3 + 2 * (SCENARIOS.len() - 7);
+pub(crate) fn graph_reads() -> usize {
+    let count = scenarios().count();
+    count + 3 + 2 * (count - 7)
+}
+
+// The fixture includes a preserved large integer and 680 bytes of serialized
+// structure, IDs and timestamps, measured with the exact prior PIM producer.
+// Each é occupies two UTF-8 input bytes and six escaped output bytes.
+fn candidate_size(scenario: &str) -> Option<usize> {
+    let max = MAX_STATE as usize;
+    match scenario {
+        "size-unicode" | "legacy-size" => Some(1_080_680),
+        "size-below" => Some(max - 1),
+        "size-limit" => Some(max),
+        "size-over" => Some(max + 1),
+        _ => None,
+    }
+}
 
 struct Offline<'a> {
     scenario: &'a str,
@@ -69,11 +99,31 @@ impl Checkpoint for Offline<'_> {
         );
         assert!(reconcile_checkpoint(&db, self.prior, operation).is_none());
         assert!(target.reviewable().is_err());
-        if matches!(self.scenario, "success" | "existing")
+        if (matches!(self.scenario, "success" | "existing") || self.scenario.starts_with("size-"))
             && std::env::var_os("AZD_GUI_TEST_ADOPTION_PWSH").is_some()
         {
             eprintln!("real adoption with pending marker: {}", self.scenario);
-            return process::tests::real(producer, decision, operation, read, recheck);
+            let refused = matches!(self.scenario, "size-unicode" | "size-over");
+            let result =
+                process::tests::real(producer, decision, operation, refused, read, recheck);
+            if let Some(size) = candidate_size(self.scenario) {
+                let actual = fs::read(&path).unwrap();
+                if refused {
+                    assert_eq!(hash(&actual), decision.expected_state_sha256);
+                    assert!(actual == self.initial);
+                } else {
+                    assert_eq!(actual.len(), size);
+                }
+                eprintln!(
+                    "{} input={} intended={} final={} unchanged={}",
+                    self.scenario,
+                    self.initial.len(),
+                    size,
+                    actual.len(),
+                    actual == self.initial
+                );
+            }
+            return result;
         }
         // Only the synthetic producer needs to simulate the root lock.
         let producer_lock = fs::File::open(root).unwrap();
@@ -107,6 +157,15 @@ impl Checkpoint for Offline<'_> {
         assert!(recheck(decision));
         assert_eq!(fs::read(&path).unwrap_or_default(), self.initial);
         match self.scenario {
+            "legacy-size" => {
+                // Replay only the historical bytes, captured offline with PIM
+                // 3ceb57d. Simulate response loss, never load the old code.
+                let file = std::env::var_os("AZD_GUI_TEST_LEGACY_CHECKPOINT").unwrap();
+                let bytes = fs::read(file).unwrap();
+                assert_eq!(Some(bytes.len()), candidate_size(self.scenario));
+                write_checkpoint(&path, &bytes);
+                return None;
+            }
             "failed-before" => return Some(Response::FailedBeforeCommit {}),
             "uncertain" => return Some(Response::CommitUncertain {}),
             "replay" => {
@@ -214,6 +273,20 @@ pub(in crate::application_ownership) fn setup(
                      WHEN NEW.before_sha256 {condition} BEGIN SELECT RAISE(ABORT, 'test'); END;"
             ))
             .unwrap();
+    }
+    if let Some(size) = candidate_size(scenario) {
+        let payload = size - 680;
+        let text = "é".repeat(payload / 6) + &"x".repeat(payload % 6);
+        let bytes = serde_json::to_vec_pretty(&json!({
+            "schemaVersion":"1.1","tenantId":tenant,"UpdatedAt":"old",
+            "contexts":{"key":[123,null,"2024-03-02T00:00:00Z",text,12345678901234567890u64]},
+            "conditionalAccessPolicies":{},"appliedRoleRules":{},"pendingRoleRules":{},
+            "optionalResources":{"sessionRevocation":{"customExtensions":{"old":true}}}
+        }))
+        .unwrap();
+        assert!(bytes.len() < MAX_STATE as usize);
+        write_checkpoint(&path, &bytes);
+        return bytes;
     }
     if matches!(scenario, "existing" | "lost-extension") {
         let bytes = serde_json::to_vec_pretty(&json!({
@@ -366,17 +439,20 @@ pub(in crate::application_ownership) async fn exercise(
         ("decline" | "wrong-decision", Outcome::Declined)
         | (
             "busy" | "expired" | "pending" | "resolved" | "mark-failed" | "state-drift"
-            | "arm-drift" | "graph-drift" | "failed-before",
+            | "arm-drift" | "graph-drift" | "failed-before" | "size-over" | "size-unicode",
             Outcome::FailedBeforeCommit,
         )
         | (
             "uncertain" | "clear-failed" | "replay" | "false-success" | "wrong-hash"
             | "lost-before-read" | "lost-after-write" | "updated-collision" | "exact-duplicate"
             | "nested-collision" | "missing-contexts" | "wrong-section" | "wrong-date"
-            | "extra-field" | "lost-extension",
+            | "extra-field" | "lost-extension" | "legacy-size",
             Outcome::CommitUncertain,
         ) => {}
-        ("success" | "existing", Outcome::OwnershipRecorded { receipt }) => {
+        (
+            "success" | "existing" | "size-below" | "size-limit",
+            Outcome::OwnershipRecorded { receipt },
+        ) => {
             assert_eq!(receipt.state_sha256, hash(&fs::read(&path).unwrap()));
             assert_eq!(receipt.ownership_source, "explicitAdoption");
             assert_eq!(receipt.scope_digest.len(), 64);
@@ -424,25 +500,39 @@ pub(in crate::application_ownership) async fn exercise(
         let lock = fs::File::open(root).unwrap();
         lock.try_lock().unwrap();
         assert!(reconcile(state, &prior, operation).is_none());
+        assert!(inspect_oversized(state, &prior, operation).is_none());
         drop(lock);
-        let expected = match scenario {
-            "wrong-hash" | "clear-failed" | "lost-after-write" => Reconciliation::MatchesProjection,
-            _ => Reconciliation::Unchanged,
-        };
-        if checkpoint.is_some() && expected == Reconciliation::Unchanged {
-            assert!(reconcile(state, &prior, operation).is_none());
-            assert_eq!(fs::read(&path).ok(), checkpoint);
-            assert!(restarted.context(&reopened, root, "dev").is_err());
-            // Explicit fixture repair. Recovery itself never edits state.
-            if transport.initial.is_empty() {
-                fs::remove_file(&path).unwrap();
-            } else {
-                write_checkpoint(&path, &transport.initial);
+        if scenario == "legacy-size" {
+            exercise_oversized(
+                state,
+                &prior,
+                operation,
+                &path,
+                checkpoint.as_deref().unwrap(),
+            );
+        } else {
+            assert!(inspect_oversized(state, &prior, operation).is_none());
+            let expected = match scenario {
+                "wrong-hash" | "clear-failed" | "lost-after-write" => {
+                    Reconciliation::MatchesProjection
+                }
+                _ => Reconciliation::Unchanged,
+            };
+            if checkpoint.is_some() && expected == Reconciliation::Unchanged {
+                assert!(reconcile(state, &prior, operation).is_none());
+                assert_eq!(fs::read(&path).ok(), checkpoint);
+                assert!(restarted.context(&reopened, root, "dev").is_err());
+                // Explicit fixture repair. Recovery itself never edits state.
+                if transport.initial.is_empty() {
+                    fs::remove_file(&path).unwrap();
+                } else {
+                    write_checkpoint(&path, &transport.initial);
+                }
             }
+            let before = fs::read(&path).ok();
+            assert_eq!(reconcile(state, &prior, operation), Some(expected));
+            assert_eq!(fs::read(&path).ok(), before);
         }
-        let before = fs::read(&path).ok();
-        assert_eq!(reconcile(state, &prior, operation), Some(expected));
-        assert_eq!(fs::read(&path).ok(), before);
         assert!(reconcile_checkpoint(&reopened, &prior, operation).is_none());
         assert!(restarted.context(&reopened, root, "dev").is_ok());
         assert!(
@@ -458,6 +548,75 @@ pub(in crate::application_ownership) async fn exercise(
     }
     assert!(pending_operation(db, &prior).is_none());
     entered || matches!(scenario, "pending" | "resolved" | "mark-failed")
+}
+
+fn exercise_oversized(
+    state: &crate::AppState,
+    prior: &PriorDeployment,
+    operation: Uuid,
+    path: &Path,
+    original: &[u8],
+) {
+    // The normal path stays bounded. Inspection alone must not resolve intent.
+    let pending = || assert_eq!(pending_operation(&state.database, prior), Some(operation));
+    assert!(reconcile(state, prior, operation).is_none());
+    assert!(inspect_oversized(state, prior, Uuid::new_v4()).is_none());
+    let proof = inspect_oversized(state, prior, operation).unwrap();
+    assert_eq!(proof.bytes, original.len() as u64);
+    assert_eq!(proof.sha256, hash(original));
+    assert!(fs::read(path).unwrap() == original);
+    pending();
+
+    // Only the fixture changes the destination. Corrupt shape and a valid
+    // application for a different target must both retain the exact marker.
+    let text = std::str::from_utf8(original).unwrap();
+    for changed in [
+        text.replacen("\"contexts\":", "\"missing\":", 1),
+        text.replacen(
+            "33333333-3333-4333-8333-333333333333",
+            "99999999-9999-4999-8999-999999999999",
+            1,
+        ),
+        text.replacen("\"application\":", "\"Application\":{},\"application\":", 1),
+    ] {
+        assert_ne!(hash(changed.as_bytes()), proof.sha256);
+        write_checkpoint(path, changed.as_bytes());
+        assert!(inspect_oversized(state, prior, operation).is_none());
+        assert!(resolve_oversized(state, prior, &proof).is_none());
+        assert!(fs::read(path).unwrap() == changed.as_bytes());
+        pending();
+    }
+
+    // Same projection and length, different digest (hex escapes are case-insensitive).
+    let changed = text.replacen("\\u00E9", "\\u00e9", 1);
+    write_checkpoint(path, changed.as_bytes());
+    let other = inspect_oversized(state, prior, operation).unwrap();
+    assert_ne!(proof.sha256, other.sha256);
+    assert_eq!(proof.bytes, other.bytes);
+    assert!(resolve_oversized(state, prior, &proof).is_none());
+    pending();
+
+    // Valid JSON with the exact original projection, at and beyond recovery's cap.
+    let mut padded = original.to_vec();
+    padded.resize(MAX_RECOVERY_STATE as usize, b' ');
+    write_checkpoint(path, &padded);
+    let at_limit = inspect_oversized(state, prior, operation).unwrap();
+    assert_eq!(at_limit.bytes, MAX_RECOVERY_STATE);
+    padded.push(b' ');
+    write_checkpoint(path, &padded);
+    assert!(inspect_oversized(state, prior, operation).is_none());
+    assert!(resolve_oversized(state, prior, &at_limit).is_none());
+    assert!(fs::read(path).unwrap() == padded);
+    pending();
+
+    write_checkpoint(path, original);
+    assert_eq!(
+        resolve_oversized(state, prior, &proof),
+        Some(Reconciliation::MatchesProjection)
+    );
+    assert!(resolve_oversized(state, prior, &proof).is_none());
+    assert!(fs::read(path).unwrap() == original);
+    eprintln!("legacy projection matched {} bytes sha256={} (read-only inspection, explicit marker resolution, no receipt)", proof.bytes, proof.sha256);
 }
 
 #[test]
@@ -481,6 +640,10 @@ fn fixture_assets(dir: &Path) -> [Vec<u8>; 4] {
 fn exact_producer_rejects_any_changed_asset() {
     let dir = std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap();
     let producer = Producer::pinned(fixture_assets(Path::new(&dir))).unwrap();
+    let script = std::str::from_utf8(&producer.0[0]).unwrap();
+    assert!(script
+        .lines()
+        .any(|line| line.trim() == format!("$maximumAdoptionBytes = {MAX_STATE}")));
     for index in 0..ASSETS.len() {
         let mut altered = producer.0.clone();
         altered[index][0] ^= 1;
@@ -531,7 +694,18 @@ fn migration_restart_and_independent_bindings_fence_concurrent_attempts() {
             .unwrap());
     }
     let first = &bindings[0];
-    assert!(db.resolve_adoption(first, "0").unwrap());
+    for (op, before, projected) in [
+        ("stale", "absent", "expected"),
+        ("0", "other", "expected"),
+        ("0", "absent", "other"),
+    ] {
+        assert!(!db
+            .resolve_inspected_adoption(first, op, before, projected)
+            .unwrap());
+    }
+    assert!(db
+        .resolve_inspected_adoption(first, "0", "absent", "expected")
+        .unwrap());
     let second = Database::open(&file).unwrap();
     let barrier = std::sync::Barrier::new(2);
     let start = |db: &Database, nonce| {

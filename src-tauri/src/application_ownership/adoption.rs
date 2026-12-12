@@ -12,16 +12,22 @@ mod process;
 mod protocol;
 
 const STATE: &str = "azd-pim-state.json";
+// Inclusive serialized UTF-8 limit shared with the pinned native PIM entrypoint.
 const MAX_STATE: u64 = 1024 * 1024;
+// Recovery only. The previous producer could escape one ASCII byte (e.g. <)
+// as six bytes. Unicode scalars need at most two six-byte UTF-16 escapes.
+// Allow another 4 KiB for the fixed application fields, IDs, DNS host (<=253
+// ASCII bytes), timestamps and containers. Never use this for normal adoption.
+const MAX_RECOVERY_STATE: u64 = 6 * MAX_STATE + 4096;
 
-// azd-pim 3ceb57d820065713888e6bff78ab3d85fdc615eb. Script, both imported
+// azd-pim 3764c84b1a228092f88cc4e4c7b86c2be80feae8. Script, both imported
 // modules and compiled helper, in that order.
 // Pin raw bytes, never a path supplied by the project or the renderer.
 const ASSETS: [(&str, usize, &str); 4] = [
     (
         "Adopt-Application.Native.ps1",
-        8215,
-        "0c53a8b3bf4e209eb275637a2eeebcfcd8732de052ec060562698a36cf95e7c8",
+        8600,
+        "ce9b7f75f00f5875d856f3913215f800bab72b196ad9228956f3a93ad46ee03f",
     ),
     (
         "AzdPim.Common.psm1",
@@ -117,6 +123,10 @@ impl Project {
     }
 
     fn snapshot(&self, root: &str, environment: &str) -> Option<Vec<u8>> {
+        self.snapshot_bounded(root, environment, MAX_STATE)
+    }
+
+    fn snapshot_bounded(&self, root: &str, environment: &str, limit: u64) -> Option<Vec<u8>> {
         let current = Self::open(root, environment)?;
         for (a, b) in self.directories.iter().zip(current) {
             let a = a.directory().metadata().ok()?;
@@ -135,12 +145,12 @@ impl Project {
         if m.uid() != unsafe { libc::geteuid() }
             || m.nlink() != 1
             || m.mode() & 0o7777 != 0o600
-            || !(1..=MAX_STATE).contains(&m.len())
+            || !(1..=limit).contains(&m.len())
         {
             return None;
         }
         let mut bytes = Vec::new();
-        file.take(MAX_STATE + 1).read_to_end(&mut bytes).ok()?;
+        file.take(limit + 1).read_to_end(&mut bytes).ok()?;
         (bytes.len() as u64 == m.len()).then_some(bytes)
     }
 }
@@ -497,11 +507,13 @@ pub(crate) fn reconcile(
     reconcile_checkpoint(&state.database, prior, operation)
 }
 
-fn reconcile_checkpoint(
+// Both paths retain the GUI directory and native producer locks while
+// reading, checking the current target and (if requested) resolving intent.
+fn locked_pending(
     database: &Database,
     prior: &PriorDeployment,
     operation: Uuid,
-) -> Option<Reconciliation> {
+) -> Option<(Project, Target)> {
     let root = prior.project();
     let env = &prior.scope().0.environment;
     let project = Project::acquire(root, env)?;
@@ -519,6 +531,18 @@ fn reconcile_checkpoint(
     {
         return None;
     }
+    Some((project, target))
+}
+
+fn reconcile_checkpoint(
+    database: &Database,
+    prior: &PriorDeployment,
+    operation: Uuid,
+) -> Option<Reconciliation> {
+    let root = prior.project();
+    let env = &prior.scope().0.environment;
+    let (project, target) = locked_pending(database, prior, operation)?;
+    let pending = target.adoption.as_ref()?;
     let before = pending.before.as_ref()?;
     let projected = pending.projected.as_ref()?;
     let bytes = project.snapshot(root, env)?;
@@ -538,6 +562,93 @@ fn reconcile_checkpoint(
         return None;
     }
     Some(result)
+}
+
+// Private evidence of an existing oversized amendment, never an ownership
+// receipt. A projection alone cannot bind the exact bytes seen at inspection.
+#[derive(PartialEq, Eq)]
+pub(crate) struct OversizedInspection {
+    operation: Uuid,
+    binding: String,
+    before: String,
+    projected: String,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
+}
+
+pub(crate) fn inspect_oversized(
+    state: &crate::AppState,
+    prior: &PriorDeployment,
+    operation: Uuid,
+) -> Option<OversizedInspection> {
+    with_oversized(state, prior, operation, Some)
+}
+
+// Explicit second action only. Reacquire exclusion and repeat the complete
+// inspection. No replacement, receipt, implicit repair or producer retry.
+pub(crate) fn resolve_oversized(
+    state: &crate::AppState,
+    prior: &PriorDeployment,
+    inspected: &OversizedInspection,
+) -> Option<Reconciliation> {
+    with_oversized(state, prior, inspected.operation, |current| {
+        if current != *inspected {
+            return None;
+        }
+        state
+            .database
+            .resolve_inspected_adoption(
+                &current.binding,
+                &current.operation.to_string(),
+                &current.before,
+                &current.projected,
+            )
+            .ok()?
+            .then_some(Reconciliation::MatchesProjection)
+    })
+}
+
+fn with_oversized<T>(
+    state: &crate::AppState,
+    prior: &PriorDeployment,
+    operation: Uuid,
+    finish: impl FnOnce(OversizedInspection) -> Option<T>,
+) -> Option<T> {
+    let _writes = state.environment_writes.try_lock().ok()?;
+    let _exclusive = state.operations.begin_preparation().ok()?;
+    let database = &state.database;
+    let root = prior.project();
+    let env = &prior.scope().0.environment;
+    let (project, target) = locked_pending(database, prior, operation)?;
+    let pending = target.adoption.as_ref()?;
+    let before = pending.before.as_ref()?;
+    let projected = pending.projected.as_ref()?;
+    let bytes = project.snapshot_bounded(root, env, MAX_RECOVERY_STATE)?;
+    if bytes.len() as u64 <= MAX_STATE || checkpoint::readback(&bytes).as_ref() != Some(projected) {
+        return None;
+    }
+    let sha256 = hash(&bytes);
+    if &sha256 == before
+        || project.snapshot_bounded(root, env, MAX_RECOVERY_STATE)? != bytes
+        || registered_target(database, root, env).ok()? != target
+        || !prior.current(
+            database,
+            root,
+            env,
+            target.object_id,
+            target.expected_application_id,
+        )
+    {
+        return None;
+    }
+    finish(OversizedInspection {
+        operation,
+        binding: target.adoption_binding(root),
+        before: before.clone(),
+        projected: projected.clone(),
+        bytes: bytes.len() as u64,
+        sha256,
+    })
 }
 
 async fn transact(

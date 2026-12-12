@@ -1443,7 +1443,7 @@ pub(crate) mod tests {
             for directory in [root.join(".azure"), root.join(".azure/dev")] {
                 fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
             }
-            for &scenario in adoption::tests::SCENARIOS {
+            for scenario in adoption::tests::scenarios() {
                 assert!(!checkpoint.exists());
                 *initial_state.borrow_mut() = adoption::tests::setup(
                     scenario,

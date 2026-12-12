@@ -1606,7 +1606,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert_eq!(
             calls.len(),
-            6 + crate::application_ownership::adoption::tests::GRAPH_READS
+            6 + crate::application_ownership::adoption::tests::graph_reads()
         );
         #[cfg(not(target_os = "linux"))]
         assert_eq!(calls.len(), 6);

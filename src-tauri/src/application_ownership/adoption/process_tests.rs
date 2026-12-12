@@ -20,6 +20,7 @@ fn worker() -> Worker {
         budget: Duration::from_secs(20),
         fixture: None,
         pid: AtomicU32::new(0),
+        clean_response: AtomicBool::new(false),
     }
 }
 
@@ -33,6 +34,7 @@ pub(in crate::application_ownership::adoption) fn real(
     producer: &Producer,
     decision: &Decision,
     operation: Uuid,
+    expect_refusal: bool,
     read: &mut dyn FnMut(&Decision) -> Option<Value>,
     recheck: &mut dyn FnMut(&Decision) -> bool,
 ) -> Option<Response> {
@@ -67,9 +69,20 @@ pub(in crate::application_ownership::adoption) fn real(
         .unwrap()
         .try_lock()
         .unwrap();
-    assert_eq!(calls.get(), 2);
-    eprintln!("exact pinned PIM: both native callbacks under both locks, reaped before GUI unlock");
-    assert!(matches!(result, Some(Response::OwnershipRecorded { .. })));
+    // Distinguish an explicit producer result from transport failure mapped
+    // to the same outcome before consumption.
+    assert!(worker.clean_response.load(Ordering::Acquire));
+    if expect_refusal {
+        assert_eq!(calls.get(), 0);
+        assert!(matches!(result, Some(Response::FailedBeforeCommit {})));
+        eprintln!("pinned PIM returned failedBeforeCommit, clean exit, zero callbacks");
+    } else {
+        assert_eq!(calls.get(), 2);
+        eprintln!(
+            "exact pinned PIM: both native callbacks under both locks, reaped before GUI unlock"
+        );
+        assert!(matches!(result, Some(Response::OwnershipRecorded { .. })));
+    }
     assert!(matches!(
         worker.apply(
             producer,

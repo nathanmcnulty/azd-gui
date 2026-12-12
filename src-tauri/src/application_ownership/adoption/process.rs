@@ -41,6 +41,8 @@ pub(super) struct Worker {
     fixture: Option<&'static str>,
     #[cfg(test)]
     pid: std::sync::atomic::AtomicU32,
+    #[cfg(test)]
+    clean_response: AtomicBool,
 }
 
 fn measure(path: &Path) -> Option<String> {
@@ -178,6 +180,9 @@ impl Worker {
         .await
         .ok()
         .flatten();
+        #[cfg(test)]
+        self.clean_response
+            .store(result.is_some(), Ordering::Release);
         drop(tree);
         if result.is_none() {
             let _ = child.start_kill();

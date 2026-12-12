@@ -270,6 +270,21 @@ impl Database {
         )? == 1)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn resolve_inspected_adoption(
+        &self,
+        binding: &str,
+        operation: &str,
+        before: &str,
+        projected: &str,
+    ) -> AppResult<bool> {
+        Ok(self.lock()?.execute(
+            "UPDATE application_adoptions SET before_sha256=NULL, projected_sha256=NULL
+             WHERE binding=?1 AND operation=?2 AND before_sha256=?3 AND projected_sha256=?4",
+            params![binding, operation, before, projected],
+        )? == 1)
+    }
+
     pub fn projects(&self) -> AppResult<Vec<ProjectSummary>> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
