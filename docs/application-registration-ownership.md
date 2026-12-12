@@ -71,21 +71,40 @@ when the worker closes. The PIM-specific worker purposes cannot use this path.
 
 ## Existing deployment review before azd
 
-The wizard can verify an existing deployment before any lifecycle operation.
-Only the offline fixture currently supplies the private native admission.
-Production fails closed until an independent selector is qualified. The
-renderer, project files, saved reports and held azd locator cannot supply
-this admission. There is no deployment search or latest-deployment fallback.
+The unregistered native command `select_existing_deployment` takes the
+registered project and environment from the host. A separate native picker
+must request one full ARM deployment resource ID or return cancellation.
+The picker has no default from reports, saved variables, the azd locator or
+renderer state. Names, URLs, queries and IDs outside the selected resource
+group are rejected. There is no search or latest-deployment fallback.
 
-The admission pins the exact deployment resource ID, registered project and
-source revision, contract digest, saved selection revision and snapshot,
-environment, public Azure tenant, subscription and resource group. This route
-requires both saved application IDs, the workflow resource ID and its managed
-identity principal to agree with the private selection. The native reader
-checks the enabled subscription, succeeded deployment and exact workflow
-output before reading the workflow's `identity.principalId` and projected
-callback hostname. Confirmation repeats those ARM reads and verifies the
-saved selection and original Graph session again.
+Before displaying the picker, the host checks the exact registered template
+against its trusted bundled entry and immutable azd-pim revision. The manifest
+must opt into both application ID fields. The host resolves the saved
+requirements and checks the existing general-purpose Graph worker, including
+its approved scopes, tenant, account, verified principal and generation.
+It never signs in, refreshes credentials or asks for additional scopes.
+
+The ID is an untrusted locator. Authenticated ARM reads check the enabled
+subscription and tenant, exact succeeded deployment, workflow output, workflow
+resource ID, managed identity and projected callback host. The owned Graph
+read checks both application IDs and the registration properties against that
+host. The native confirmation displays the verified selection. Acceptance
+repeats the reads and checks the saved input snapshot, source and selection
+revision, worker and principal again. A single-use ticket expires after five
+minutes. A cancelled, replaced or stale attempt cannot install a selection.
+
+The installed selection allows a fresh wizard review. It grants no checkpoint
+write or lifecycle action. The wizard receives no ticket, credential or
+deployment capability. A new selection invalidates the old review. The host
+holds the environment and operation guards across selection and confirmation.
+
+Production remains disabled. There is no registered picker or renderer
+command for this action. The bundled pilot and reviewed PIM manifest still
+lack the ownership opt-in. Native picker behavior, the dialog, authenticated
+live reads and runtime provenance remain unqualified. Tests use a synthetic
+reviewed catalog entry, scripted picker and confirmation, synthetic ARM
+responses and the owned worker with offline authentication and HTTP adapters.
 
 The owned application read carries its worker reference, registry generation,
 tenant, canonical account and principal fingerprint through verification and
@@ -162,12 +181,10 @@ retries the operation. The retained nonce invalidates stale reviews even
 after resolution. Another attempt needs a fresh review and native decision.
 Existing ownership blocks a second insertion.
 
-The executable transport is a test double. Production still needs an
-independently qualified deployment selector and a private in-process
-PowerShell host that executes only the verified bytes and binds both
-callbacks. The native dialog and transaction have no IPC registration.
-The offline pin test accepts a restored scripts directory through
-`AZD_GUI_TEST_ADOPTION_PIN_DIR` in test builds only.
+The Linux offline fixture can run the single-use PowerShell worker with the
+pinned bytes and parent-owned callbacks. Production still requires a qualified
+runtime and native registration. The tests use `AZD_GUI_TEST_ADOPTION_PIN_DIR`
+and `AZD_GUI_TEST_ADOPTION_PWSH` only in the test build.
 
 ## Workflow hostname producer contract
 

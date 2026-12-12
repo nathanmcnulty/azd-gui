@@ -508,40 +508,63 @@ async fn capture_arm(spec: CommandSpec) -> AppResult<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Independent native admission for an already deployed workflow. No IPC
-/// deserializer, project-file importer or azd locator can create one. Only
-/// the offline fixture supplies this capability until a selector is qualified.
-pub(crate) struct PriorDeployment {
+/// Saved constraints only. No read, review or adoption authority. This
+/// path does not consume an azd lifecycle locator.
+pub(crate) struct PriorTarget {
     path: String,
     context: OperationEvidenceContext,
-    deployment_id: String,
     workflow_id: String,
     principal: Uuid,
     application: (Uuid, Uuid),
     saved: SavedEnvironment,
-    pub(crate) binding: crate::graph_session::GraphBinding,
-    pub(crate) operator: String,
     #[cfg(test)]
-    pub(crate) responses: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+    pub(crate) responses: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>>,
 }
 
-impl PriorDeployment {
-    #[cfg(target_os = "linux")]
+impl PriorTarget {
+    pub(crate) fn capture(
+        database: &Database,
+        path: &str,
+        context: OperationEvidenceContext,
+        #[cfg(test)] responses: std::sync::Arc<
+            std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+        >,
+    ) -> AppResult<Self> {
+        let saved = saved_environment(database, path, &context).ok_or_else(invalid)?;
+        let workflow_id = saved.workflow_resource_id.clone().ok_or_else(invalid)?;
+        if !scoped_workflow_id(&workflow_id, &context) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            path: path.into(),
+            context,
+            workflow_id,
+            principal: saved.workflow_principal_id.ok_or_else(invalid)?,
+            application: (
+                saved.inputs.application_object_id.ok_or_else(invalid)?,
+                saved.inputs.application_client_id.ok_or_else(invalid)?,
+            ),
+            saved,
+            #[cfg(test)]
+            responses,
+        })
+    }
+
+    pub(crate) fn deployment_id(&self, input: &str) -> AppResult<String> {
+        if input.len() > LIMIT {
+            return Err(invalid());
+        }
+        scoped_deployment_id(input, &self.context)
+    }
+
     pub(crate) fn project(&self) -> &str {
         &self.path
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn deployment(&self) -> &str {
-        &self.deployment_id
-    }
-
-    #[cfg(target_os = "linux")]
     pub(crate) fn scope(&self) -> (&OperationEvidenceContext, i64) {
         (&self.context, self.saved.inputs.selection_revision)
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn workflow(&self) -> (&str, Uuid) {
         (&self.workflow_id, self.principal)
     }
@@ -560,11 +583,6 @@ impl PriorDeployment {
             && Some(self.application.1) == client
             && !self.principal.is_nil()
             && self.context.azure_cloud.as_deref() == Some("AzureCloud")
-            && self
-                .context
-                .tenant_id
-                .as_ref()
-                .is_some_and(|id| id.eq_ignore_ascii_case(&self.binding.tenant_id))
             && self.saved.workflow_resource_id.as_ref() == Some(&self.workflow_id)
             && self.saved.workflow_principal_id == Some(self.principal)
             && self.saved.inputs.application_object_id == Some(object)
@@ -572,7 +590,7 @@ impl PriorDeployment {
             && saved_environment(database, path, &self.context).as_ref() == Some(&self.saved)
     }
 
-    async fn query(&self, spec: CommandSpec) -> AppResult<Vec<u8>> {
+    async fn query(&self, _deployment: &str, spec: CommandSpec) -> AppResult<Vec<u8>> {
         #[cfg(test)]
         {
             assert!(matches!(spec.executable, Executable::AzureCli));
@@ -585,13 +603,7 @@ impl PriorDeployment {
                     "GET",
                     format!("/subscriptions/{subscription}?api-version=2022-12-01"),
                 ),
-                3 => (
-                    "GET",
-                    format!(
-                        "{}?api-version=2025-04-01",
-                        self.deployment_id.to_ascii_lowercase()
-                    ),
-                ),
+                3 => ("GET", format!("{}?api-version=2025-04-01", _deployment)),
                 2 => (
                     "GET",
                     format!("{}?api-version=2019-05-01", self.workflow_id),
@@ -613,50 +625,24 @@ impl PriorDeployment {
         capture_arm(spec).await
     }
 
-    pub(crate) async fn read(&self) -> AppResult<String> {
-        let id = scoped_deployment_id(&self.deployment_id, &self.context)?;
-        let workflow = read_arm_workflow(&self.context, &id, |spec| self.query(spec)).await?;
+    pub(crate) async fn read(&self, deployment: &str) -> AppResult<String> {
+        let id = self.deployment_id(deployment)?;
+        let workflow = read_arm_workflow(&self.context, &id, |spec| self.query(&id, spec)).await?;
         if workflow != self.workflow_id {
             return Err(invalid());
         }
         let principal = read_workflow_principal(&self.context, &workflow, async |spec| {
-            self.query(spec).await
+            self.query(&id, spec).await
         })
         .await?;
         if principal != self.principal {
             return Err(invalid());
         }
         Ok(
-            read_callback(&self.context, workflow, |spec| self.query(spec))
+            read_callback(&self.context, workflow, |spec| self.query(&id, spec))
                 .await?
                 .hostname,
         )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture(
-        database: &Database,
-        path: &str,
-        context: OperationEvidenceContext,
-        binding: crate::graph_session::GraphBinding,
-        operator: String,
-    ) -> Self {
-        let saved = saved_environment(database, path, &context).unwrap();
-        Self {
-            path: path.into(),
-            context,
-            saved,
-            binding,
-            operator,
-            deployment_id: "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-prior".into(),
-            workflow_id: "/subscriptions/22222222-2222-4222-8222-222222222222/resourcegroups/rg-fixture/providers/microsoft.logic/workflows/example".into(),
-            principal: Uuid::parse_str("cccccccc-cccc-4ccc-8ccc-cccccccccccc").unwrap(),
-            application: (
-                Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
-                Uuid::parse_str("44444444-4444-4444-8444-444444444444").unwrap(),
-            ),
-            responses: Default::default(),
-        }
     }
 }
 

@@ -1,7 +1,6 @@
 //! Local review boundary for the registered application verifier.
 //! Production transport stays unavailable until a separately qualified provider is installed.
 use crate::{
-    command_runner::PriorDeployment,
     error::{AppError, AppResult},
     models::{ConfigurationField, TemplateManifest},
     persistence::Database,
@@ -20,6 +19,10 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 pub(crate) mod adoption;
+
+#[allow(dead_code)]
+pub(crate) mod admission;
+use admission::PriorDeployment;
 
 const PROVIDER: &str = "entra-application-registration";
 const REVIEW_LIFETIME: Duration = Duration::from_secs(300);
@@ -502,6 +505,7 @@ impl VerificationAttempt {
 
 #[derive(Default)]
 struct ReviewState {
+    selecting: Option<Uuid>,
     reviewed: Option<Uuid>,
     prior: Option<Arc<PriorDeployment>>,
     in_flight: Option<VerificationAttempt>,
@@ -511,6 +515,7 @@ struct ReviewState {
 
 impl ReviewState {
     fn invalidate(&mut self) {
+        self.selecting = None;
         self.reviewed = None;
         self.prior = None;
         self.in_flight = None;
@@ -631,9 +636,8 @@ fn binding_values(target: &Target, identity: &Identity) -> Value {
 }
 
 impl Reviews {
-    /// Only a trusted native selector may supply this capability. A new
-    /// selection invalidates the displayed context and every pending read.
-    #[allow(dead_code)]
+    // Restore the already verified fixture only for the restart test.
+    #[cfg(test)]
     pub(crate) fn admit_prior(&self, prior: Arc<PriorDeployment>) -> AppResult<()> {
         let mut state = self
             .0
@@ -686,6 +690,7 @@ impl Reviews {
             .0
             .lock()
             .map_err(|_| invalid("Application review is unavailable."))?;
+        state.selecting = None;
         state.reviewed = None;
         state.pending = None;
         state.in_flight = None;
@@ -1120,6 +1125,9 @@ async fn verify_saved_project(
     if !request.matches_prior(database, &admitted.attempt.target, &prior) {
         return reject(Unknown::Cancelled);
     }
+    if response.as_ref().is_ok_and(|read| !prior.matches(read)) {
+        return reject(Unknown::Cancelled);
+    }
     reviews.finish_verification(resolve, admitted, response)
 }
 
@@ -1210,19 +1218,7 @@ pub(crate) mod tests {
                 last_operation: None,
                 state: "ready".into(),
             };
-            let entry: CatalogEntry = serde_json::from_value(json!({
-                "id":"fixture","title":"Fixture","description":"","summary":"","repository":"https://github.com/nathanmcnulty/azd-pim",
-                "commit":"a".repeat(40),"tags":[],"platforms":["windows"],"trusted":true,
-                "manifest":{
-                    "schemaVersion":"1.0","prerequisites":[],"connections":[],
-                    "applicationOwnership":{"kind":"verifier","provider":PROVIDER,"objectIdField":"object","applicationIdField":"client"},
-                    "configuration":{"groups":[{"id":"ownership","title":"Ownership","fields":[
-                        {"id":"object","environmentVariable":FIELD,"type":"entraObject","label":"Application object ID"},
-                        {"id":"client","environmentVariable":"AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID","type":"entraObject","label":"Application ID"}
-                    ]}]}
-                }
-            })).unwrap();
-            let snapshot = ProjectTemplateSnapshot::new(entry).unwrap();
+            let snapshot = selector_contract();
             database.upsert_project(&summary).unwrap();
             database.save_project_template(&summary, &snapshot).unwrap();
             let fixture = Self {
@@ -1256,6 +1252,46 @@ pub(crate) mod tests {
         fn target(&self) -> Target {
             registered_target(&self.state.database, &self.project, "dev").unwrap()
         }
+    }
+
+    pub(crate) mod selection;
+
+    pub(super) fn selector_contract() -> ProjectTemplateSnapshot {
+        let entry: CatalogEntry = serde_json::from_value(json!({
+                "id":"fixture","title":"Fixture","description":"","summary":"","repository":"https://github.com/nathanmcnulty/azd-pim",
+                "commit":"a".repeat(40),"tags":[],"platforms":["windows"],"trusted":true,
+                "manifest":{
+                    "schemaVersion":"1.0","prerequisites":[],"connections":[{"id":"graphPowerShell","name":"Graph","required":true,
+                        "reason":"Offline registration review","scopes":["Directory.Read.All","Application.Read.All"]}],
+                    "applicationOwnership":{"kind":"verifier","provider":PROVIDER,"objectIdField":"object","applicationIdField":"client"},
+                    "configuration":{"groups":[{"id":"ownership","title":"Ownership","fields":[
+                        {"id":"object","environmentVariable":FIELD,"type":"entraObject","label":"Application object ID"},
+                        {"id":"client","environmentVariable":"AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID","type":"entraObject","label":"Application ID"}
+                    ]}]}
+                }
+            })).unwrap();
+        ProjectTemplateSnapshot::new(entry).unwrap()
+    }
+
+    pub(crate) fn selector_binding() -> crate::graph_session::GraphBinding {
+        let requirements = crate::requirements::resolve(
+            &selector_contract(),
+            &Default::default(),
+            "dev",
+            crate::models::ExecutionTarget {
+                tenant_id: Some(TENANT.into()),
+                subscription_id: Some(SUBSCRIPTION.into()),
+                location: None,
+                resource_group: Some("rg-fixture".into()),
+            },
+        )
+        .unwrap();
+        crate::graph_session::GraphBinding::from_requirements(
+            &requirements,
+            "operator@example.test".into(),
+            SUBSCRIPTION.into(),
+        )
+        .unwrap()
     }
 
     const WORKFLOW_HOST: &str = "example.logic.azure.com";
@@ -1342,9 +1378,7 @@ pub(crate) mod tests {
 
     pub(crate) async fn exercise_wizard(
         sessions: &crate::graph_session::GraphSessions,
-        binding: crate::graph_session::GraphBinding,
         #[cfg(target_os = "linux")] graph_fixture: &Path,
-        operator: String,
     ) {
         let fixture = Fixture::new();
         let database = &fixture.state.database;
@@ -1392,23 +1426,7 @@ pub(crate) mod tests {
             }
         ));
         unchanged();
-        let context = crate::expected_evidence_context(
-            database,
-            &database.project_by_path(&fixture.project).unwrap().unwrap(),
-        )
-        .unwrap()
-        .current;
-        let prior = Arc::new(PriorDeployment::fixture(
-            database,
-            &fixture.project,
-            context,
-            binding,
-            operator,
-        ));
-        reviews.admit_prior(prior.clone()).unwrap();
-        assert!(verify().await.is_err());
-        let request = fixture.request();
-        let verify = || verify_saved_project(reviews, database, sessions, &request);
+        let responses = admission::Replies::default();
         let deployment = format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-prior");
         let queue = |host: &str, output: &str, identity: &str, id: &str| {
             let replies = [
@@ -1419,9 +1437,47 @@ pub(crate) mod tests {
                 json!({"id": workflow, "principalId": identity}),
                 json!({"basePath": format!("https://{host}/workflows/fixture/triggers/manual/paths/invoke")}),
             ];
-            *prior.responses.lock().unwrap() =
-                replies.map(|value| value.to_string().into_bytes()).into();
+            *responses.lock().unwrap() = replies.map(|value| value.to_string().into_bytes()).into();
         };
+        queue(WORKFLOW_HOST, &workflow, principal, &deployment);
+        assert!(admission::select(
+            &fixture.state,
+            sessions,
+            &fixture.project,
+            "dev",
+            || Some(deployment.clone()),
+            |message| {
+                unchanged();
+                for value in [
+                    deployment.to_ascii_lowercase().as_str(),
+                    &workflow,
+                    principal,
+                    WORKFLOW_HOST,
+                    TENANT,
+                    SUBSCRIPTION,
+                    OBJECT,
+                    APPLICATION,
+                    "operator@example.test",
+                    &fixture.project,
+                ] {
+                    assert!(message.contains(value), "missing {value}");
+                }
+                assert!(responses.lock().unwrap().is_empty());
+                assert!(fixture.state.environment_writes.try_lock().is_err());
+                assert!(fixture.state.operations.begin_preparation().is_err());
+                queue(WORKFLOW_HOST, &workflow, principal, &deployment);
+                true
+            },
+            responses.clone()
+        )
+        .await
+        .unwrap());
+        unchanged();
+        assert!(responses.lock().unwrap().is_empty());
+        let prior = reviews.0.lock().unwrap().prior.clone().unwrap();
+        assert!(verify().await.is_err());
+        let request = fixture.request();
+        let verify = || verify_saved_project(reviews, database, sessions, &request);
         let foreign_deployment = format!("{deployment}-other");
         let foreign_workflow = format!("{workflow}-other");
         for (id, output, identity, remaining) in [

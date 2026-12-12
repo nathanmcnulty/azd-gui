@@ -1,0 +1,421 @@
+//! Native-only selection of one existing deployment for read-only review.
+//! The picker supplies an untrusted resource ID. No IPC or lifecycle input.
+use super::*;
+use crate::{
+    command_runner::PriorTarget,
+    graph_session::{AdoptionSession, ApplicationWorker, GraphBinding, GraphSessions},
+};
+
+fn changed() -> AppError {
+    invalid("The saved project, deployment or verified Graph session changed. Select again.")
+}
+
+// Only this module can construct the installed capability. Keep the lease
+// from the application response, never a subsequent registry lookup.
+pub(crate) struct PriorDeployment {
+    target: PriorTarget,
+    id: String,
+    hostname: String,
+    session: AdoptionSession,
+    pub(super) binding: GraphBinding,
+    pub(super) operator: String,
+    #[cfg(test)]
+    pub(super) responses: Replies,
+}
+
+impl PriorDeployment {
+    #[cfg(target_os = "linux")]
+    pub(super) fn project(&self) -> &str {
+        self.target.project()
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn deployment(&self) -> &str {
+        &self.id
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn workflow(&self) -> (&str, Uuid) {
+        self.target.workflow()
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn scope(&self) -> (&crate::evidence::OperationEvidenceContext, i64) {
+        self.target.scope()
+    }
+
+    pub(super) fn matches(&self, read: &ApplicationRead) -> bool {
+        matches!(&read.authority, AdoptionAuthority::OwnedGraph(session) if self.session.same_worker(session))
+    }
+
+    pub(super) fn current(
+        &self,
+        database: &Database,
+        path: &str,
+        environment: &str,
+        object: Uuid,
+        client: Option<Uuid>,
+    ) -> bool {
+        let Some(tenant) = self.target.scope().0.tenant_id.as_deref().and_then(uuid) else {
+            return false;
+        };
+        self.target
+            .current(database, path, environment, object, client)
+            && self
+                .session
+                .while_current(tenant, &self.operator, || ())
+                .is_some()
+    }
+
+    pub(super) async fn read(&self) -> AppResult<String> {
+        let actual = self.target.read(&self.id).await?;
+        if actual != self.hostname {
+            return Err(changed());
+        }
+        Ok(actual)
+    }
+}
+
+// Reserve before opening the picker. A cancelled future also spends the
+// selection. Supersession can never install an older pending result.
+struct Ticket<'a> {
+    reviews: &'a Reviews,
+    nonce: Uuid,
+    issued: Instant,
+}
+
+impl<'a> Ticket<'a> {
+    fn begin(reviews: &'a Reviews) -> AppResult<Self> {
+        let mut state = reviews.0.lock().map_err(|_| changed())?;
+        state.invalidate();
+        let nonce = Uuid::new_v4();
+        state.selecting = Some(nonce);
+        Ok(Self {
+            reviews,
+            nonce,
+            issued: Instant::now(),
+        })
+    }
+
+    fn current(&self) -> bool {
+        self.issued.elapsed() < REVIEW_LIFETIME
+            && self
+                .reviews
+                .0
+                .lock()
+                .is_ok_and(|s| s.selecting == Some(self.nonce))
+    }
+
+    fn consume(&self, state: &mut ReviewState) -> AppResult<()> {
+        if state.selecting != Some(self.nonce) {
+            return Err(changed());
+        }
+        state.selecting = None;
+        if self.issued.elapsed() >= REVIEW_LIFETIME {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    fn install(self, prior: PriorDeployment) -> AppResult<()> {
+        let mut state = self.reviews.0.lock().map_err(|_| changed())?;
+        self.consume(&mut state)?;
+        let prior = Arc::new(prior);
+        prior
+            .session
+            .while_current(prior.session.identity().0, &prior.operator, || {
+                if self.issued.elapsed() >= REVIEW_LIFETIME {
+                    return Err(changed());
+                }
+                state.invalidate();
+                state.prior = Some(prior.clone());
+                Ok(())
+            })
+            .ok_or_else(changed)?
+    }
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.reviews.0.lock() {
+            if state.selecting == Some(self.nonce) {
+                state.selecting = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) type Replies = Arc<Mutex<std::collections::VecDeque<Vec<u8>>>>;
+
+struct Selection<'a> {
+    database: &'a Database,
+    sessions: &'a GraphSessions,
+    worker: ApplicationWorker,
+    target: Target,
+    saved: PriorTarget,
+}
+
+impl<'a> Selection<'a> {
+    fn capture(
+        database: &'a Database,
+        sessions: &'a GraphSessions,
+        path: &str,
+        environment: &str,
+        #[cfg(test)] replies: Replies,
+    ) -> AppResult<Self> {
+        // Exact registration precedes every filesystem lookup. The independent
+        // native catalog anchors both the immutable revision and the manifest.
+        let project = database
+            .projects()?
+            .into_iter()
+            .find(|p| p.path == path && p.environment.as_deref() == Some(environment))
+            .ok_or_else(changed)?;
+        crate::deployment::validate_environment_name(environment)?;
+        let revision = database
+            .project_selection_revision(path)?
+            .ok_or_else(changed)?;
+        let source = database.project_template_exact(path)?.ok_or_else(changed)?;
+        #[cfg(not(test))]
+        let entry = crate::catalog::entry_by_id(&source.entry.id)?;
+        #[cfg(test)]
+        let entry = super::tests::selector_contract().entry;
+        let reviewed = crate::models::ProjectTemplateSnapshot::new(entry)?;
+        if revision < 0
+            || project.id.is_empty()
+            || path.chars().any(char::is_control)
+            || !reviewed.entry.trusted
+            || reviewed.digest != source.digest
+            || source.entry.commit.len() != 40
+            || !source.entry.commit.bytes().all(|c| c.is_ascii_hexdigit())
+            || Path::new(path).canonicalize()?.as_os_str() != Path::new(path).as_os_str()
+        {
+            return Err(changed());
+        }
+        let target = registered_target(database, path, environment)?;
+        let manifest = source.entry.manifest.as_ref().ok_or_else(changed)?;
+        let declaration = manifest
+            .application_ownership
+            .as_ref()
+            .ok_or_else(changed)?;
+        if lookup(manifest, &declaration.object_id_field)?.environment_variable
+            != "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID"
+            || lookup(
+                manifest,
+                declaration
+                    .application_id_field
+                    .as_deref()
+                    .ok_or_else(changed)?,
+            )?
+            .environment_variable
+                != "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID"
+        {
+            return Err(changed());
+        }
+        let context = crate::operation_evidence_context(&project, &source, environment);
+        if context.tenant_id.as_deref().and_then(uuid) != Some(target.tenant_id)
+            || context.subscription_id.as_deref().and_then(uuid) != Some(target.subscription_id)
+            || context.resource_group.as_ref() != Some(&target.resource_group)
+        {
+            return Err(changed());
+        }
+        let saved = PriorTarget::capture(
+            database,
+            path,
+            context,
+            #[cfg(test)]
+            replies,
+        )?;
+        let (controllers, scope) =
+            crate::requirements::saved_context(Some(manifest), Path::new(path), environment)?;
+        if scope.tenant_id.as_deref().and_then(uuid) != Some(target.tenant_id)
+            || scope.subscription_id.as_deref().and_then(uuid) != Some(target.subscription_id)
+            || scope.resource_group.as_ref() != Some(&target.resource_group)
+            || target.source_contract_digest != source.digest
+            || saved.scope().1 != revision
+        {
+            return Err(changed());
+        }
+        let requirements = crate::requirements::resolve(&source, &controllers, environment, scope)?;
+        let worker = sessions.application_worker(&requirements)?;
+        let selection = Self {
+            database,
+            sessions,
+            worker,
+            target,
+            saved,
+        };
+        selection.check()?;
+        Ok(selection)
+    }
+
+    fn check(&self) -> AppResult<()> {
+        let path = self.saved.project();
+        let target = &self.target;
+        if !self.worker.current(self.sessions)
+            || !self.saved.current(
+                self.database,
+                path,
+                &target.environment,
+                target.object_id,
+                target.expected_application_id,
+            )
+            || registered_target(self.database, path, &target.environment)? != *target
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    async fn verify(&self, ticket: &Ticket<'_>, id: &str) -> AppResult<(String, AdoptionSession)> {
+        if !ticket.current() {
+            return Err(changed());
+        }
+        self.check()?;
+        let host = self.saved.read(id).await?;
+        self.check()?;
+        if !ticket.current() {
+            return Err(changed());
+        }
+        let read = self
+            .sessions
+            .read_selected_application(&self.worker, self.target.object_id)
+            .await?;
+        let app = read.application().map_err(|_| changed())?;
+        if app.id != self.target.object_id
+            || Some(app.app_id) != self.target.expected_application_id
+            || !app.matches_properties(&host)
+            || !ticket.current()
+        {
+            return Err(changed());
+        }
+        let session = match read.authority {
+            AdoptionAuthority::OwnedGraph(session) => session,
+            #[cfg(test)]
+            AdoptionAuthority::ReviewOnly => return Err(changed()),
+        };
+        if session.identity() != (self.target.tenant_id, self.worker.operator.as_str()) {
+            return Err(changed());
+        }
+        self.check()?;
+        Ok((host, session))
+    }
+}
+
+// Only the native command below supplies the picker and confirmation.
+// Both UI actions live within one operation guard.
+pub(super) async fn select(
+    state: &crate::AppState,
+    sessions: &GraphSessions,
+    path: &str,
+    environment: &str,
+    choose: impl FnOnce() -> Option<String>,
+    confirm: impl FnOnce(String) -> bool,
+    #[cfg(test)] replies: Replies,
+) -> AppResult<bool> {
+    let _writes = state.environment_writes.try_lock().map_err(|_| changed())?;
+    let _exclusive = state.operations.begin_preparation()?;
+    let ticket = Ticket::begin(&state.application_reviews)?;
+    let selection = Selection::capture(
+        &state.database,
+        sessions,
+        path,
+        environment,
+        #[cfg(test)]
+        replies,
+    )?;
+    let Some(input) = choose() else {
+        return Ok(false);
+    };
+    let id = selection.saved.deployment_id(&input)?;
+    let (host, original) = selection.verify(&ticket, &id).await?;
+    let (context, revision) = selection.saved.scope();
+    let (workflow, principal) = selection.saved.workflow();
+    let target = &selection.target;
+    let client = target.expected_application_id.ok_or_else(changed)?;
+    let message = format!(
+        "Use this existing deployment for read-only application review?\n\nProject: {path:?} ({:?})\nEnvironment: {environment}\nSelection revision: {revision}\nSource: {:?} @ {:?}\nContract: {}\nGraph requirements: {}\nGraph client: {}\nOperator: {:?}\nTenant: {}\nSubscription: {}\nResource group: {}\nDeployment: {id}\nWorkflow: {workflow}\nManaged identity: {principal}\nHost: {host}\nApplication object ID: {}\nClient ID: {client}\n\nThis does not record ownership, deploy or grant permissions.",
+        context.project_id,
+        context.template_id,
+        context.revision.as_deref().unwrap_or_default(),
+        target.source_contract_digest,
+        selection.worker.binding.requirements_digest,
+        selection.worker.binding.client_id,
+        original.account(),
+        target.tenant_id,
+        target.subscription_id,
+        target.resource_group,
+        target.object_id,
+    );
+    if !confirm(message) {
+        return Ok(false);
+    }
+    let (fresh, session) = selection.verify(&ticket, &id).await?;
+    if fresh != host || !session.same_worker(&original) {
+        return Err(changed());
+    }
+    ticket.install(PriorDeployment {
+        #[cfg(test)]
+        responses: selection.saved.responses.clone(),
+        target: selection.saved,
+        id,
+        hostname: host,
+        session,
+        binding: selection.worker.binding,
+        operator: selection.worker.operator,
+    })?;
+    Ok(true)
+}
+
+// Intentionally unregistered. The trusted picker must ask for a full ARM ID.
+#[cfg(not(test))]
+pub(crate) async fn select_existing_deployment(
+    app: &tauri::AppHandle,
+    state: &crate::AppState,
+    path: &str,
+    environment: &str,
+    native_picker: impl FnOnce() -> Option<String>,
+) -> AppResult<bool> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    select(
+        state,
+        &state.graph_sessions,
+        path,
+        environment,
+        native_picker,
+        |message| {
+            app.dialog()
+                .message(message)
+                .title("Select existing deployment")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Use for review".into(),
+                    "Cancel".into(),
+                ))
+                .blocking_show()
+        },
+    )
+    .await
+}
+
+#[test]
+fn native_tickets_reject_forgery_expiry_supersession_and_replay() {
+    let reviews = Reviews::default();
+    let first = Ticket::begin(&reviews).unwrap();
+    let next = Ticket::begin(&reviews).unwrap();
+    assert!(!first.current());
+    assert!(first.consume(&mut reviews.0.lock().unwrap()).is_err());
+    drop(first);
+    let forged = Ticket {
+        nonce: Uuid::new_v4(),
+        reviews: &reviews,
+        issued: Instant::now(),
+    };
+    assert!(forged.consume(&mut reviews.0.lock().unwrap()).is_err());
+    assert!(next.current());
+    next.consume(&mut reviews.0.lock().unwrap()).unwrap();
+    assert!(next.consume(&mut reviews.0.lock().unwrap()).is_err());
+    let mut expired = Ticket::begin(&reviews).unwrap();
+    expired.issued = Instant::now() - REVIEW_LIFETIME;
+    assert!(expired.consume(&mut reviews.0.lock().unwrap()).is_err());
+    assert!(reviews.0.lock().unwrap().selecting.is_none());
+    drop(Ticket::begin(&reviews).unwrap());
+    assert!(reviews.0.lock().unwrap().selecting.is_none());
+}

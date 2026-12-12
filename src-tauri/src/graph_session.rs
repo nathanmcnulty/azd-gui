@@ -853,6 +853,28 @@ impl Registry {
     }
 }
 
+/// Snapshot of an already approved worker for a native selector. It cannot
+/// substitute for the lease returned by a successful application read.
+pub(crate) struct ApplicationWorker {
+    generation: Uuid,
+    worker: Weak<GraphWorker>,
+    pub(crate) binding: GraphBinding,
+    pub(crate) operator: String,
+}
+
+impl ApplicationWorker {
+    pub(crate) fn current(&self, sessions: &GraphSessions) -> bool {
+        self.worker.upgrade().is_some_and(|worker| {
+            sessions.ensure_current(self.generation, &worker).is_ok()
+                && worker.process_evidence().is_ok_and(|observed| {
+                    observed.active
+                        && observed.context.verification_reads > 0
+                        && observed.context.principal_fingerprint.as_ref() == Some(&self.operator)
+                })
+        })
+    }
+}
+
 /// Opaque lease on the worker that provided the application review.
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct AdoptionSession {
@@ -865,7 +887,6 @@ pub(crate) struct AdoptionSession {
 }
 
 impl AdoptionSession {
-    #[cfg(target_os = "linux")]
     pub(crate) fn same_worker(&self, other: &Self) -> bool {
         self.generation == other.generation
             && self.registry.ptr_eq(&other.registry)
@@ -878,7 +899,6 @@ impl AdoptionSession {
         (self.tenant, &self.operator)
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn account(&self) -> &str {
         &self.account
     }
@@ -1232,6 +1252,63 @@ impl GraphSessions {
         }
     }
 
+    pub(crate) fn application_worker(
+        &self,
+        requirements: &RequirementSnapshot,
+    ) -> AppResult<ApplicationWorker> {
+        let unavailable = || invalid("Use the verified Graph session for this saved project.");
+        let registry = self.current.lock().map_err(|_| unavailable())?;
+        let worker = registry.worker.as_ref().ok_or_else(unavailable)?;
+        let binding = GraphBinding::from_requirements(
+            requirements,
+            worker.binding.account.clone(),
+            worker.binding.client_id.clone(),
+        )?;
+        if binding != worker.binding
+            || registry.requirements_digest.as_ref() != Some(&requirements.digest)
+            || !binding
+                .scopes
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("Application.Read.All"))
+        {
+            return Err(unavailable());
+        }
+        let observed = worker.process_evidence()?;
+        if !observed.active || observed.context.verification_reads == 0 {
+            return Err(unavailable());
+        }
+        let operator = observed
+            .context
+            .principal_fingerprint
+            .filter(|id| {
+                id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+            .ok_or_else(unavailable)?;
+        Ok(ApplicationWorker {
+            binding,
+            operator,
+            generation: registry.generation,
+            worker: Arc::downgrade(worker),
+        })
+    }
+
+    pub(crate) async fn read_selected_application(
+        &self,
+        selection: &ApplicationWorker,
+        object_id: Uuid,
+    ) -> AppResult<crate::application_ownership::ApplicationRead> {
+        self.read_application(
+            &selection.binding,
+            &selection.operator,
+            object_id,
+            Some(selection),
+        )
+        .await
+    }
+
     /// Use the already admitted worker and its most recent verified credential.
     /// The caller needs independently verified deployment evidence before calling.
     #[allow(dead_code)]
@@ -1240,6 +1317,17 @@ impl GraphSessions {
         binding: &GraphBinding,
         operator: &str,
         object_id: Uuid,
+    ) -> AppResult<crate::application_ownership::ApplicationRead> {
+        self.read_application(binding, operator, object_id, None)
+            .await
+    }
+
+    async fn read_application(
+        &self,
+        binding: &GraphBinding,
+        operator: &str,
+        object_id: Uuid,
+        selection: Option<&ApplicationWorker>,
     ) -> AppResult<crate::application_ownership::ApplicationRead> {
         if object_id.is_nil()
             || operator.len() != 64
@@ -1264,7 +1352,13 @@ impl GraphSessions {
             let worker = registry
                 .worker
                 .as_ref()
-                .filter(|worker| &worker.binding == binding)
+                .filter(|worker| {
+                    &worker.binding == binding
+                        && selection.is_none_or(|selected| {
+                            selected.generation == registry.generation
+                                && selected.worker.ptr_eq(&Arc::downgrade(worker))
+                        })
+                })
                 .cloned()
                 .ok_or_else(|| invalid("No owned Graph session for this application review."))?;
             (worker, registry.generation)
@@ -1586,19 +1680,22 @@ mod tests {
         )
         .unwrap();
         let sessions = GraphSessions::default();
-        let worker = fixture.application_worker(true).await;
+        let worker = GraphWorker::spawn_with_module(
+            ownership::selector_binding(),
+            Some(&fixture.root.path().join("Fake.Graph.psm1")),
+        )
+        .await
+        .unwrap();
         worker.authenticate().await.unwrap();
-        let operator = worker.probe().await.unwrap().principal_fingerprint.unwrap();
+        worker.probe().await.unwrap();
         sessions.replace(worker.clone()).await.unwrap();
         crate::command_runner::READ_ONLY_WIZARD
             .scope(
                 (),
                 ownership::exercise_wizard(
                     &sessions,
-                    worker.binding.clone(),
                     #[cfg(target_os = "linux")]
                     fixture.root.path(),
-                    operator,
                 ),
             )
             .await;
@@ -1606,16 +1703,88 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert_eq!(
             calls.len(),
-            6 + crate::application_ownership::adoption::tests::graph_reads()
+            8 + crate::application_ownership::adoption::tests::graph_reads()
         );
         #[cfg(not(target_os = "linux"))]
-        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.len(), 8);
         for read in &calls[3..] {
             assert_eq!(read["kind"], "application-read");
             assert_eq!(read["method"], "GET");
             assert_eq!(read["uri"], APPLICATION_URI);
         }
         worker.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "offline native selector with real owned PowerShell worker and synthetic MSAL, HTTP and ARM"]
+    async fn application_worker_native_selection_rechecks_scope_identity_and_revocation() {
+        use crate::application_ownership::tests::{self as ownership, selection};
+        let fixture = Fixture::new();
+        let graph = fixture.root.path();
+        let module = graph.join("Fake.Graph.psm1");
+        std::fs::write(
+            graph.join("application.json"),
+            ownership::application_body().to_string(),
+        )
+        .unwrap();
+        let sessions = GraphSessions::default();
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope((), async {
+                selection::blocked(&sessions,4).await;
+                for case in ["digest", "scope", "purpose", "unverified"] {
+                    let mut binding = ownership::selector_binding();
+                    match case {
+                        "purpose" => {
+                            binding.purpose=Some("pimPlan".into());
+                            binding.probe_uri="https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id".into();
+                            binding.scopes=vec!["Policy.Read.All".into()];
+                        }
+                        "digest" => binding.requirements_digest = "b".repeat(64),
+                        "scope" => binding.scopes.retain(|s| s != "Application.Read.All"),
+                        _ => (),
+                    }
+                    let worker = GraphWorker::spawn_with_module(binding, Some(&module))
+                        .await
+                        .unwrap();
+                    worker.authenticate().await.unwrap();
+                    if case != "unverified" {
+                        worker.probe().await.unwrap();
+                    }
+                    sessions.replace(worker.clone()).await.unwrap();
+                    selection::blocked(&sessions,4).await;
+                    sessions.invalidate();
+                    worker.close().await;
+                }
+                assert!(fixture
+                    .calls()
+                    .iter()
+                    .all(|c| c["kind"] != "application-read"));
+                let worker =
+                    GraphWorker::spawn_with_module(ownership::selector_binding(), Some(&module))
+                        .await
+                        .unwrap();
+                worker.authenticate().await.unwrap();
+                let principal = worker.probe().await.unwrap().principal_fingerprint;
+                sessions.replace(worker.clone()).await.unwrap();
+                let next =
+                    GraphWorker::spawn_with_module(ownership::selector_binding(), Some(&module))
+                        .await
+                        .unwrap();
+                next.authenticate().await.unwrap();
+                assert_eq!(principal, next.probe().await.unwrap().principal_fingerprint);
+                selection::exercise(&sessions, graph, async || {
+                    sessions.replace(next.clone()).await.unwrap();
+                })
+                .await;
+                let before = fixture.calls().len();
+                fixture.control("applicationExpired", 0);
+                selection::blocked(&sessions,0).await;
+                assert_eq!(fixture.calls().len(), before);
+                sessions.invalidate();
+                next.close().await;
+                worker.close().await;
+            })
+            .await;
     }
 
     #[tokio::test]
