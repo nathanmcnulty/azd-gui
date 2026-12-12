@@ -119,10 +119,13 @@ response. The workflow must be in the admitted resource group. A successful
 readback is consumed once and binds to the full admitted operation context.
 Only the normalized deployment and workflow IDs move forward in capture.
 
-The binder reads through the original native-owned handle instead of reopening
-a pathname. The coordinator still needs to retain that handle when it starts
-azd and obtain the authenticated ARM readback. Generic azd summary output and copied locator or deployment files do not
-establish an eligible operation.
+The binder reads through the original native-owned handle. The capture checks
+Azure CLI's selected public-cloud tenant and enabled subscription before a GET
+to the exact resource-group deployment. Both requests limit captured output,
+and the deployment query returns only the deployment ID, status and workflow
+output. The hook starts only after a successful readback and a fresh comparison
+of the saved environment. The coordinator still needs to retain the private
+locator handle when it starts azd and dispatch this capture for that operation.
 
 The capture permits writes to the pinned
 producer's known deployment outputs. Every other saved value must match the

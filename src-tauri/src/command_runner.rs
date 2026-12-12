@@ -690,6 +690,14 @@ impl BoundedLineBuffer {
 }
 
 pub async fn capture(spec: CommandSpec, timeout: Duration) -> AppResult<CapturedOutput> {
+    capture_with_limit(spec, timeout, MAX_CAPTURE_BYTES_PER_STREAM).await
+}
+
+async fn capture_with_limit(
+    spec: CommandSpec,
+    timeout: Duration,
+    limit: usize,
+) -> AppResult<CapturedOutput> {
     let executable_name = spec.executable.command().to_string();
     let (mut command, executable) = spec.process()?;
     let executable_path = display_executable(&executable);
@@ -713,8 +721,8 @@ pub async fn capture(spec: CommandSpec, timeout: Duration) -> AppResult<Captured
     let (status, stdout, stderr) = tokio::time::timeout(timeout, async {
         tokio::join!(
             child.wait(),
-            read_bounded_output(stdout, MAX_CAPTURE_BYTES_PER_STREAM),
-            read_bounded_output(stderr, MAX_CAPTURE_BYTES_PER_STREAM)
+            read_bounded_output(stdout, limit),
+            read_bounded_output(stderr, limit)
         )
     })
     .await
@@ -982,6 +990,44 @@ fn spawn_native_operation(
 
     let result_id = operation_id.clone();
     tauri::async_runtime::spawn(async move {
+        let workflow = if let Some((capture, prepared)) = workflow {
+            let persistence = persistence.as_ref().expect("reviewed workflow persistence");
+            let readback = tokio::select! {
+                biased;
+                _ = &mut cancel_receiver => None,
+                result = prepared.verify(persistence) => Some(result),
+            };
+            match readback {
+                Some(Ok(verified)) => Some((capture, verified)),
+                outcome => {
+                    let (state, level, message) = if outcome.is_none() {
+                        ("cancelled", "warning", "Operation cancelled.")
+                    } else {
+                        (
+                            "failed",
+                            "error",
+                            "The reviewed workflow deployment could not be verified.",
+                        )
+                    };
+                    let event = emit_event(
+                        &events,
+                        &operation_id,
+                        &kind,
+                        state,
+                        "system",
+                        level,
+                        message,
+                        None,
+                        None,
+                    );
+                    persistence.record(&event);
+                    operations.remove(&operation_id);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let _assets = spec.assets.clone();
         let _directories = spec.directory_guards.clone();
         let (mut command, executable) = match spec.process() {

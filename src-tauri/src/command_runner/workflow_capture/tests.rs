@@ -151,9 +151,14 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
                 locator: Some(locator_file(
                     format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""})).as_bytes(),
                 )),
-                arm_response: arm_result(&output.workflow_resource_id)
-                    .to_string()
-                    .into_bytes(),
+                fixture: Some(ReadbackFixture {
+                    responses: [
+                        account_result().to_string().into_bytes(),
+                        arm_result(&output.workflow_resource_id)
+                            .to_string()
+                            .into_bytes(),
+                    ],
+                }),
             },
             completion,
             offline_powershell: None,
@@ -166,6 +171,20 @@ fn locator_file(bytes: &[u8]) -> fs::File {
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(bytes).unwrap();
     file
+}
+
+fn account_result() -> Value {
+    json!({
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "environmentName": "AzureCloud",
+        "state": "Enabled"
+    })
+}
+
+fn replace_arm_response(candidate: &mut Capture, workflow: &str) {
+    candidate.readback.fixture.as_mut().unwrap().responses[1] =
+        arm_result(workflow).to_string().into_bytes();
 }
 
 fn arm_result(workflow_id: &str) -> Value {
@@ -181,36 +200,21 @@ fn arm_result(workflow_id: &str) -> Value {
 }
 
 #[test]
-fn deployment_readback_rejects_invalid_locator_and_arm_results() {
+fn deployment_locator_rejects_foreign_and_ambiguous_records_and_is_single_use() {
     let fixture = Fixture::new();
     let context = fixture.persistence().context.unwrap();
-    let readback = |locator: Vec<u8>, arm_response: Vec<u8>| DeploymentReadback {
+    let readback = |locator: &str| DeploymentReadback {
         context: context.clone(),
-        locator: Some(locator_file(&locator)),
-        arm_response,
+        locator: Some(locator_file(locator.as_bytes())),
+        fixture: None,
     };
     let locator = format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""}));
-    let response = arm_result(WORKFLOW);
-    let bind = |record: &str, response: &Value| {
-        readback(
-            record.as_bytes().to_vec(),
-            response.to_string().into_bytes(),
-        )
-        .bind(&context)
-    };
+    let mut single_use = readback(&locator);
     assert_eq!(
-        bind(&locator, &response).unwrap(),
-        (
-            DEPLOYMENT.to_ascii_lowercase(),
-            WORKFLOW.to_ascii_lowercase()
-        )
+        single_use.take_locator(&context).unwrap(),
+        DEPLOYMENT.to_ascii_lowercase()
     );
-    let mut single_use = readback(
-        locator.as_bytes().to_vec(),
-        response.to_string().into_bytes(),
-    );
-    assert!(single_use.bind(&context).is_ok());
-    assert!(single_use.bind(&context).is_err());
+    assert!(single_use.take_locator(&context).is_err());
 
     for record in [
         String::new(),
@@ -224,8 +228,88 @@ fn deployment_readback_rejects_invalid_locator_and_arm_results() {
         locator.replace("dev-fixture-01", ".."),
         locator.replace("dev-fixture-01", "dev-fixture-01?name=foreign"),
     ] {
-        assert!(bind(&record, &response).is_err(), "{record}");
+        assert!(
+            readback(&record).take_locator(&context).is_err(),
+            "{record}"
+        );
     }
+    let mut foreign = context.clone();
+    foreign.tenant_id = Some("44444444-4444-4444-8444-444444444444".into());
+    assert!(readback(&locator).take_locator(&foreign).is_err());
+}
+
+#[tokio::test]
+async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let response = arm_result(WORKFLOW);
+    let context = &context;
+    let read = |account: Value, arm: Vec<u8>| async move {
+        let mut replies = [account.to_string().into_bytes(), arm].into_iter();
+        let mut specs = Vec::new();
+        let output = read_arm_workflow(context, &DEPLOYMENT.to_ascii_lowercase(), |spec| {
+            specs.push(spec);
+            std::future::ready(replies.next().ok_or_else(invalid))
+        })
+        .await;
+        (output, specs)
+    };
+
+    let (result, commands) = read(account_result(), response.to_string().into_bytes()).await;
+    assert_eq!(result.unwrap(), WORKFLOW.to_ascii_lowercase());
+    let [account, arm] = commands.as_slice() else {
+        panic!("Expected two bounded reads.");
+    };
+    let subscription = context.subscription_id.as_deref().unwrap();
+    assert_eq!(
+        account.args,
+        [
+            "account",
+            "show",
+            "--subscription",
+            subscription,
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query",
+            "{id:id,tenantId:tenantId,environmentName:environmentName,state:state}"
+        ]
+    );
+    let expected_url = format!(
+        "https://management.azure.com{}?api-version=2025-04-01",
+        DEPLOYMENT.to_ascii_lowercase()
+    );
+    assert_eq!(
+        &arm.args[..11],
+        [
+            "rest",
+            "--method",
+            "GET",
+            "--url",
+            &expected_url,
+            "--subscription",
+            subscription,
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query"
+        ]
+    );
+    assert_eq!(arm.args[11], "{id:id,properties:{provisioningState:properties.provisioningState,outputs:{AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID}}}");
+
+    for (field, value) in [
+        ("id", "66666666-6666-4666-8666-666666666666"),
+        ("tenantId", "55555555-5555-4555-8555-555555555555"),
+        ("environmentName", "AzureUSGovernment"),
+        ("state", "Disabled"),
+    ] {
+        let mut account = account_result();
+        account[field] = json!(value);
+        let (result, commands) = read(account, response.to_string().into_bytes()).await;
+        assert!(result.is_err(), "{field}");
+        assert_eq!(commands.len(), 1, "{field}");
+    }
+
     for (pointer, value) in [
         ("/id", json!(DEPLOYMENT.replace("-01", "-02"))),
         ("/properties/provisioningState", json!("Failed")),
@@ -245,22 +329,18 @@ fn deployment_readback_rejects_invalid_locator_and_arm_results() {
     ] {
         let mut candidate = response.clone();
         *candidate.pointer_mut(pointer).unwrap() = value;
-        assert!(bind(&locator, &candidate).is_err(), "{pointer}");
+        assert!(
+            read(account_result(), candidate.to_string().into_bytes())
+                .await
+                .0
+                .is_err(),
+            "{pointer}"
+        );
     }
-    let mut foreign = context.clone();
-    foreign.tenant_id = Some("44444444-4444-4444-8444-444444444444".into());
-    assert!(readback(
-        locator.as_bytes().to_vec(),
-        response.to_string().into_bytes()
-    )
-    .bind(&foreign)
-    .is_err());
-    assert!(readback(
-        locator.as_bytes().to_vec(),
-        vec![b' '; ARM_READBACK_LIMIT + 1]
-    )
-    .bind(&context)
-    .is_err());
+    assert!(read(account_result(), vec![b' '; ARM_READBACK_LIMIT + 1])
+        .await
+        .0
+        .is_err());
 }
 
 async fn result(receiver: oneshot::Receiver<Receipt>) -> Option<Receipt> {
@@ -341,9 +421,7 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
 async fn rejects_another_resource_in_the_same_group_and_changed_environment() {
     let fixture = Fixture::new();
     let (mut candidate, receiver) = capture(&fixture, EMIT);
-    candidate.readback.arm_response = arm_result(&WORKFLOW.replace("-example", "-other"))
-        .to_string()
-        .into_bytes();
+    replace_arm_response(&mut candidate, &WORKFLOW.replace("-example", "-other"));
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
@@ -535,13 +613,16 @@ async fn rejects_unpinned_or_foreign_target_before_launch_and_cancellation_drops
     assert!(result(receiver).await.is_none());
 
     let (mut candidate, receiver) = capture(&fixture, EMIT);
-    candidate.readback.arm_response = arm_result(&WORKFLOW.replace("rg-fixture", "other"))
-        .to_string()
-        .into_bytes();
-    assert!(fixture
-        .launch(candidate, Arc::new(|_| panic!("unexpected launch")))
-        .is_err());
+    replace_arm_response(&mut candidate, &WORKFLOW.replace("rg-fixture", "other"));
+    let (sink, events) = record_events();
+    let id = fixture.launch(candidate, sink).unwrap();
     assert!(result(receiver).await.is_none());
+    fixture.assert_operation(&id, "failed");
+    assert!(!events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.state == "running"));
 
     let (candidate, receiver) = capture(&fixture, "Start-Sleep -Seconds 5; exit 0");
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
@@ -839,9 +920,7 @@ Import-Module ([IO.Path]::Combine($PSHOME, 'Microsoft.PowerShell.Commands.Manage
         candidate.producer_revision = revision;
         candidate.offline_powershell = Some(executable.clone());
         if scenario == "foreign-workflow" {
-            candidate.readback.arm_response = arm_result(&WORKFLOW.replace("-example", "-other"))
-                .to_string()
-                .into_bytes();
+            replace_arm_response(&mut candidate, &WORKFLOW.replace("-example", "-other"));
         }
         let (sink, emitted) = record_events();
         let database = fixture.database.clone();

@@ -1,6 +1,8 @@
 //! Native-only evidence for the registered azd-pim workflow producer.
 //! Generic azd output and saved artifacts never enter this channel.
-use super::{read_bounded_output, CommandSpec, Executable, OperationPersistence};
+use super::{
+    capture_with_limit, read_bounded_output, CommandSpec, Executable, OperationPersistence,
+};
 use crate::{
     application_ownership::valid_endpoint_host,
     error::{AppError, AppResult},
@@ -13,10 +15,11 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
+    future::Future,
     io::{Read, Seek, SeekFrom},
     path::Path,
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tokio::{io::AsyncRead, sync::oneshot};
 use uuid::Uuid;
@@ -25,6 +28,7 @@ const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
 
 const LIMIT: usize = 1024;
 const ARM_READBACK_LIMIT: usize = 64 * 1024;
+const ARM_READBACK_TIMEOUT: Duration = Duration::from_secs(15);
 const WORKFLOW_ID: &str = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
 const APPLICATION_OBJECT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID";
 const APPLICATION_CLIENT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID";
@@ -96,12 +100,13 @@ pub(super) struct Capture {
 }
 
 // The native coordinator owns the locator file before it starts azd and holds
-// its original handle. The response comes from its scoped ARM read. Neither
-// input is accepted through IPC or from a saved project artifact.
+// its original handle. The locator is never accepted through IPC or from a
+// saved project artifact.
 struct DeploymentReadback {
     context: OperationEvidenceContext,
     locator: Option<File>,
-    arm_response: Vec<u8>,
+    #[cfg(all(test, windows))]
+    fixture: Option<ReadbackFixture>,
 }
 
 #[derive(Deserialize)]
@@ -137,7 +142,20 @@ struct ArmStringOutput {
     value: String,
 }
 
+#[cfg(all(test, windows))]
+struct ReadbackFixture {
+    responses: [Vec<u8>; 2],
+}
+
 pub(super) struct PreparedCapture {
+    admitted: SavedEnvironment,
+    deployment_id: String,
+    context: OperationEvidenceContext,
+    #[cfg(all(test, windows))]
+    fixture: Option<ReadbackFixture>,
+}
+
+pub(super) struct VerifiedCapture {
     inputs: CaptureInputs,
     deployment_id: String,
     workflow_resource_id: String,
@@ -187,10 +205,9 @@ fn deployment_id(locator: &[u8], context: &OperationEvidenceContext) -> AppResul
 }
 
 impl DeploymentReadback {
-    fn bind(&mut self, context: &OperationEvidenceContext) -> AppResult<(String, String)> {
+    fn take_locator(&mut self, context: &OperationEvidenceContext) -> AppResult<String> {
         let mut file = self.locator.take().ok_or_else(invalid)?;
-        let arm_response = std::mem::take(&mut self.arm_response);
-        if &self.context != context || arm_response.len() > ARM_READBACK_LIMIT {
+        if &self.context != context || !file.metadata().map_err(|_| invalid())?.is_file() {
             return Err(invalid());
         }
         file.seek(SeekFrom::Start(0)).map_err(|_| invalid())?;
@@ -198,19 +215,145 @@ impl DeploymentReadback {
         file.take((LIMIT + 1) as u64)
             .read_to_end(&mut locator)
             .map_err(|_| invalid())?;
-        let deployment_id = deployment_id(&locator, context)?;
-        let deployment: ArmDeployment =
-            serde_json::from_slice(&arm_response).map_err(|_| invalid())?;
-        let workflow = deployment.properties.outputs.workflow;
-        let workflow_resource_id = workflow.value.to_ascii_lowercase();
-        if !deployment.id.eq_ignore_ascii_case(&deployment_id)
-            || deployment.properties.provisioning_state != "Succeeded"
-            || !workflow.kind.eq_ignore_ascii_case("string")
-            || !scoped_workflow_id(&workflow_resource_id, context)
+        deployment_id(&locator, context)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzureAccount {
+    id: Uuid,
+    tenant_id: Uuid,
+    environment_name: String,
+    state: String,
+}
+
+async fn read_arm_workflow<F, T>(
+    context: &OperationEvidenceContext,
+    deployment_id: &str,
+    mut query: F,
+) -> AppResult<String>
+where
+    F: FnMut(CommandSpec) -> T,
+    T: Future<Output = AppResult<Vec<u8>>>,
+{
+    let required_id = |value: Option<&str>| {
+        value
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .filter(|id| !id.is_nil())
+            .ok_or_else(invalid)
+    };
+    let subscription = required_id(context.subscription_id.as_deref())?;
+    let tenant = required_id(context.tenant_id.as_deref())?;
+    let subscription_arg = subscription.to_string();
+    let account_result = query(CommandSpec::new(
+        Executable::AzureCli,
+        [
+            "account",
+            "show",
+            "--subscription",
+            &subscription_arg,
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query",
+            "{id:id,tenantId:tenantId,environmentName:environmentName,state:state}",
+        ],
+    ))
+    .await?;
+    if account_result.len() > ARM_READBACK_LIMIT {
+        return Err(invalid());
+    }
+    let account: AzureAccount = serde_json::from_slice(&account_result).map_err(|_| invalid())?;
+    if account.id != subscription
+        || account.tenant_id != tenant
+        || account.environment_name != "AzureCloud"
+        || account.state != "Enabled"
+    {
+        return Err(invalid());
+    }
+    let url = format!("https://management.azure.com{deployment_id}?api-version=2025-04-01");
+    let projection = format!(
+        "{{id:id,properties:{{provisioningState:properties.provisioningState,outputs:{{{WORKFLOW_ID}:properties.outputs.{WORKFLOW_ID}}}}}}}"
+    );
+    let response = query(CommandSpec::new(
+        Executable::AzureCli,
+        [
+            "rest",
+            "--method",
+            "GET",
+            "--url",
+            &url,
+            "--subscription",
+            &subscription_arg,
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query",
+            &projection,
+        ],
+    ))
+    .await?;
+    if response.len() > ARM_READBACK_LIMIT {
+        return Err(invalid());
+    }
+    let deployment: ArmDeployment = serde_json::from_slice(&response).map_err(|_| invalid())?;
+    let workflow = deployment.properties.outputs.workflow;
+    let workflow_resource_id = workflow.value.to_ascii_lowercase();
+    if !deployment.id.eq_ignore_ascii_case(deployment_id)
+        || deployment.properties.provisioning_state != "Succeeded"
+        || !workflow.kind.eq_ignore_ascii_case("string")
+        || !scoped_workflow_id(&workflow_resource_id, context)
+    {
+        return Err(invalid());
+    }
+    Ok(workflow_resource_id)
+}
+
+async fn capture_arm(spec: CommandSpec) -> AppResult<Vec<u8>> {
+    let output = capture_with_limit(spec, ARM_READBACK_TIMEOUT, ARM_READBACK_LIMIT + 1)
+        .await
+        .map_err(|_| invalid())?;
+    if !output.success {
+        return Err(invalid());
+    }
+    Ok(output.stdout.into_bytes())
+}
+
+impl PreparedCapture {
+    pub(super) async fn verify(
+        self,
+        persistence: &OperationPersistence,
+    ) -> AppResult<VerifiedCapture> {
+        #[cfg(all(test, windows))]
+        let workflow_resource_id = if let Some(fixture) = self.fixture {
+            let mut responses = fixture.responses.into_iter();
+            read_arm_workflow(&self.context, &self.deployment_id, |_| {
+                std::future::ready(responses.next().ok_or_else(invalid))
+            })
+            .await?
+        } else {
+            read_arm_workflow(&self.context, &self.deployment_id, capture_arm).await?
+        };
+        #[cfg(not(all(test, windows)))]
+        let workflow_resource_id =
+            read_arm_workflow(&self.context, &self.deployment_id, capture_arm).await?;
+
+        if saved_environment(
+            &persistence.database,
+            &persistence.project_path,
+            &self.context,
+        )
+        .as_ref()
+            != Some(&self.admitted)
         {
             return Err(invalid());
         }
-        Ok((deployment_id, workflow_resource_id))
+        Ok(VerifiedCapture {
+            inputs: self.admitted.inputs,
+            deployment_id: self.deployment_id,
+            workflow_resource_id,
+        })
     }
 }
 
@@ -362,7 +505,7 @@ impl Capture {
         {
             return Err(invalid());
         }
-        let (deployment_id, workflow_resource_id) = self.readback.bind(context)?;
+        let deployment_id = self.readback.take_locator(context)?;
         let saved = saved_environment(&persistence.database, &persistence.project_path, context)
             .ok_or_else(invalid)?;
         // Execute the verified bytes passed by the host, away from project files.
@@ -386,9 +529,11 @@ impl Capture {
         Ok((
             spec,
             PreparedCapture {
-                inputs: saved.inputs,
+                admitted: saved,
                 deployment_id,
-                workflow_resource_id,
+                context: context.clone(),
+                #[cfg(all(test, windows))]
+                fixture: self.readback.fixture.take(),
             },
         ))
     }
@@ -397,7 +542,7 @@ impl Capture {
         self,
         event: &OperationEvent,
         persistence: &OperationPersistence,
-        prepared: PreparedCapture,
+        prepared: VerifiedCapture,
         observation: Option<Observation>,
     ) {
         let Some(observation) = observation else {
