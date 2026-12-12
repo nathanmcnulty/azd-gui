@@ -938,6 +938,8 @@ impl AdoptionSession {
 
 #[derive(Default)]
 pub struct GraphSessions {
+    #[cfg(test)]
+    replace_before_lookup: Mutex<Option<Arc<GraphWorker>>>,
     current: Arc<Mutex<Registry>>,
     last_pim_failure: Mutex<Option<(String, ProcessEvidence)>>,
 }
@@ -1309,9 +1311,8 @@ impl GraphSessions {
         .await
     }
 
-    /// Use the already admitted worker and its most recent verified credential.
-    /// The caller needs independently verified deployment evidence before calling.
-    #[allow(dead_code)]
+    // Only low-level worker tests may request a read without an admitted worker.
+    #[cfg(test)]
     pub(crate) async fn read_existing_application(
         &self,
         binding: &GraphBinding,
@@ -1343,6 +1344,14 @@ impl GraphSessions {
             return Err(invalid(
                 "An exact application and approved read session are required.",
             ));
+        }
+        #[cfg(test)]
+        {
+            // Force replacement after all caller prechecks, before acquisition.
+            let next = self.replace_before_lookup.lock().unwrap().take();
+            if let Some(next) = next {
+                self.replace(next).await?;
+            }
         }
         let (worker, generation) = {
             let registry = self
@@ -1713,6 +1722,72 @@ mod tests {
             assert_eq!(read["uri"], APPLICATION_URI);
         }
         worker.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline post-admission dispatch with real owned workers and synthetic MSAL, HTTP and ARM"]
+    async fn replacement_at_dispatch_never_receives_a_post_admission_read() {
+        use crate::application_ownership::tests as ownership;
+        let mut dispatches = Vec::new();
+        for adoption in [false, true] {
+            let original = Fixture::new();
+            let replacement = Fixture::new();
+            let mut workers = Vec::new();
+            for fixture in [&original, &replacement] {
+                let root = fixture.root.path();
+                std::fs::write(
+                    root.join("application.json"),
+                    ownership::application_body().to_string(),
+                )
+                .unwrap();
+                let worker = GraphWorker::spawn_with_module(
+                    ownership::selector_binding(),
+                    Some(&root.join("Fake.Graph.psm1")),
+                )
+                .await
+                .unwrap();
+                worker.authenticate().await.unwrap();
+                let identity = worker.probe().await.unwrap().principal_fingerprint.unwrap();
+                workers.push((worker, identity));
+            }
+            let (next, principal) = workers.pop().unwrap();
+            let (first, operator) = workers.pop().unwrap();
+            assert_eq!(operator, principal);
+            assert_eq!(first.binding, next.binding);
+            let sessions = GraphSessions::default();
+            sessions.replace(first.clone()).await.unwrap();
+            crate::command_runner::READ_ONLY_WIZARD
+                .scope((), async {
+                    let reads = || {
+                        replacement
+                            .calls()
+                            .iter()
+                            .filter(|c| c["kind"] == "application-read")
+                            .count()
+                    };
+                    assert_eq!(reads(), 0);
+                    ownership::selection::dispatch(&sessions, adoption, || {
+                        *sessions.replace_before_lookup.lock().unwrap() = Some(next.clone());
+                    })
+                    .await;
+                    assert!(sessions.replace_before_lookup.lock().unwrap().is_none());
+                    assert!(Arc::ptr_eq(
+                        sessions.current.lock().unwrap().worker.as_ref().unwrap(),
+                        &next
+                    ));
+                    dispatches.push(reads());
+                })
+                .await;
+            sessions.invalidate();
+            first.close().await;
+            next.close().await;
+        }
+        assert_eq!(
+            dispatches,
+            [0, 0],
+            "reads on replacement during verification and adoption"
+        );
     }
 
     #[tokio::test]

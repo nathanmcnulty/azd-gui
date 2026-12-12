@@ -1108,18 +1108,14 @@ async fn verify_saved_project(
     }
     let identity = Identity {
         tenant: attempt.target.tenant_id,
-        operator: prior.operator.clone(),
+        operator: prior.worker.operator.clone(),
     };
     let admitted = match attempt.admit(identity, Some(&hostname)) {
         Ok(value) => value,
         Err(result) => return reviews.reject_verification(id, result),
     };
     let response = sessions
-        .read_existing_application(
-            &prior.binding,
-            &prior.operator,
-            admitted.attempt.target.object_id,
-        )
+        .read_selected_application(&prior.worker, admitted.attempt.target.object_id)
         .await
         .map_err(|_| Unknown::ProviderUnavailable);
     if !request.matches_prior(database, &admitted.attempt.target, &prior) {

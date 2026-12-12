@@ -419,11 +419,15 @@ pub(in crate::application_ownership) async fn exercise(
     assert!(state.environment_writes.try_lock().is_ok());
     assert_eq!(
         prompted,
-        !matches!(scenario, "busy" | "expired" | "pending" | "resolved")
+        !matches!(
+            scenario,
+            "dispatch-swap" | "busy" | "expired" | "pending" | "resolved"
+        )
     );
     let entered = !matches!(
         scenario,
-        "busy"
+        "dispatch-swap"
+            | "busy"
             | "expired"
             | "pending"
             | "resolved"
@@ -438,8 +442,9 @@ pub(in crate::application_ownership) async fn exercise(
     match (scenario, outcome) {
         ("decline" | "wrong-decision", Outcome::Declined)
         | (
-            "busy" | "expired" | "pending" | "resolved" | "mark-failed" | "state-drift"
-            | "arm-drift" | "graph-drift" | "failed-before" | "size-over" | "size-unicode",
+            "dispatch-swap" | "busy" | "expired" | "pending" | "resolved" | "mark-failed"
+            | "state-drift" | "arm-drift" | "graph-drift" | "failed-before" | "size-over"
+            | "size-unicode",
             Outcome::FailedBeforeCommit,
         )
         | (

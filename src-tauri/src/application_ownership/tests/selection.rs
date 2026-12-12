@@ -366,3 +366,65 @@ pub(crate) async fn exercise(sessions: &GraphSessions, graph: &Path, replace: im
     wizard.empty();
     assert_eq!(wizard.durable(), before);
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn dispatch(sessions: &GraphSessions, adoption: bool, arm_swap: impl FnOnce()) {
+    use std::os::unix::fs::PermissionsExt;
+    let wizard = Wizard::new();
+    let state = &wizard.fixture.state;
+    let root = Path::new(&wizard.fixture.project);
+    for dir in [root.join(".azure"), root.join(".azure/dev")] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let before = wizard.durable();
+    wizard.queue("ok");
+    assert!(wizard
+        .select(sessions, Some(wizard.id.clone()), |_| {
+            wizard.queue("ok");
+            true
+        })
+        .await
+        .unwrap());
+    let request = wizard.fixture.request();
+    let reviews = &state.application_reviews;
+    let verify = || verify_saved_project(reviews, &state.database, sessions, &request);
+    wizard.queue("ok");
+    if adoption {
+        let Verification::Verified {
+            verification_digest,
+            ..
+        } = verify().await.unwrap()
+        else {
+            panic!("missing verified application")
+        };
+        wizard.queue("ok");
+        let receipt =
+            confirm_prior_review(reviews, &state.database, &request, &verification_digest)
+                .await
+                .unwrap();
+        wizard.queue("ok");
+        arm_swap();
+        assert!(
+            !adoption::tests::exercise(
+                "dispatch-swap",
+                state,
+                sessions,
+                receipt,
+                &request,
+                &wizard.fixture._root.path().join("test.sqlite"),
+                || panic!("replaced worker reached dialog")
+            )
+            .await
+        );
+    } else {
+        arm_swap();
+        assert!(matches!(
+            verify().await.unwrap(),
+            Verification::Unknown {
+                reason: Unknown::Cancelled
+            }
+        ));
+    }
+    assert!(wizard.replies.lock().unwrap().is_empty());
+    assert_eq!(before, wizard.durable());
+}

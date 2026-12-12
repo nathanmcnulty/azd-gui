@@ -282,7 +282,7 @@ impl Transaction<'_> {
         let target = &self.review.binding.target;
         let response = self
             .sessions
-            .read_existing_application(&self.prior.binding, &self.prior.operator, target.object_id)
+            .read_selected_application(&self.prior.worker, target.object_id)
             .await
             .ok()?;
         let session = match (&self.review.authority, &response.authority) {

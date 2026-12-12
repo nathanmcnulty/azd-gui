@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     command_runner::PriorTarget,
-    graph_session::{AdoptionSession, ApplicationWorker, GraphBinding, GraphSessions},
+    graph_session::{AdoptionSession, ApplicationWorker, GraphSessions},
 };
 
 fn changed() -> AppError {
@@ -17,8 +17,7 @@ pub(crate) struct PriorDeployment {
     id: String,
     hostname: String,
     session: AdoptionSession,
-    pub(super) binding: GraphBinding,
-    pub(super) operator: String,
+    pub(super) worker: ApplicationWorker,
     #[cfg(test)]
     pub(super) responses: Replies,
 }
@@ -60,7 +59,7 @@ impl PriorDeployment {
             .current(database, path, environment, object, client)
             && self
                 .session
-                .while_current(tenant, &self.operator, || ())
+                .while_current(tenant, &self.worker.operator, || ())
                 .is_some()
     }
 
@@ -120,7 +119,7 @@ impl<'a> Ticket<'a> {
         let prior = Arc::new(prior);
         prior
             .session
-            .while_current(prior.session.identity().0, &prior.operator, || {
+            .while_current(prior.session.identity().0, &prior.worker.operator, || {
                 if self.issued.elapsed() >= REVIEW_LIFETIME {
                     return Err(changed());
                 }
@@ -358,8 +357,7 @@ pub(super) async fn select(
         id,
         hostname: host,
         session,
-        binding: selection.worker.binding,
-        operator: selection.worker.operator,
+        worker: selection.worker,
     })?;
     Ok(true)
 }

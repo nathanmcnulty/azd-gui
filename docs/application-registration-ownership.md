@@ -109,7 +109,11 @@ responses and the owned worker with offline authentication and HTTP adapters.
 The owned application read carries its worker reference, registry generation,
 tenant, canonical account and principal fingerprint through verification and
 review. Only the fingerprint enters the public operator binding. Replacement
-invalidates the result even for the same account.
+invalidates the result even for the same account. Every later verification
+and adoption read checks the admitted worker reference and generation while
+acquiring the worker from the registry, before dispatch. The Graph account
+does not attest to the Azure CLI account used for ARM. That relationship
+and the executable provenance still require independent qualification.
 
 ## Explicit adoption transaction
 
@@ -134,14 +138,16 @@ environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
 The four raw producer files are pinned by length and SHA-256 to azd-pim
-`3ceb57d820065713888e6bff78ab3d85fdc615eb`. The in-process contract takes
+`3764c84b1a228092f88cc4e4c7b86c2be80feae8`. The in-process contract takes
 an immutable decision, a read-only evidence callback and a one-shot Boolean
 recheck. The latter compares the whole decision, saved inputs and checkpoint
 and consumes authority under the Graph registry lock before staging.
 No decision travels via a child environment, renderer or editable script.
 Linux x64 qualification requires a canonical owned project, safe ancestors,
 private 0700 directories and an absent or single-link 0600 checkpoint.
-The host bounds checkpoint reads to 1 MiB. Windows persistence is disabled.
+Normal checkpoint reads and serialized adoption output share an inclusive
+1 MiB limit (1,048,576 UTF-8 bytes). The producer rejects larger output
+before either callback or staging. Windows persistence is disabled.
 
 Only `ownershipRecorded` yields a scoped receipt after matching the producer
 receipt to the actual checkpoint bytes and application record. A refusal
@@ -180,6 +186,13 @@ journal. It never writes a checkpoint, returns an ownership receipt or
 retries the operation. The retained nonce invalidates stale reviews even
 after resolution. Another attempt needs a fresh review and native decision.
 Existing ownership blocks a second insertion.
+
+For a legacy oversized checkpoint, a separate read-only inspection admits
+1,048,577 through 6,295,552 bytes inclusive. Explicit resolution repeats
+inspection and checks the same binding, operation, original and projected
+digests, byte count and file SHA-256 before clearing only that pending
+marker. Larger files remain blocked. No recovery action raises the ordinary
+adoption limit or rewrites the checkpoint.
 
 The Linux offline fixture can run the single-use PowerShell worker with the
 pinned bytes and parent-owned callbacks. Production still requires a qualified
