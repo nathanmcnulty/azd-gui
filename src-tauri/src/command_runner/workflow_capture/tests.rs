@@ -4,7 +4,7 @@ use crate::{
     models::{CatalogEntry, ProjectSummary, ProjectTemplateSnapshot},
 };
 use serde_json::{json, Value};
-use std::{fs, io::Write, path::PathBuf, sync::Mutex, time::Duration};
+use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
 
 const REVISION: &str = "97054a7c8bb67c4a4de52caccb68442c1e1ce769";
 const SAVED_TARGET: &str = "AZD_GUI_AZURE_CLOUD=AzureCloud\nAZURE_TENANT_ID=11111111-1111-4111-8111-111111111111\nAZURE_SUBSCRIPTION_ID=22222222-2222-4222-8222-222222222222\nAZURE_RESOURCE_GROUP=rg-fixture\n";
@@ -141,25 +141,25 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
     let script = script.into();
     let output: Observation = serde_json::from_str(OUTPUT).unwrap();
     let (completion, receiver) = oneshot::channel();
+    let mut readback = azd_readback(
+        fixture.persistence().context.unwrap(),
+        format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""})).as_bytes(),
+    );
+    readback.fixture = Some(ReadbackFixture {
+        responses: [
+            subscription_result().to_string().into_bytes(),
+            arm_result(&output.workflow_resource_id)
+                .to_string()
+                .into_bytes(),
+        ],
+    });
+
     (
         Capture {
             producer_revision: REVISION,
             producer_sha256: hex::encode(Sha256::digest(script.as_bytes())),
             script,
-            readback: DeploymentReadback {
-                context: fixture.persistence().context.unwrap(),
-                locator: Some(locator_file(
-                    format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""})).as_bytes(),
-                )),
-                fixture: Some(ReadbackFixture {
-                    responses: [
-                        subscription_result().to_string().into_bytes(),
-                        arm_result(&output.workflow_resource_id)
-                            .to_string()
-                            .into_bytes(),
-                    ],
-                }),
-            },
+            readback,
             completion,
             offline_powershell: None,
         },
@@ -167,10 +167,21 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
     )
 }
 
-fn locator_file(bytes: &[u8]) -> fs::File {
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(bytes).unwrap();
-    file
+fn azd_readback(context: OperationEvidenceContext, bytes: &[u8]) -> DeploymentReadback {
+    let mut spec = CommandSpec::new(Executable::Azd, ["provision"])
+        .env("azd_deployment_id_file", "untrusted-path");
+    let readback = DeploymentReadback::attach_to_azd(&mut spec, context).unwrap();
+    let [(key, path)] = spec.environment.as_slice() else {
+        panic!("expected only the owned deployment locator");
+    };
+    assert_eq!(key, AZD_DEPLOYMENT_ID_FILE);
+    assert_eq!(
+        Path::new(path).parent().unwrap(),
+        readback._directory.path()
+    );
+    // Match azd's truncate-and-write behavior through its child environment.
+    fs::write(path, bytes).unwrap();
+    readback
 }
 
 fn subscription_result() -> Value {
@@ -199,14 +210,93 @@ fn arm_result(workflow_id: &str) -> Value {
 }
 
 #[test]
+fn only_azd_receives_a_fresh_locator_and_the_operation_cleans_it_up() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let mut other = CommandSpec::new(Executable::AzureCli, ["version"]);
+    assert!(DeploymentReadback::attach_to_azd(&mut other, context.clone()).is_err());
+    assert!(other.environment.is_empty());
+
+    let mut command = CommandSpec::new(Executable::Azd, ["provision"]);
+    let mut first = DeploymentReadback::attach_to_azd(&mut command, context.clone()).unwrap();
+    let first_path = PathBuf::from(&command.environment[0].1);
+    assert_eq!(fs::metadata(&first_path).unwrap().len(), 0);
+    let second = DeploymentReadback::attach_to_azd(&mut command, context.clone()).unwrap();
+    let second_path = PathBuf::from(&command.environment[0].1);
+    assert_ne!(first_path, second_path);
+    assert!(first.take_locator(&context).is_err());
+
+    drop(first);
+    assert!(!first_path.exists());
+    assert!(second_path.is_file());
+    drop(second);
+    assert!(!second_path.exists());
+}
+
+#[test]
+fn windows_locator_has_a_protected_user_acl_and_blocks_path_replacement() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let mut command = CommandSpec::new(Executable::Azd, ["provision"]);
+    let mut readback = DeploymentReadback::attach_to_azd(&mut command, context.clone()).unwrap();
+    let path = PathBuf::from(&command.environment[0].1);
+    let parent = path.parent().unwrap();
+    let moved = parent.join("moved.ndjson");
+    let replacement = parent.join("replacement.ndjson");
+    fs::write(&replacement, b"replacement").unwrap();
+
+    assert!(fs::rename(&path, &moved).is_err());
+    assert!(fs::rename(&replacement, &path).is_err());
+    assert!(fs::remove_file(&path).is_err());
+
+    let pwsh = super::super::resolve_system_executable("pwsh").unwrap();
+    let output = std::process::Command::new(pwsh)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+                $ErrorActionPreference = 'Stop'
+                $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+                $acl = Get-Acl -LiteralPath $env:AZD_GUI_LOCATOR_FIXTURE
+                $sidType = [Security.Principal.SecurityIdentifier]
+                $rules = @($acl.GetAccessRules($true, $true, $sidType))
+                if (-not $acl.AreAccessRulesProtected -or
+                    $acl.GetOwner($sidType).Value -ne $user.Value -or
+                    $rules.Count -ne 1 -or $rules[0].IsInherited -or
+                    $rules[0].IdentityReference.Value -ne $user.Value -or
+                    $rules[0].AccessControlType -ne 'Allow' -or
+                    $rules[0].FileSystemRights -ne 'FullControl') {
+                    throw 'Deployment locator ACL does not restrict access to the current user.'
+                }
+            "#,
+        ])
+        .env("AZD_GUI_LOCATOR_FIXTURE", &path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The intended same-user child can still truncate and write.
+    fs::write(
+        &path,
+        format!("{}\n", json!({"deploymentId": DEPLOYMENT, "layer": ""})),
+    )
+    .unwrap();
+    assert_eq!(
+        readback.take_locator(&context).unwrap(),
+        DEPLOYMENT.to_ascii_lowercase()
+    );
+}
+
+#[test]
 fn deployment_locator_rejects_foreign_and_ambiguous_records_and_is_single_use() {
     let fixture = Fixture::new();
     let context = fixture.persistence().context.unwrap();
-    let readback = |locator: &str| DeploymentReadback {
-        context: context.clone(),
-        locator: Some(locator_file(locator.as_bytes())),
-        fixture: None,
-    };
+    let readback = |locator: &str| azd_readback(context.clone(), locator.as_bytes());
     let locator = format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""}));
     let mut single_use = readback(&locator);
     assert_eq!(

@@ -22,9 +22,15 @@ use std::{
 use tokio::{io::AsyncRead, sync::oneshot};
 use uuid::Uuid;
 
+#[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
+mod windows_locator;
+
 const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
 
 const LIMIT: usize = 1024;
+#[cfg_attr(not(all(test, windows)), allow(dead_code))]
+const AZD_DEPLOYMENT_ID_FILE: &str = "AZD_DEPLOYMENT_ID_FILE";
 const ARM_READBACK_LIMIT: usize = 64 * 1024;
 const ARM_READBACK_TIMEOUT: Duration = Duration::from_secs(15);
 const WORKFLOW_ID: &str = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
@@ -103,6 +109,7 @@ pub(super) struct Capture {
 struct DeploymentReadback {
     context: OperationEvidenceContext,
     locator: Option<File>,
+    _directory: tempfile::TempDir,
     #[cfg(all(test, windows))]
     fixture: Option<ReadbackFixture>,
 }
@@ -203,6 +210,47 @@ fn deployment_id(locator: &[u8], context: &OperationEvidenceContext) -> AppResul
 }
 
 impl DeploymentReadback {
+    // The producer must receive this spec from the same native operation that
+    // consumes the result. An empty file never authorizes readback.
+    #[cfg_attr(not(all(test, windows)), allow(dead_code))]
+    fn attach_to_azd(spec: &mut CommandSpec, context: OperationEvidenceContext) -> AppResult<Self> {
+        if !matches!(spec.executable, Executable::Azd) {
+            return Err(invalid());
+        }
+
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("azd-gui-deployment-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir().map_err(|_| invalid())?;
+        let path = directory.path().join("deployment.ndjson");
+        let value = path.to_str().ok_or_else(invalid)?;
+        #[cfg(windows)]
+        let locator = windows_locator::create(&path).map_err(|_| invalid())?;
+        #[cfg(not(windows))]
+        let locator = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|_| invalid())?;
+
+        spec.environment
+            .retain(|(key, _)| !key.eq_ignore_ascii_case(AZD_DEPLOYMENT_ID_FILE));
+        spec.environment
+            .push((AZD_DEPLOYMENT_ID_FILE.into(), value.into()));
+        Ok(Self {
+            context,
+            locator: Some(locator),
+            _directory: directory,
+            #[cfg(all(test, windows))]
+            fixture: None,
+        })
+    }
+
     fn take_locator(&mut self, context: &OperationEvidenceContext) -> AppResult<String> {
         let mut file = self.locator.take().ok_or_else(invalid)?;
         if &self.context != context || !file.metadata().map_err(|_| invalid())?.is_file() {
