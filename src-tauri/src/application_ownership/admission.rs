@@ -43,6 +43,11 @@ impl PriorDeployment {
         self.target.scope()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn while_arm_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        self.target.while_authorized(action)
+    }
+
     pub(super) fn review_profile(&self) -> bool {
         self.target.review_profile()
     }
@@ -158,7 +163,9 @@ impl<'a> Ticket<'a> {
         prior
             .session
             .while_current(prior.session.identity().0, &prior.worker.operator, || {
-                if self.issued.elapsed() >= REVIEW_LIFETIME {
+                if self.issued.elapsed() >= REVIEW_LIFETIME
+                    || prior.target.while_authorized(|| ()).is_none()
+                {
                     return Err(changed());
                 }
                 state.invalidate();
@@ -186,7 +193,7 @@ impl Drop for Ticket<'_> {
 }
 
 #[cfg(test)]
-pub(super) type Replies = Arc<Mutex<std::collections::VecDeque<Vec<u8>>>>;
+pub(super) type Replies = crate::command_runner::ArmReplies;
 
 struct Selection<'a> {
     database: &'a Database,
@@ -254,20 +261,12 @@ impl<'a> Selection<'a> {
         {
             return Err(changed());
         }
-        let saved = PriorTarget::capture(
-            database,
-            path,
-            context,
-            #[cfg(test)]
-            replies,
-        )?;
         let (controllers, scope) =
             crate::requirements::saved_context(Some(manifest), Path::new(path), environment)?;
         if scope.tenant_id.as_deref().and_then(uuid) != Some(target.tenant_id)
             || scope.subscription_id.as_deref().and_then(uuid) != Some(target.subscription_id)
             || scope.resource_group.as_ref() != Some(&target.resource_group)
             || target.source_contract_digest != source.digest
-            || saved.scope().1 != revision
         {
             return Err(changed());
         }
@@ -277,6 +276,17 @@ impl<'a> Selection<'a> {
             crate::requirements::resolve(&source, &controllers, environment, scope)?
         };
         let worker = sessions.application_worker(&requirements)?;
+        let saved = PriorTarget::capture(
+            database,
+            path,
+            context,
+            &worker,
+            #[cfg(test)]
+            replies,
+        )?;
+        if saved.scope().1 != revision {
+            return Err(changed());
+        }
         let selection = Self {
             database,
             sessions,

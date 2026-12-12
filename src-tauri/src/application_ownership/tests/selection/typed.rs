@@ -6,7 +6,8 @@ use std::path::PathBuf;
 const ENABLED: &str = "AZD_GUI_PIM_REVIEW_ENABLED=true\n";
 
 fn setup() -> (Wizard, PathBuf, String) {
-    let w = Wizard::new();
+    let mut w = Wizard::new();
+    w.replies = admission::Replies::admitted();
     let root = Path::new(&w.fixture.project);
     for part in [".azure", ".azure/dev"] {
         fs::set_permissions(root.join(part), fs::Permissions::from_mode(0o700)).unwrap();
@@ -45,6 +46,11 @@ fn binding(w: &Wizard) -> AppResult<GraphBinding> {
         "operator@example.test".into(),
         SUBSCRIPTION.into(),
     )
+}
+
+pub(crate) fn probe_inputs() -> (GraphBinding, crate::requirements::RequirementSnapshot) {
+    let (w, _, _) = setup();
+    (binding(&w).unwrap(), requirements(&w).unwrap())
 }
 
 #[test]
@@ -205,7 +211,7 @@ pub(crate) async fn exercise_typed(
     assert!(select(&w).await.is_err());
     assert_eq!(w.replies.lock().unwrap().len(), 4);
     assert_eq!(reads(), base_reads);
-    fs::remove_file(checkpoint).unwrap();
+    fs::remove_file(&checkpoint).unwrap();
     eprintln!("Verified worker refused disabled, malformed, conflicting and stale targets before ARM or application reads. Rebound worker rejected mismatched appId.");
     w.fixture.state.graph_sessions.invalidate();
     w.fixture.state.graph_sessions = start(binding(&w).unwrap(), requirements(&w).unwrap()).await;
@@ -226,7 +232,10 @@ pub(crate) async fn exercise_typed(
     assert_eq!(w.replies.lock().unwrap().len(), 4);
     w.empty();
     sessions.invalidate();
-    for mode in ["pending", "held", "recovery", "success"] {
+    for mode in ["pending", "held", "recovery", "arm-final", "success"] {
+        // Independent host sessions get independent exclusive configurations.
+        // An earlier prior may still be held for journal inspection.
+        w.replies = admission::Replies::admitted();
         fs::write(&file, &env).unwrap();
         w.fixture.state.graph_sessions =
             start(binding(&w).unwrap(), requirements(&w).unwrap()).await;
@@ -315,6 +324,29 @@ pub(crate) async fn exercise_typed(
                     fs::write(&file, &env).unwrap();
                     assert!(verify_registered(state, &request).await.is_err());
                     w.empty();
+                } else if mode == "arm-final" {
+                    let held = state
+                        .application_reviews
+                        .0
+                        .lock()
+                        .unwrap()
+                        .held
+                        .take()
+                        .unwrap();
+                    w.queue("ok");
+                    assert!(
+                        adoption::tests::exercise(
+                            mode,
+                            state,
+                            &state.graph_sessions,
+                            held,
+                            &request,
+                            &w.fixture._root.path().join("test.sqlite"),
+                            || w.queue("ok")
+                        )
+                        .await
+                    );
+                    assert!(!checkpoint.exists());
                 } else {
                     w.queue("ok");
                     adoption::tests::host_action(
@@ -353,7 +385,7 @@ pub(crate) async fn dispatch_case(
     ) -> Arc<crate::graph_session::GraphWorker>,
     counts: impl Fn() -> (usize, usize),
 ) {
-    let (w, file, env) = setup();
+    let (mut w, file, env) = setup();
     let state = &w.fixture.state;
     let path = &w.fixture.project;
     let sessions = &state.graph_sessions;
@@ -450,6 +482,111 @@ pub(crate) async fn dispatch_case(
     let baseline = counts();
     assert_eq!(baseline, (1, 0));
     match case {
+        "arm-lease" | "arm-foreign-worker" => {
+            let before = w.durable();
+            let faults = if case == "arm-foreign-worker" {
+                &["wrong-user"][..]
+            } else {
+                &[
+                    "missing",
+                    "runtime",
+                    "ambient",
+                    "busy",
+                    "expired",
+                    "cloud",
+                    "tenant",
+                    "subscription",
+                    "servicePrincipal",
+                    "account",
+                    "same-name",
+                ][..]
+            };
+            for fault in faults {
+                w.replies = admission::Replies::admitted();
+                match *fault {
+                    "missing" => w.replies = Default::default(),
+                    "wrong-user" => (),
+                    _ => w.replies.change(fault),
+                }
+                w.queue("ok");
+                assert!(admission::select(
+                    state,
+                    sessions,
+                    path,
+                    "dev",
+                    || panic!("unauthorized picker: {fault}"),
+                    unexpected,
+                    w.replies.clone()
+                )
+                .await
+                .is_err());
+                assert_eq!(w.replies.lock().unwrap().len(), 4);
+                assert_eq!(counts(), baseline);
+                assert_eq!(w.durable(), before);
+                w.empty();
+            }
+            if case == "arm-lease" {
+                for (sent, fault) in ["config", "runtime", "busy", "expired"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    w.replies = admission::Replies::admitted();
+                    w.queue("ok");
+                    let mut select =
+                        std::pin::pin!(w.select(sessions, Some(w.id.clone()), unexpected));
+                    for _ in 0..=sent {
+                        suspended(select.as_mut()).await;
+                    }
+                    w.replies.change(fault);
+                    assert!(select.await.is_err());
+                    assert_eq!(w.replies.lock().unwrap().len(), 3 - sent);
+                    assert_eq!(counts(), baseline);
+                    assert_eq!(w.durable(), before);
+                    w.empty();
+                }
+                w.replies = admission::Replies::admitted();
+                w.queue("ok");
+                assert!(w
+                    .select(sessions, Some(w.id.clone()), |_| {
+                        w.queue("ok");
+                        w.replies.change("same-name");
+                        true
+                    })
+                    .await
+                    .is_err());
+                assert_eq!(counts(), (1, 1));
+                assert_eq!(w.replies.lock().unwrap().len(), 4);
+                assert_eq!(w.durable(), before);
+                w.empty();
+
+                // A retained prior still owns its private configuration.
+                w.replies = admission::Replies::admitted();
+                w.queue("ok");
+                assert!(w
+                    .select(sessions, Some(w.id.clone()), |_| {
+                        w.queue("ok");
+                        true
+                    })
+                    .await
+                    .unwrap());
+                let observed = counts();
+                w.queue("ok");
+                assert!(admission::select(
+                    state,
+                    sessions,
+                    path,
+                    "dev",
+                    || panic!("configuration reused"),
+                    unexpected,
+                    w.replies.clone()
+                )
+                .await
+                .is_err());
+                assert_eq!(w.replies.lock().unwrap().len(), 4);
+                assert_eq!(counts(), observed);
+                assert_eq!(w.durable(), before);
+            }
+        }
         "refresh" => {
             for bad in [
                 env.clone(),

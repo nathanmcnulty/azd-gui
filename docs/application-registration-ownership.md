@@ -122,9 +122,29 @@ tenant, canonical account and principal fingerprint through verification and
 review. Only the fingerprint enters the public operator binding. Replacement
 invalidates the result even for the same account. Every later verification
 and adoption read checks the admitted worker reference and generation while
-acquiring the worker from the registry, before dispatch. The Graph account
-does not attest to the Azure CLI account used for ARM. That relationship
-and the executable provenance still require independent qualification.
+acquiring the worker from the registry, before dispatch.
+
+For the typed review profile only, the existing delegated
+`/me?$select=id` probe now requires HTTP 200 and at most 4,096 response
+bytes. A single nonempty user UUID must match the tenant-local MSAL
+identity. The managed worker emits only a purpose-specific SHA-256 digest
+of the tenant and user UUIDs for private comparison. The user ID stays in
+the worker. Native serialization omits the digest. Other probes retain their
+existing behavior.
+
+The offline host supplies an independent, short-lived test record for the
+same delegated user, public cloud, tenant and subscription. Its synthetic
+CLI runs a pinned four-request script in memory under an exclusive
+configuration. Each dispatch checks the original worker and generation,
+the user digest and the provider lease. The final checkpoint callback
+requires both authorities. A prior retained for recovery can still own its
+configuration, so a new session needs an independent configuration.
+
+Production has no issuer and refuses selection before the picker. No
+installed executable, account label, cached subscription or provider output
+can grant authority. Qualifying a real CLI distribution, isolated credential
+context and independent proof of the ARM caller remains separate work.
+Generic lifecycle reads are unchanged.
 
 ## Explicit adoption transaction
 

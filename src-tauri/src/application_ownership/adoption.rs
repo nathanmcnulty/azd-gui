@@ -335,7 +335,10 @@ impl Transaction<'_> {
             return false;
         }
         // Deadline and worker generation are checked inside the registry lock.
-        self.review.while_current(spend).is_some()
+        self.review
+            .while_current(|| self.prior.while_arm_current(spend))
+            .flatten()
+            .is_some()
     }
 
     fn commit(
@@ -364,14 +367,15 @@ impl Transaction<'_> {
             .map(|s| s.operation.as_str());
         let operation = nonce.to_string();
         if !matches!(
-            self.database.begin_adoption(
-                &binding,
-                previous,
-                &operation,
-                &decision.expected_state_sha256,
-                &self.projected,
-            ),
-            Ok(true)
+            self.prior
+                .while_arm_current(|| self.database.begin_adoption(
+                    &binding,
+                    previous,
+                    &operation,
+                    &decision.expected_state_sha256,
+                    &self.projected,
+                )),
+            Some(Ok(true))
         ) {
             return Outcome::FailedBeforeCommit;
         }
