@@ -4,12 +4,13 @@ use crate::{
     models::{CatalogEntry, ProjectSummary, ProjectTemplateSnapshot},
 };
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
+use std::{fs, io::Write, path::PathBuf, sync::Mutex, time::Duration};
 
 const REVISION: &str = "97054a7c8bb67c4a4de52caccb68442c1e1ce769";
 const SAVED_TARGET: &str = "AZD_GUI_AZURE_CLOUD=AzureCloud\nAZURE_TENANT_ID=11111111-1111-4111-8111-111111111111\nAZURE_SUBSCRIPTION_ID=22222222-2222-4222-8222-222222222222\nAZURE_RESOURCE_GROUP=rg-fixture\n";
 const OUTPUT: &str = include_str!("../../../tests/fixtures/azd-pim-workflow-host-observation.json");
 const WORKFLOW: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/pim-revoke-sessions-example";
+const DEPLOYMENT: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/providers/Microsoft.Resources/deployments/dev-fixture-01";
 const APP_OBJECT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const APP_CLIENT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
@@ -136,7 +137,7 @@ impl Fixture {
     }
 }
 
-fn capture(script: impl Into<String>) -> (Capture, oneshot::Receiver<Receipt>) {
+fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::Receiver<Receipt>) {
     let script = script.into();
     let output: Observation = serde_json::from_str(OUTPUT).unwrap();
     let (completion, receiver) = oneshot::channel();
@@ -145,12 +146,119 @@ fn capture(script: impl Into<String>) -> (Capture, oneshot::Receiver<Receipt>) {
             producer_revision: REVISION,
             producer_sha256: hex::encode(Sha256::digest(script.as_bytes())),
             script,
-            workflow_resource_id: output.workflow_resource_id,
+            readback: DeploymentReadback {
+                context: fixture.persistence().context.unwrap(),
+                locator: Some(locator_file(
+                    format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""})).as_bytes(),
+                )),
+                arm_response: arm_result(&output.workflow_resource_id)
+                    .to_string()
+                    .into_bytes(),
+            },
             completion,
             offline_powershell: None,
         },
         receiver,
     )
+}
+
+fn locator_file(bytes: &[u8]) -> fs::File {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(bytes).unwrap();
+    file
+}
+
+fn arm_result(workflow_id: &str) -> Value {
+    json!({
+        "id": DEPLOYMENT,
+        "properties": {
+            "provisioningState": "Succeeded",
+            "outputs": {
+                (WORKFLOW_ID): { "type": "String", "value": workflow_id }
+            }
+        }
+    })
+}
+
+#[test]
+fn deployment_readback_rejects_invalid_locator_and_arm_results() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let readback = |locator: Vec<u8>, arm_response: Vec<u8>| DeploymentReadback {
+        context: context.clone(),
+        locator: Some(locator_file(&locator)),
+        arm_response,
+    };
+    let locator = format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""}));
+    let response = arm_result(WORKFLOW);
+    let bind = |record: &str, response: &Value| {
+        readback(
+            record.as_bytes().to_vec(),
+            response.to_string().into_bytes(),
+        )
+        .bind(&context)
+    };
+    assert_eq!(
+        bind(&locator, &response).unwrap(),
+        (
+            DEPLOYMENT.to_ascii_lowercase(),
+            WORKFLOW.to_ascii_lowercase()
+        )
+    );
+    let mut single_use = readback(
+        locator.as_bytes().to_vec(),
+        response.to_string().into_bytes(),
+    );
+    assert!(single_use.bind(&context).is_ok());
+    assert!(single_use.bind(&context).is_err());
+
+    for record in [
+        String::new(),
+        locator.trim_end().to_owned(),
+        locator.repeat(2),
+        format!("{}{}", " ".repeat(LIMIT), locator),
+        locator.replace("\"layer\":\"\"", "\"layer\":\"hostile-layer\""),
+        locator.replace("22222222", "66666666"),
+        locator.replace("/providers/", "/resourceGroups/rg-fixture/providers/"),
+        locator.replace("dev-fixture-01", "dev-fixture-01?name=foreign"),
+    ] {
+        assert!(bind(&record, &response).is_err(), "{record}");
+    }
+    for (pointer, value) in [
+        ("/id", json!(DEPLOYMENT.replace("-01", "-02"))),
+        ("/properties/provisioningState", json!("Failed")),
+        ("/properties/provisioningState", json!("Running")),
+        (
+            "/properties/outputs/AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID/type",
+            json!("Object"),
+        ),
+        (
+            "/properties/outputs/AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID/value",
+            json!(WORKFLOW.replace("rg-fixture", "rg-foreign")),
+        ),
+        (
+            "/properties/outputs/AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID/value",
+            json!(""),
+        ),
+    ] {
+        let mut candidate = response.clone();
+        *candidate.pointer_mut(pointer).unwrap() = value;
+        assert!(bind(&locator, &candidate).is_err(), "{pointer}");
+    }
+    let mut foreign = context.clone();
+    foreign.tenant_id = Some("44444444-4444-4444-8444-444444444444".into());
+    assert!(readback(
+        locator.as_bytes().to_vec(),
+        response.to_string().into_bytes()
+    )
+    .bind(&foreign)
+    .is_err());
+    assert!(readback(
+        locator.as_bytes().to_vec(),
+        vec![b' '; ARM_READBACK_LIMIT + 1]
+    )
+    .bind(&context)
+    .is_err());
 }
 
 async fn result(receiver: oneshot::Receiver<Receipt>) -> Option<Receipt> {
@@ -172,7 +280,7 @@ fn record_events() -> (OperationEvents, Arc<Mutex<Vec<OperationEvent>>>) {
 #[tokio::test]
 async fn captures_only_after_the_exact_deployment_is_persisted() {
     let fixture = Fixture::new();
-    let (capture, receiver) = capture(EMIT);
+    let (capture, receiver) = capture(&fixture, EMIT);
     let producer_sha256 = capture.producer_sha256.clone();
     let (sink, events) = record_events();
     let id = fixture.launch(capture, sink).unwrap();
@@ -183,6 +291,7 @@ async fn captures_only_after_the_exact_deployment_is_persisted() {
     assert_eq!(receipt.context, fixture.persistence().context.unwrap());
     assert_eq!(receipt.context.revision.as_deref(), Some(REVISION));
     assert_eq!(receipt.producer_sha256, producer_sha256);
+    assert_eq!(receipt.deployment_id, DEPLOYMENT.to_ascii_lowercase());
     let fixture_output: Observation = serde_json::from_str(OUTPUT).unwrap();
     assert_eq!(
         receipt.observation.workflow_resource_id,
@@ -215,7 +324,7 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
     fs::create_dir(&reports).unwrap();
     let partial = reports.join("azd-pim-applied.json");
     fs::write(&partial, br#"{"deploymentStatus":"partial","optionalFailurePhase":"sessionRevocation","coreTenantConfigurationApplied":true}"#).unwrap();
-    let (capture, receiver) = capture(PARTIAL);
+    let (capture, receiver) = capture(&fixture, PARTIAL);
     let (sink, events) = record_events();
     let id = fixture.launch(capture, sink).unwrap();
     assert!(result(receiver).await.is_none());
@@ -229,13 +338,15 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
 #[tokio::test]
 async fn rejects_another_resource_in_the_same_group_and_changed_environment() {
     let fixture = Fixture::new();
-    let (mut candidate, receiver) = capture(EMIT);
-    candidate.workflow_resource_id = candidate.workflow_resource_id.replace("-example", "-other");
+    let (mut candidate, receiver) = capture(&fixture, EMIT);
+    candidate.readback.arm_response = arm_result(&WORKFLOW.replace("-example", "-other"))
+        .to_string()
+        .into_bytes();
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
 
-    let (candidate, receiver) = capture(EMIT);
+    let (candidate, receiver) = capture(&fixture, EMIT);
     let saved = fixture.saved();
     let id = fixture
         .launch(
@@ -270,7 +381,7 @@ async fn reviewed_output_writes_are_allowed_and_unrelated_saved_edits_are_reject
         "{SAVED_TARGET}{}AZD_PIM_REVOCATION_LOGIC_APP_NAME=fixture\n",
         saved_outputs()
     );
-    let (candidate, receiver) = capture(writes_output(&path, &final_body));
+    let (candidate, receiver) = capture(&fixture, writes_output(&path, &final_body));
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     let mut receipt = result(receiver).await.unwrap();
     fixture.assert_operation(&id, "succeeded");
@@ -282,17 +393,20 @@ async fn reviewed_output_writes_are_allowed_and_unrelated_saved_edits_are_reject
 
     // Even a valid record and expected saved workflow ID cannot cover another input edit.
     fs::write(&path, SAVED_TARGET).unwrap();
-    let (candidate, receiver) = capture(writes_output(
-        &path,
-        &format!("{final_body}AZURE_LOCATION=unknown-drift\n"),
-    ));
+    let (candidate, receiver) = capture(
+        &fixture,
+        writes_output(
+            &path,
+            &format!("{final_body}AZURE_LOCATION=unknown-drift\n"),
+        ),
+    );
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
 
     fs::write(&path, SAVED_TARGET).unwrap();
     let wrong_id = final_body.replace("pim-revoke-sessions-example", "pim-revoke-sessions-other");
-    let (candidate, receiver) = capture(writes_output(&path, &wrong_id));
+    let (candidate, receiver) = capture(&fixture, writes_output(&path, &wrong_id));
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
@@ -313,14 +427,16 @@ async fn existing_application_selectors_cannot_be_replaced_when_the_hook_writes_
         // Filling the other ID is allowed only while preserving this selection.
         let admitted = format!("{SAVED_TARGET}{key}={id}\n");
         fs::write(&path, &admitted).unwrap();
-        let (candidate, receiver) = capture(writes_output(&path, &complete));
+        let (candidate, receiver) = capture(&fixture, writes_output(&path, &complete));
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_some());
         fixture.assert_operation(&operation, "succeeded");
 
         fs::write(&path, &admitted).unwrap();
-        let (candidate, receiver) =
-            capture(writes_output(&path, &complete.replace(id, replacement)));
+        let (candidate, receiver) = capture(
+            &fixture,
+            writes_output(&path, &complete.replace(id, replacement)),
+        );
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_none(), "{key} was replaced");
         fixture.assert_operation(&operation, "succeeded");
@@ -329,8 +445,10 @@ async fn existing_application_selectors_cannot_be_replaced_when_the_hook_writes_
     // A selected app is also bound when both selectors were preexisting.
     for id in [APP_OBJECT, APP_CLIENT] {
         fs::write(&path, &complete).unwrap();
-        let (candidate, receiver) =
-            capture(writes_output(&path, &complete.replace(id, replacement)));
+        let (candidate, receiver) = capture(
+            &fixture,
+            writes_output(&path, &complete.replace(id, replacement)),
+        );
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_none());
         fixture.assert_operation(&operation, "succeeded");
@@ -349,7 +467,7 @@ async fn freshly_written_application_outputs_must_be_a_complete_pair_of_valid_id
         ),
     ] {
         fs::write(&path, SAVED_TARGET).unwrap();
-        let (candidate, receiver) = capture(writes_output(&path, &final_body));
+        let (candidate, receiver) = capture(&fixture, writes_output(&path, &final_body));
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_none());
         fixture.assert_operation(&operation, "succeeded");
@@ -367,7 +485,7 @@ async fn real_pim_picker_is_excluded_during_capture_and_an_unobserved_round_trip
             environment.into(),
         )
     };
-    let (candidate, receiver) = capture(format!("Start-Sleep -Seconds 2; {EMIT}"));
+    let (candidate, receiver) = capture(&fixture, format!("Start-Sleep -Seconds 2; {EMIT}"));
     fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(select("other")
         .await
@@ -387,7 +505,7 @@ async fn real_pim_picker_is_excluded_during_capture_and_an_unobserved_round_trip
 #[tokio::test]
 async fn saved_source_round_trip_revokes_even_before_any_mismatch_is_read() {
     let fixture = Fixture::new();
-    let (candidate, receiver) = capture(EMIT);
+    let (candidate, receiver) = capture(&fixture, EMIT);
     fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     let mut receipt = result(receiver).await.unwrap();
     let mut entry = fixture.snapshot.entry.clone();
@@ -407,23 +525,23 @@ async fn saved_source_round_trip_revokes_even_before_any_mismatch_is_read() {
 #[tokio::test]
 async fn rejects_unpinned_or_foreign_target_before_launch_and_cancellation_drops_capture() {
     let fixture = Fixture::new();
-    let (mut candidate, receiver) = capture(EMIT);
+    let (mut candidate, receiver) = capture(&fixture, EMIT);
     candidate.producer_sha256 = "f".repeat(64);
     assert!(fixture
         .launch(candidate, Arc::new(|_| panic!("unexpected launch")))
         .is_err());
     assert!(result(receiver).await.is_none());
 
-    let (mut candidate, receiver) = capture(EMIT);
-    candidate.workflow_resource_id = candidate
-        .workflow_resource_id
-        .replace("rg-fixture", "other");
+    let (mut candidate, receiver) = capture(&fixture, EMIT);
+    candidate.readback.arm_response = arm_result(&WORKFLOW.replace("rg-fixture", "other"))
+        .to_string()
+        .into_bytes();
     assert!(fixture
         .launch(candidate, Arc::new(|_| panic!("unexpected launch")))
         .is_err());
     assert!(result(receiver).await.is_none());
 
-    let (candidate, receiver) = capture("Start-Sleep -Seconds 5; exit 0");
+    let (candidate, receiver) = capture(&fixture, "Start-Sleep -Seconds 5; exit 0");
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(fixture
         .operations
@@ -450,7 +568,7 @@ async fn edited_project_outputs_cannot_supply_a_missing_producer_observation() {
         ),
     )
     .unwrap();
-    let (candidate, receiver) = capture("exit 0");
+    let (candidate, receiver) = capture(&fixture, "exit 0");
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
@@ -715,12 +833,13 @@ Import-Module ([IO.Path]::Combine($PSHOME, 'Microsoft.PowerShell.Commands.Manage
 "#,
             quote(&wrapper.display().to_string())
         );
-        let (mut candidate, receiver) = capture(command);
+        let (mut candidate, receiver) = capture(&fixture, command);
         candidate.producer_revision = revision;
         candidate.offline_powershell = Some(executable.clone());
         if scenario == "foreign-workflow" {
-            candidate.workflow_resource_id =
-                candidate.workflow_resource_id.replace("-example", "-other");
+            candidate.readback.arm_response = arm_result(&WORKFLOW.replace("-example", "-other"))
+                .to_string()
+                .into_bytes();
         }
         let (sink, emitted) = record_events();
         let database = fixture.database.clone();

@@ -10,13 +10,21 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::SystemTime};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+    sync::Arc,
+    time::SystemTime,
+};
 use tokio::{io::AsyncRead, sync::oneshot};
 use uuid::Uuid;
 
 const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
 
 const LIMIT: usize = 1024;
+const ARM_READBACK_LIMIT: usize = 64 * 1024;
 const WORKFLOW_ID: &str = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
 const APPLICATION_OBJECT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID";
 const APPLICATION_CLIENT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID";
@@ -81,11 +89,122 @@ pub(super) struct Capture {
     producer_revision: &'static str,
     producer_sha256: String,
     script: String,
-    // From the same operation's independent deployment output, never .env.
-    workflow_resource_id: String,
+    readback: DeploymentReadback,
     completion: oneshot::Sender<Receipt>,
     #[cfg(all(test, windows))]
     offline_powershell: Option<std::path::PathBuf>,
+}
+
+// The native coordinator owns the locator file before it starts azd and holds
+// its original handle. The response comes from its scoped ARM read. Neither
+// input is accepted through IPC or from a saved project artifact.
+struct DeploymentReadback {
+    context: OperationEvidenceContext,
+    locator: Option<File>,
+    arm_response: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzdDeploymentLocator {
+    deployment_id: String,
+    layer: String,
+}
+
+#[derive(Deserialize)]
+struct ArmDeployment {
+    id: String,
+    properties: ArmDeploymentProperties,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArmDeploymentProperties {
+    provisioning_state: String,
+    outputs: ArmDeploymentOutputs,
+}
+
+#[derive(Deserialize)]
+struct ArmDeploymentOutputs {
+    #[serde(rename = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID")]
+    workflow: ArmStringOutput,
+}
+
+#[derive(Deserialize)]
+struct ArmStringOutput {
+    #[serde(rename = "type")]
+    kind: String,
+    value: String,
+}
+
+pub(super) struct PreparedCapture {
+    inputs: CaptureInputs,
+    deployment_id: String,
+    workflow_resource_id: String,
+}
+
+// Validate before constructing an ARM request. This is a resource ID path,
+// never a URL or an arbitrary endpoint supplied by a template.
+fn deployment_id(locator: &[u8], context: &OperationEvidenceContext) -> AppResult<String> {
+    if context.azure_cloud.as_deref() != Some("AzureCloud") || locator.len() > LIMIT {
+        return Err(invalid());
+    }
+    let line = locator.strip_suffix(b"\n").ok_or_else(invalid)?;
+    if line.contains(&b'\n') {
+        return Err(invalid());
+    }
+    let locator: AzdDeploymentLocator = serde_json::from_slice(line).map_err(|_| invalid())?;
+    let deployment_id = locator.deployment_id.to_ascii_lowercase();
+    let subscription = context
+        .subscription_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(invalid)?;
+    let prefix =
+        format!("/subscriptions/{subscription}/providers/microsoft.resources/deployments/");
+    let name = deployment_id.strip_prefix(&prefix).ok_or_else(invalid)?;
+    if !locator.layer.is_empty()
+        || !name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|character| character.is_ascii_alphanumeric() || b"-_.()".contains(&character))
+    {
+        return Err(invalid());
+    }
+    Ok(deployment_id)
+}
+
+impl DeploymentReadback {
+    fn bind(&mut self, context: &OperationEvidenceContext) -> AppResult<(String, String)> {
+        let mut file = self.locator.take().ok_or_else(invalid)?;
+        let arm_response = std::mem::take(&mut self.arm_response);
+        if &self.context != context || arm_response.len() > ARM_READBACK_LIMIT {
+            return Err(invalid());
+        }
+        file.seek(SeekFrom::Start(0)).map_err(|_| invalid())?;
+        let mut locator = Vec::new();
+        file.take((LIMIT + 1) as u64)
+            .read_to_end(&mut locator)
+            .map_err(|_| invalid())?;
+        let deployment_id = deployment_id(&locator, context)?;
+        let deployment: ArmDeployment =
+            serde_json::from_slice(&arm_response).map_err(|_| invalid())?;
+        let workflow = deployment.properties.outputs.workflow;
+        let workflow_resource_id = workflow.value.to_ascii_lowercase();
+        if !deployment.id.eq_ignore_ascii_case(&deployment_id)
+            || deployment.properties.provisioning_state != "Succeeded"
+            || !workflow.kind.eq_ignore_ascii_case("string")
+            || !scoped_workflow_id(&workflow_resource_id, context)
+        {
+            return Err(invalid());
+        }
+        Ok((deployment_id, workflow_resource_id))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -101,6 +220,7 @@ pub(super) struct Receipt {
     project_path: String,
     context: OperationEvidenceContext,
     producer_sha256: String,
+    deployment_id: String,
     saved_environment: SavedEnvironment,
     observation: Observation,
     #[serde(skip)]
@@ -218,10 +338,10 @@ fn saved_environment(
 
 impl Capture {
     pub(super) fn prepare(
-        &self,
+        &mut self,
         kind: &str,
         persistence: Option<&OperationPersistence>,
-    ) -> AppResult<(CommandSpec, CaptureInputs)> {
+    ) -> AppResult<(CommandSpec, PreparedCapture)> {
         let persistence = persistence.ok_or_else(invalid)?;
         let context = persistence.context.as_ref().ok_or_else(invalid)?;
         if !matches!(kind, "up" | "provision")
@@ -232,10 +352,10 @@ impl Capture {
                 .all(|byte| byte.is_ascii_hexdigit())
             || context.revision.as_deref() != Some(self.producer_revision)
             || hex::encode(Sha256::digest(self.script.as_bytes())) != self.producer_sha256
-            || !scoped_workflow_id(&self.workflow_resource_id, context)
         {
             return Err(invalid());
         }
+        let (deployment_id, workflow_resource_id) = self.readback.bind(context)?;
         let saved = saved_environment(&persistence.database, &persistence.project_path, context)
             .ok_or_else(invalid)?;
         // Execute the verified bytes passed by the host, away from project files.
@@ -256,21 +376,28 @@ impl Capture {
         {
             spec.offline_workflow_powershell = self.offline_powershell.clone();
         }
-        Ok((spec, saved.inputs))
+        Ok((
+            spec,
+            PreparedCapture {
+                inputs: saved.inputs,
+                deployment_id,
+                workflow_resource_id,
+            },
+        ))
     }
 
     pub(super) fn complete(
         self,
         event: &OperationEvent,
         persistence: &OperationPersistence,
-        prepared_inputs: CaptureInputs,
+        prepared: PreparedCapture,
         observation: Option<Observation>,
     ) {
         let Some(observation) = observation else {
             return;
         };
         if event.state != "succeeded"
-            || observation.workflow_resource_id != self.workflow_resource_id
+            || observation.workflow_resource_id != prepared.workflow_resource_id
         {
             return;
         }
@@ -284,9 +411,9 @@ impl Capture {
         };
         // Saved output is only a consistency check against the independently
         // supplied ID and the reviewed child's observation.
-        if !prepared_inputs.matches_final(&saved_environment.inputs)
+        if !prepared.inputs.matches_final(&saved_environment.inputs)
             || saved_environment.workflow_resource_id.as_deref()
-                != Some(self.workflow_resource_id.as_str())
+                != Some(prepared.workflow_resource_id.as_str())
         {
             return;
         }
@@ -295,6 +422,7 @@ impl Capture {
             project_path: persistence.project_path.clone(),
             context,
             producer_sha256: self.producer_sha256,
+            deployment_id: prepared.deployment_id,
             saved_environment,
             observation,
             valid: true,

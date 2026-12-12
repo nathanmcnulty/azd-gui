@@ -951,7 +951,7 @@ fn spawn_native_operation(
     let operation_id = Uuid::new_v4().to_string();
     let (mut spec, workflow) = match launch {
         OperationLaunch::Command(spec) => (spec, None),
-        OperationLaunch::ReviewedWorkflow(capture) => {
+        OperationLaunch::ReviewedWorkflow(mut capture) => {
             let (spec, generation) = capture.prepare(&kind, persistence.as_ref())?;
             (spec, Some((capture, generation)))
         }
