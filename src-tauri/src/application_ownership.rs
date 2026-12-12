@@ -1596,7 +1596,7 @@ pub(crate) mod tests {
                     OBJECT,
                     APPLICATION,
                     "operator@example.test",
-                    &fixture.project,
+                    &format!("Project: {:?}", fixture.project),
                 ] {
                     assert!(message.contains(value), "missing {value}");
                 }
