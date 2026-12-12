@@ -49,7 +49,8 @@
         const binding = await invoke<{ requirementsDigest: string }>('review_pim_pilot', { input: request() });
         if (current !== generation) return;
         bindingDigest = binding.requirementsDigest;
-        value = await invoke('connect_pim_pilot', { input: request(), expectedDigest: bindingDigest });
+        value = await invoke('connect_pim_pilot', { input: request(), expectedDigest: bindingDigest })
+          .finally(() => dispatch('graphSessionChanged'));
       } else value = await invoke('run_pim_pilot', { input: request(), expectedDigest: bindingDigest, approvedDigest: action === 'apply' ? expectedApproval : null });
       if (current === generation) { result = value; typedTenant = ''; }
     } catch (cause) {

@@ -1408,7 +1408,7 @@ async fn request_graph_session(
     expected_digest: String,
     account: String,
     client_id: String,
-) -> AppResult<graph_session::GraphBinding> {
+) -> AppResult<Option<graph_session::GraphBinding>> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let snapshot = selected_requirements(state.inner(), &selection, &expected_digest)?;
     let binding = graph_session::GraphBinding::from_requirements(&snapshot, account, client_id)?;
@@ -1436,23 +1436,32 @@ async fn request_graph_session(
     state.execution_approvals.clear()?;
     let worker = graph_session::GraphWorker::spawn_selected(binding.clone(), &snapshot).await?;
     state.graph_sessions.install(ticket, worker.clone()).await?;
-    let result = async {
-        state.graph_sessions.ensure_current(ticket, &worker)?;
-        worker.authenticate().await?;
-        state
-            .graph_sessions
-            .probe_selected(ticket, &worker, state.inner(), &selection)
-            .await?;
-        selected_requirements(state.inner(), &selection, &expected_digest)?;
-        state.graph_sessions.ensure_current(ticket, &worker)?;
-        Ok(binding)
-    }
-    .await;
+    let result =
+        complete_graph_sign_in(state.inner(), ticket, &worker, &selection, &expected_digest).await;
     if result.is_err() {
         state.graph_sessions.invalidate_worker(&worker);
         worker.close().await;
     }
     result
+}
+
+async fn complete_graph_sign_in(
+    state: &AppState,
+    ticket: uuid::Uuid,
+    worker: &std::sync::Arc<graph_session::GraphWorker>,
+    selection: &requirements::RequirementSelection,
+    expected_digest: &str,
+) -> AppResult<Option<graph_session::GraphBinding>> {
+    state.graph_sessions.ensure_current(ticket, worker)?;
+    worker.authenticate().await?;
+    state
+        .graph_sessions
+        .probe_selected(ticket, worker, state, selection)
+        .await?;
+    let snapshot = selected_requirements(state, selection, expected_digest)?;
+    state
+        .graph_sessions
+        .finish_sign_in(ticket, worker, &snapshot)
 }
 
 #[tauri::command]

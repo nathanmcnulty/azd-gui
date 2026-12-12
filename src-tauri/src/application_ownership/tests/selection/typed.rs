@@ -363,6 +363,90 @@ pub(crate) async fn dispatch_case(
     sessions.install(ticket, worker.clone()).await.unwrap();
     let drift = || fs::write(file.with_file_name("azd-pim-state.json"), b"{}").unwrap();
     let off = env.replace(ENABLED, "AZD_GUI_PIM_REVIEW_ENABLED=false\n");
+    if case == "status" {
+        let legacy = Wizard::new();
+        let ordinary = saved_review_context(&legacy.fixture.state, &legacy.fixture.project, "dev")
+            .await
+            .unwrap();
+        assert!(serde_json::to_value(ordinary)
+            .unwrap()
+            .get("reviewSignInVerified")
+            .is_none());
+        let status = async || {
+            saved_review_context(state, path, "dev")
+                .await
+                .map(|c| serde_json::to_value(c).unwrap())
+        };
+        let before = status().await.unwrap();
+        assert_eq!(before["reviewSignInVerified"], false);
+        assert_eq!(counts(), (0, 0));
+        let selected = crate::requirements::RequirementSelection {
+            project_path: Some(path.clone()),
+            environment: "dev".into(),
+            reviewed_contract_digest: None,
+            environment_values: None,
+            target: None,
+        };
+        // Run the production sign-in completion path with the offline adapter.
+        let complete = async |ticket, worker: &Arc<crate::graph_session::GraphWorker>| {
+            crate::complete_graph_sign_in(
+                state,
+                ticket,
+                worker,
+                &selected,
+                &request.requirements_digest,
+            )
+            .await
+        };
+        assert!(complete(ticket, &worker).await.unwrap().is_none());
+        assert_eq!(counts(), (1, 0));
+        let mut expected = before.clone();
+        expected["reviewSignInVerified"] = json!(true);
+        assert_eq!(status().await.unwrap(), expected);
+        let mut generic:crate::models::ConnectionStatus=serde_json::from_value(json!({
+            "id":"graphPowerShell","name":"Graph","required":true,"reason":"generic","state":"disconnected"
+        })).unwrap();
+        let disconnected = serde_json::to_value(&generic).unwrap();
+        crate::refresh_graph_connection(state, None, std::slice::from_mut(&mut generic))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(&generic).unwrap(), disconnected);
+        assert!(sessions.verified_binding().await.unwrap().is_none());
+        assert_eq!(status().await.unwrap(), expected);
+        assert!(saved_review_context(state, path, "other").await.is_err());
+        let (other, _, _) = setup();
+        assert!(!sessions.review_sign_in_verified(&requirements(&other).unwrap()));
+        assert_eq!(counts(), (1, 0));
+        worker.cancel();
+        assert_eq!(status().await.unwrap(), before);
+        let next = start(request.clone(), requirements(&w).unwrap()).await;
+        let new_ticket = sessions.begin(&request).unwrap();
+        assert_eq!(status().await.unwrap(), before);
+        sessions.install(new_ticket, next.clone()).await.unwrap();
+        assert!(sessions
+            .finish_sign_in(ticket, &worker, &requirements(&w).unwrap())
+            .is_err());
+        assert_eq!(status().await.unwrap(), before);
+        assert!(complete(new_ticket, &next).await.unwrap().is_none());
+        assert_eq!(status().await.unwrap(), expected);
+        state.database.note_project_environment_edit(path).unwrap();
+        let changed = status().await.unwrap();
+        assert_ne!(changed["contextDigest"], expected["contextDigest"]);
+        assert_eq!(changed["reviewSignInVerified"], false);
+        fs::write(&file, env.replace(APPLICATION, OTHER)).unwrap();
+        assert_eq!(status().await.unwrap()["reviewSignInVerified"], false);
+        fs::write(&file, &off).unwrap();
+        assert!(status().await.is_err());
+        fs::write(&file, &env).unwrap();
+        drift();
+        assert!(status().await.is_err());
+        assert_eq!(counts(), (2, 0));
+        eprintln!("Two scoped sign-ins, two initial probes, zero extra probes or application reads. Generic row unchanged.");
+        w.empty();
+        next.close().await;
+        worker.close().await;
+        return;
+    }
     let baseline = counts();
     assert_eq!(baseline, (1, 0));
     match case {
@@ -503,6 +587,17 @@ pub(crate) async fn dispatch_case(
             assert_eq!(counts(), before);
         }
         "save" => {
+            assert!(sessions
+                .finish_sign_in(ticket, &worker, &requirements(&w).unwrap())
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                saved_review_context(state, path, "dev")
+                    .await
+                    .unwrap()
+                    .review_sign_in_verified,
+                Some(true)
+            );
             fs::write(Path::new(path).join("azure.yaml"), "name: fixture\n").unwrap();
             w.queue("ok");
             assert!(w
@@ -564,6 +659,7 @@ pub(crate) async fn dispatch_case(
             .await
             .unwrap();
             assert_eq!(fs::read_to_string(&file).unwrap(), off);
+            assert!(saved_review_context(state, path, "dev").await.is_err());
             assert!(verify_registered(state, &request).await.is_err());
             assert!(adoption::inspect_pending_application(state, path).is_none());
             let marker = state.database.adoption_status(&binding).unwrap().unwrap();

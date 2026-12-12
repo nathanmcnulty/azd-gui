@@ -615,6 +615,9 @@ pub(crate) struct Reviews(Mutex<ReviewState>);
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewContext {
+    // Point-in-time sign-in observation, never accepted as authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_sign_in_verified: Option<bool>,
     #[serde(flatten)]
     target: Target,
     resource_group: String,
@@ -624,6 +627,7 @@ pub(crate) struct ReviewContext {
 impl ReviewContext {
     fn new(target: Target, revision: u64) -> Self {
         Self {
+            review_sign_in_verified: None,
             context_digest: target.context_digest(revision),
             resource_group: target.resource_group.clone(),
             target,
@@ -1129,16 +1133,38 @@ impl Binding {
     }
 }
 
+async fn saved_review_context(
+    state: &crate::AppState,
+    path: &str,
+    environment: &str,
+) -> AppResult<ReviewContext> {
+    let _lock = state.environment_writes.lock().await;
+    let mut context = state
+        .application_reviews
+        .context(&state.database, path, environment)?;
+    let source = state
+        .database
+        .project_template_exact(path)?
+        .filter(|source| source.digest == context.target.source_contract_digest)
+        .ok_or_else(|| invalid("The saved project source changed."))?;
+    if review_profile::requires_review(&source) {
+        let snapshot = review_profile::resolve(&state.database, path, environment, &source)?;
+        if registered_target(&state.database, path, environment)?.reviewable()? != context.target {
+            return Err(invalid("The saved review target changed."));
+        }
+        context.review_sign_in_verified =
+            Some(state.graph_sessions.review_sign_in_verified(&snapshot));
+    }
+    Ok(context)
+}
+
 #[tauri::command]
 pub(crate) async fn get_project_application_review_context(
     state: tauri::State<'_, crate::AppState>,
     project_path: String,
     environment: String,
 ) -> AppResult<ReviewContext> {
-    let _lock = state.environment_writes.lock().await;
-    state
-        .application_reviews
-        .context(&state.database, &project_path, &environment)
+    saved_review_context(state.inner(), &project_path, &environment).await
 }
 
 #[tauri::command]

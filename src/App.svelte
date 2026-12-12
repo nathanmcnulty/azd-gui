@@ -201,7 +201,7 @@
       verifiedConnectionTargetKey = "";
     }
     data = { ...data, connections: data.connections.map((connection) => connection.id === "graphPowerShell" ? { ...connection, grantedScopes: [] } : connection) };
-    graphSessionDisposal = graphSessionDisposal.then(disposeGraphSession).catch(() => {});
+    graphSessionDisposal = graphSessionDisposal.then(disposeGraphSession).catch(() => {}).finally(reviewSessionChanged);
   }
   let requirementReview: Awaited<ReturnType<typeof reviewWizardRequirements>> | null = null;
   let selectedInspection: TemplateInspection | null = null;
@@ -253,6 +253,10 @@
   let nativePimTemplateAbsent = false;
   let verificationRefresh = 0;
   let applicationOwnershipRefresh = 0;
+  // The generic connection list may be byte-identical after a refresh.
+  // Invalidate only the saved-review panel, which queries its own native context.
+  let reviewSessionRevision = 0;
+  function reviewSessionChanged() { reviewSessionRevision += 1; }
   let projectTab: "overview" | "environments" | "operations" | "resources" = "overview";
   let projectState: AzdProjectState | null = null;
   let projectEnvironments: ProjectEnvironment[] = [];
@@ -1263,6 +1267,8 @@
       if (request !== connectionCheckRequest || session !== wizardSession) return;
       data = { ...data, connections: currentConnections.map((connection) => ({ ...connection, state: "unknown" })) };
       addSystemLog(`Connection check failed: ${String(error)}`, "error");
+    } finally {
+      if (request === connectionCheckRequest && session === wizardSession) reviewSessionChanged();
     }
   }
 
@@ -1309,7 +1315,12 @@
         await refreshTargetConnections(target);
       } catch (error) {
         if (epoch === graphSessionEpoch && session === wizardSession) addSystemLog(`Owned Graph session failed: ${String(error)}`, "error");
-      } finally { if (epoch === graphSessionEpoch) graphSessionOpening = false; }
+      } finally {
+        if (epoch === graphSessionEpoch) {
+          graphSessionOpening = false;
+          reviewSessionChanged();
+        }
+      }
       return;
     }
     const session = wizardSession;
@@ -2365,6 +2376,7 @@
     projectOperationHistory = [event.detail, ...projectOperationHistory.filter(item => item.operationId !== event.detail.operationId)];
   }
   function pilotEnvironment(event: CustomEvent<{ projectPath: string; environment: string }>) {
+    reviewSessionChanged();
     data = { ...data, projects: data.projects.map(p => p.path === event.detail.projectPath ? { ...p, environment: event.detail.environment } : p) };
     if (selectedProject?.path === event.detail.projectPath) selectedProject = { ...selectedProject, environment: event.detail.environment };
   }
@@ -3557,9 +3569,9 @@
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry ?? nativeProjectEntry} />
           {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
             <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
-              sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} />
+              sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} sessionRevision={reviewSessionRevision} />
           {/if}
-          {#key selectedProject.path}<PimPlan projects={data.projects} {selectedProject} sourceContext={selectedProjectTemplate?.digest} on:registered={registeredPilot} on:environment={pilotEnvironment} />{/key}
+          {#key selectedProject.path}<PimPlan on:graphSessionChanged={reviewSessionChanged} projects={data.projects} {selectedProject} sourceContext={selectedProjectTemplate?.digest} on:registered={registeredPilot} on:environment={pilotEnvironment} />{/key}
         {:else if selectedProject}
           <div class="project-workspace-header">
             <button class="text-button back-link" on:click={closeProjectWorkspace}>‹ All projects</button>
@@ -3602,7 +3614,7 @@
               {/if}
               {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
                 <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
-                  sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]}
+                  sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} sessionRevision={reviewSessionRevision}
                   inputsSaved={!environmentConfigurationDirty.length && !environmentConfigurationBusy && !environmentBusy} />
               {/if}
               <ProjectValidationReport project={selectedProject} reportContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate?.digest, verificationRefresh]} />

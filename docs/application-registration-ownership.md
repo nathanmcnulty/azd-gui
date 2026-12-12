@@ -379,6 +379,26 @@ environment view keeps its existing redaction rules. Neither context nor
 review returns raw environment content. The target resource digest binds the
 saved resource-group scope.
 
+### Checking review sign-in locally
+
+For an enabled saved review, the context response adds only
+`reviewSignInVerified`, a boolean observation. Ordinary contexts omit it.
+The native host records completion after authentication, the existing
+selected probe and the final saved requirements check. The review sign-in
+returns no worker binding to the renderer. Rechecking the context reads
+local evidence for the exact installed worker, registered project, source,
+saved inputs and selection revision. It does not authenticate, refresh a
+credential, probe Graph or read ARM. Replacing or revoking the worker clears
+the observation. A changed or disabled target cannot reuse it.
+
+The panel reports the last local check. A generic connection refresh can
+trigger another local check but cannot establish a review sign-in or show
+that worker as a connected generic account. The observation grants no
+authority to verify, confirm, write or recover. Each operation retains its
+own native checks. The production catalog, saved-project sign-in entry point
+and adoption worker provisioning remain separate holds. The offline fixture
+exercises sign-in completion with a synthetic identity and transport.
+
 Verify and Confirm reread the exact native target and require the displayed
 context digest. It also binds the environment's modification time and a
 native revision that advances on GUI environment writes, including selecting

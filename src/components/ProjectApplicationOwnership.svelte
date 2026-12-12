@@ -11,6 +11,7 @@
   export let context: unknown;
   export let requiresEnabledContext = false;
   export let inputsSaved = true;
+  export let sessionRevision = 0;
 
   const explanations = {
     unavailable: "A verified application read is unavailable.",
@@ -40,7 +41,7 @@
   let result: Extract<ApplicationVerification, { state: "verified" }> | null = null;
   let receipt: ApplicationReviewReceipt | null = null;
   let status = "";
-  $: key = JSON.stringify([projectPath, environment, sourceContractDigest, context, inputsSaved, requiresEnabledContext]);
+  $: key = JSON.stringify([projectPath, environment, sourceContractDigest, context, inputsSaved, requiresEnabledContext, requiresEnabledContext ? sessionRevision : 0]);
   $: if (key !== lastKey) reset(key);
 
   function reset(value: string) {
@@ -151,6 +152,16 @@
       <div><dt>Saved object ID</dt><dd>{target.objectId}</dd></div>
       <div><dt>Expected application ID</dt><dd>{target.expectedApplicationId ?? "Read by object ID"}</dd></div>
     </dl>
+  {/if}
+  {#if requiresEnabledContext && target}
+    <p aria-label="Review sign-in">
+      {target.reviewSignInVerified === true
+        ? "The last local check found a verified Graph sign-in for this application review."
+        : "The last local check found no verified Graph sign-in for this application review."}
+    </p>
+    {#if !result && !receipt}
+      <button class="secondary" disabled={busy} on:click={() => loadContext()}>Recheck review sign-in locally</button>
+    {/if}
   {/if}
   <p role="status">{status}</p>
   <button class="secondary" disabled={!target || !inputsSaved || busy} on:click={verify}>Verify existing application</button>

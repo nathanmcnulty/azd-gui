@@ -895,6 +895,8 @@ impl GraphWorker {
 
 #[derive(Default)]
 struct Registry {
+    // Local display evidence only. Installation alone is not a completed sign-in.
+    review_sign_in_complete: bool,
     generation: Uuid,
     requirements_digest: Option<String>,
     worker: Option<Arc<GraphWorker>>,
@@ -906,6 +908,7 @@ impl Registry {
     fn revoke(&mut self) -> Option<Arc<GraphWorker>> {
         self.generation = Uuid::new_v4();
         self.requirements_digest = None;
+        self.review_sign_in_complete = false;
         let old = self.worker.take();
         if let Some(worker) = &old {
             worker.cancel();
@@ -1281,6 +1284,7 @@ impl GraphSessions {
                     "Graph sign-in was cancelled or replaced before installation.",
                 ));
             }
+            registry.review_sign_in_complete = false;
             registry.worker.replace(worker)
         };
         if let Some(old) = old {
@@ -1315,12 +1319,59 @@ impl GraphSessions {
         }
     }
 
+    // Invoked only after the scoped probe and final saved requirements check.
+    // Keep the generic IPC result unchanged and withhold the private binding
+    // for a saved review. The review panel reads its own local status.
+    pub(crate) fn finish_sign_in(
+        &self,
+        ticket: Uuid,
+        worker: &Arc<GraphWorker>,
+        snapshot: &RequirementSnapshot,
+    ) -> AppResult<Option<GraphBinding>> {
+        let mut registry = self
+            .current
+            .lock()
+            .map_err(|_| invalid("Graph sessions unavailable."))?;
+        if registry.generation != ticket
+            || !registry
+                .worker
+                .as_ref()
+                .is_some_and(|w| Arc::ptr_eq(w, worker))
+        {
+            return Err(invalid("The Graph sign-in changed."));
+        }
+        if !worker.saved_review {
+            return Ok(Some(worker.binding.clone()));
+        }
+        Self::checked_application_worker(&registry, snapshot)?;
+        registry.review_sign_in_complete = true;
+        Ok(None)
+    }
+
+    pub(crate) fn review_sign_in_verified(&self, snapshot: &RequirementSnapshot) -> bool {
+        GraphWorker::saved_review(snapshot)
+            && self.current.lock().is_ok_and(|registry| {
+                registry.review_sign_in_complete
+                    && Self::checked_application_worker(&registry, snapshot).is_ok()
+            })
+    }
+
     pub(crate) fn application_worker(
         &self,
         requirements: &RequirementSnapshot,
     ) -> AppResult<ApplicationWorker> {
+        let registry = self
+            .current
+            .lock()
+            .map_err(|_| invalid("Use the verified Graph session for this saved project."))?;
+        Self::checked_application_worker(&registry, requirements)
+    }
+
+    fn checked_application_worker(
+        registry: &Registry,
+        requirements: &RequirementSnapshot,
+    ) -> AppResult<ApplicationWorker> {
         let unavailable = || invalid("Use the verified Graph session for this saved project.");
-        let registry = self.current.lock().map_err(|_| unavailable())?;
         let worker = registry.worker.as_ref().ok_or_else(unavailable)?;
         let binding = GraphBinding::from_requirements(
             requirements,
@@ -1821,8 +1872,10 @@ mod tests {
             )
             .await
             .unwrap();
-            worker.authenticate().await.unwrap();
-            worker.checked_probe(|| Ok(())).await.unwrap();
+            if case != "status" {
+                worker.authenticate().await.unwrap();
+                worker.checked_probe(|| Ok(())).await.unwrap();
+            }
             worker
         };
         let counts = || {
@@ -1847,6 +1900,13 @@ mod tests {
             )
             .await;
     }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline scoped sign-in with synthetic authentication and Graph"]
+    async fn saved_review_status_is_local_and_bound_to_completed_sign_in() {
+        dispatch_fixture("status").await;
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "offline synthetic Graph and ARM"]

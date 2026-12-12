@@ -12,6 +12,8 @@ export interface ApplicationTarget {
 }
 
 export interface ApplicationReviewContext extends ApplicationTarget {
+  /** Local observation only. Absent for ordinary profiles. */
+  reviewSignInVerified?: boolean;
   resourceGroup: string;
   contextDigest: string;
 }
