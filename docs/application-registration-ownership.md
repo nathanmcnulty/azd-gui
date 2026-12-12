@@ -109,11 +109,11 @@ reports and environment output files never enter that pipe. The capture checks
 the full resource ID, public cloud, tenant, subscription, resource group,
 registered project, environment generation and reviewed source contract.
 It issues a process-local receipt only after the matching operation succeeds
-and that terminal result is persisted. For the single-layer subscription deployment, the readback contract takes the
+and that terminal result is persisted. For the pinned single-layer resource-group deployment, the readback contract takes the
 unique locator that the owned azd process emits to a private
 `AZD_DEPLOYMENT_ID_FILE`. Azd 1.40.0 emits it just before Bicep submission and
 omits it on its cached or canceled path. The native binder accepts exactly one
-locator for the selected subscription. It then checks the exact deployment ID,
+locator for the selected subscription and resource group. It then checks the exact deployment ID,
 successful provisioning state and string workflow output in the bounded ARM
 response. The workflow must be in the admitted resource group. A successful
 readback is consumed once and binds to the full admitted operation context.

@@ -161,14 +161,21 @@ fn deployment_id(locator: &[u8], context: &OperationEvidenceContext) -> AppResul
         .and_then(|value| Uuid::parse_str(value).ok())
         .filter(|id| !id.is_nil())
         .ok_or_else(invalid)?;
-    let prefix =
-        format!("/subscriptions/{subscription}/providers/microsoft.resources/deployments/");
+    let group = context.resource_group.as_deref().ok_or_else(invalid)?;
+    if group.is_empty()
+        || group.len() > 90
+        || group.ends_with('.')
+        || !group
+            .bytes()
+            .all(|character| character.is_ascii_alphanumeric() || b"-_.()".contains(&character))
+    {
+        return Err(invalid());
+    }
+    let group = group.to_ascii_lowercase();
+    let prefix = format!("/subscriptions/{subscription}/resourcegroups/{group}/providers/microsoft.resources/deployments/");
     let name = deployment_id.strip_prefix(&prefix).ok_or_else(invalid)?;
     if !locator.layer.is_empty()
-        || !name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
+        || matches!(name, "" | "." | "..")
         || name.len() > 64
         || !name
             .bytes()

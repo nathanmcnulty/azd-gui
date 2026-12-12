@@ -10,7 +10,7 @@ const REVISION: &str = "97054a7c8bb67c4a4de52caccb68442c1e1ce769";
 const SAVED_TARGET: &str = "AZD_GUI_AZURE_CLOUD=AzureCloud\nAZURE_TENANT_ID=11111111-1111-4111-8111-111111111111\nAZURE_SUBSCRIPTION_ID=22222222-2222-4222-8222-222222222222\nAZURE_RESOURCE_GROUP=rg-fixture\n";
 const OUTPUT: &str = include_str!("../../../tests/fixtures/azd-pim-workflow-host-observation.json");
 const WORKFLOW: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/pim-revoke-sessions-example";
-const DEPLOYMENT: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/providers/Microsoft.Resources/deployments/dev-fixture-01";
+const DEPLOYMENT: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-fixture-01";
 const APP_OBJECT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const APP_CLIENT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
@@ -219,7 +219,9 @@ fn deployment_readback_rejects_invalid_locator_and_arm_results() {
         format!("{}{}", " ".repeat(LIMIT), locator),
         locator.replace("\"layer\":\"\"", "\"layer\":\"hostile-layer\""),
         locator.replace("22222222", "66666666"),
-        locator.replace("/providers/", "/resourceGroups/rg-fixture/providers/"),
+        locator.replace("/resourceGroups/rg-fixture", ""),
+        locator.replace("/resourceGroups/rg-fixture", "/resourceGroups/rg-foreign"),
+        locator.replace("dev-fixture-01", ".."),
         locator.replace("dev-fixture-01", "dev-fixture-01?name=foreign"),
     ] {
         assert!(bind(&record, &response).is_err(), "{record}");
