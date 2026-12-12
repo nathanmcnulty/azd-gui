@@ -1,0 +1,16 @@
+{
+  "commit": "558036d82caa8d8fea9c41f151df7cdd0e039c47",
+  "tree": "652ecd86ccbfbb65c31246119f4f52a8acaaf539",
+  "sha256": {
+    "scripts/Adopt-Application.Native.ps1": "ce9b7f75f00f5875d856f3913215f800bab72b196ad9228956f3a93ad46ee03f",
+    "scripts/AzdPim.Common.psm1": "5643d943493433d1ed2760e30c4c310abebaeaa9fa65febaaf4f9bd6dfb9592b",
+    "scripts/AzdPim.Optional.psm1": "68224ff07cd322b0d8eb5fd7eefeebc03d3feaf1bbcadcb22530ca25fb2cdd21",
+    "scripts/AzdPim.Checkpoint.cs": "1ca6aefe10dc8dffdf976bb65bfa8474249aa323a4a7f71653b0e5ce9278fae9",
+    "tests/AzdPim.Adoption.Tests.ps1": "efdb2e786e53724f13372f4d3f8ef0ec14c1da1a5a69d48110e80cf85e03db85",
+    "tests/AzdPim.WindowsCheckpoint.Tests.ps1": "f96790868ac8b75af492e85247213ae2900729d0ab81f0ce14bcda0ca5768df4",
+    "tests/windows-checkpoint/AzdPim.WindowsCheckpoint.cs": "8316812c066593c79e1190547b2517b335cf2f83c9bfcce17a34d5d0ae1b2f49",
+    "tests/windows-checkpoint/FixtureAdapter.ps1": "9e4c6965cc1d5e4372c82d902d2ca8267dc8b55c370e705eb0c08404d458ed99",
+    "tests/windows-checkpoint/QualificationCases.ps1": "64cb09630316d8ed1b603dd78a5351d5ab337a5bfba457c3faf492a4030400e0",
+    "tests/windows-checkpoint/Test-WindowsCheckpoint.ps1": "a5133292f8b3b1a662736ffdd898e6b04ec49857f472084789d8f459639e036e"
+  }
+}
