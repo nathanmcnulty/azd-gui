@@ -869,6 +869,9 @@ impl ReviewReceipt {
 
 impl AdoptionApproval {
     pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        if self.review.issued.elapsed() >= REVIEW_LIFETIME {
+            return None;
+        }
         self.authority.while_current(&self.review.binding, action)
     }
 
