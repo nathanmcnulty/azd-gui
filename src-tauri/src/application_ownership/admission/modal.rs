@@ -2,7 +2,9 @@
 //! the host receiver, including when the initiating command future is dropped.
 use super::*;
 use std::future::Future;
-use tokio::{sync::oneshot, time};
+#[cfg(target_os = "linux")]
+use tokio::sync::oneshot;
+use tokio::time;
 
 pub(in crate::application_ownership) async fn before_expiry<T>(
     issued: Instant,

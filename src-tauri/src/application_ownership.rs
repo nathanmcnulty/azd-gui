@@ -1423,7 +1423,7 @@ pub(crate) mod tests {
         };
         let initial_database = std::cell::RefCell::new(database_files());
         let checkpoint = root.join(".azure/dev/azd-pim-state.json");
-        let initial_state = std::cell::RefCell::new(Vec::new());
+        let initial_state = std::cell::RefCell::new(Vec::<u8>::new());
         let unchanged = || {
             assert_eq!(database_files(), *initial_database.borrow());
             assert_eq!(fs::read_to_string(&env).unwrap(), saved);
