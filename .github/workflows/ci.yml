@@ -21,6 +21,11 @@ on:
         type: boolean
         required: false
         default: false
+      qualify_linux_pilot:
+        description: Run only the offline saved pilot selection test on the reviewed Ubuntu branch
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +36,9 @@ concurrency:
 
 jobs:
   validate:
+    if: >-
+      github.ref != 'refs/heads/codex/gui-pilot-linux-aceeeb3' &&
+      !inputs.qualify_linux_pilot
     name: Validate (${{ inputs.runner }})
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
@@ -104,3 +112,70 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./tools/Test-GraphProcessAdapter.ps1 -BuildRoot (Join-Path $env:RUNNER_TEMP 'graph-offline-adapter')
+
+  linux-pilot:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'nathanmcnulty/azd-gui' &&
+      github.ref == 'refs/heads/codex/gui-pilot-linux-aceeeb3' &&
+      github.actor == 'nathanmcnulty' && github.triggering_actor == 'nathanmcnulty' &&
+      github.run_attempt == '1' && inputs.runner == 'ubuntu-24.04' &&
+      toJSON(inputs.qualify_linux_pilot) == 'true' && toJSON(inputs.qualify_gtk) == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check exact opt-in and branch before checkout
+        env:
+          OPT_IN: ${{ toJSON(inputs.qualify_linux_pilot) }}
+          GTK: ${{ toJSON(inputs.qualify_gtk) }}
+          REQUESTED_RUNNER: ${{ inputs.runner }}
+          WORKFLOW_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          [[ $GITHUB_EVENT_NAME == workflow_dispatch && $OPT_IN == true && $GTK == false &&
+             $REQUESTED_RUNNER == ubuntu-24.04 && $RUNNER_OS == Linux && $RUNNER_ARCH == X64 &&
+             $GITHUB_REPOSITORY == nathanmcnulty/azd-gui && $GITHUB_REPOSITORY_ID == 1315887959 &&
+             $GITHUB_REF == refs/heads/codex/gui-pilot-linux-aceeeb3 &&
+             $GITHUB_ACTOR == nathanmcnulty && $GITHUB_TRIGGERING_ACTOR == nathanmcnulty &&
+             $GITHUB_ACTOR_ID == 6653432 && $GITHUB_REPOSITORY_OWNER_ID == 6653432 &&
+             $GITHUB_RUN_ATTEMPT == 1 && $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ &&
+             $GITHUB_SHA =~ ^[a-f0-9]{40}$ && $WORKFLOW_COMMIT == "$GITHUB_SHA" ]]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          set-safe-directory: false
+
+      - name: Require the reviewed parent and only the qualification delta
+        run: |
+          parent=aceeeb3c4516cd82892889f73c50c13398b07461
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P HEAD) == "$parent" ]]
+          files=$(git diff --no-renames --name-only "$parent" HEAD)
+          [[ $files == $'.github/workflows/ci.yml\ntools/hosted-pilot.sh' ]]
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.4xx'
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # v1
+        with:
+          toolchain: '1.94.0'
+
+      - name: Install Linux native test dependencies
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Build the locked native library and run one ignored pilot case
+        timeout-minutes: 20
+        run: bash tools/hosted-pilot.sh
+
+      - name: Keep only the checked summary for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-pilot.json
+          if-no-files-found: error
+          retention-days: 1
