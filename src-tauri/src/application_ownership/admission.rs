@@ -62,11 +62,11 @@ impl PriorDeployment {
             return false;
         };
         if self.review_profile() {
-            let Ok(t) = registered_target(database, path, environment) else {
+            let Ok(_target) = registered_target(database, path, environment) else {
                 return false;
             };
             #[cfg(target_os = "linux")]
-            if adoption::compatible(path, &t, Some(&self.hostname)).is_none() {
+            if adoption::compatible(path, &_target, Some(&self.hostname)).is_none() {
                 return false;
             }
         }
