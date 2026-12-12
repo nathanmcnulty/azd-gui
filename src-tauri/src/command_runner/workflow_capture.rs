@@ -149,7 +149,7 @@ struct ArmStringOutput {
 
 #[cfg(all(test, windows))]
 struct ReadbackFixture {
-    responses: [Vec<u8>; 2],
+    responses: [Vec<u8>; 3],
 }
 
 pub(super) struct PreparedCapture {
@@ -163,7 +163,7 @@ pub(super) struct PreparedCapture {
 pub(super) struct VerifiedCapture {
     inputs: CaptureInputs,
     deployment_id: String,
-    workflow_resource_id: String,
+    workflow: Observation,
 }
 
 // Validate before constructing an ARM request. This is a resource ID path,
@@ -340,13 +340,82 @@ where
     Ok(workflow_resource_id)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CallbackBasePath {
+    base_path: String,
+}
+
+fn callback_hostname(response: &[u8]) -> AppResult<String> {
+    if response.len() > ARM_READBACK_LIMIT {
+        return Err(invalid());
+    }
+    let path: CallbackBasePath = serde_json::from_slice(response).map_err(|_| invalid())?;
+    let authority = path
+        .base_path
+        .strip_prefix("https://")
+        .and_then(|suffix| suffix.split_once('/'))
+        .map(|(authority, _)| authority)
+        .ok_or_else(invalid)?;
+    let url = reqwest::Url::parse(&path.base_path).map_err(|_| invalid())?;
+    let hostname = url.domain().ok_or_else(invalid)?;
+    if !authority.eq_ignore_ascii_case(hostname)
+        || !valid_endpoint_host(hostname)
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.path().starts_with("/workflows/")
+        || !url.path().ends_with("/paths/invoke")
+        || path
+            .base_path
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control() || byte == b'\\')
+    {
+        return Err(invalid());
+    }
+    Ok(hostname.to_owned())
+}
+
+async fn read_pre_hook_workflow<F, T>(
+    context: &OperationEvidenceContext,
+    deployment_id: &str,
+    mut query: F,
+) -> AppResult<Observation>
+where
+    F: FnMut(CommandSpec) -> T,
+    T: Future<Output = AppResult<Vec<u8>>>,
+{
+    let workflow_resource_id = read_arm_workflow(context, deployment_id, &mut query).await?;
+    let subscription = context
+        .subscription_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(invalid)?
+        .to_string();
+    let url = format!(
+        "https://management.azure.com{workflow_resource_id}/triggers/manual/listCallbackUrl?api-version=2019-05-01"
+    );
+    // The ARM action reads the existing trigger metadata. Project the unsigned
+    // base path so the GUI never receives the signed URL or its SAS queries.
+    let read = arm_read("POST", &subscription, &url, "{basePath:basePath}");
+    read.validate().map_err(|_| invalid())?;
+    let hostname = callback_hostname(&query(read).await?)?;
+    Ok(Observation {
+        workflow_resource_id,
+        hostname,
+    })
+}
+
 fn arm_get(subscription: &str, url: &str, projection: &str) -> CommandSpec {
+    arm_read("GET", subscription, url, projection)
+}
+
+fn arm_read(method: &str, subscription: &str, url: &str, projection: &str) -> CommandSpec {
     CommandSpec::new(
         Executable::AzureCli,
         [
             "rest",
             "--method",
-            "GET",
+            method,
             "--url",
             url,
             "--subscription",
@@ -376,18 +445,18 @@ impl PreparedCapture {
         persistence: &OperationPersistence,
     ) -> AppResult<VerifiedCapture> {
         #[cfg(all(test, windows))]
-        let workflow_resource_id = if let Some(fixture) = self.fixture {
+        let workflow = if let Some(fixture) = self.fixture {
             let mut responses = fixture.responses.into_iter();
-            read_arm_workflow(&self.context, &self.deployment_id, |_| {
+            read_pre_hook_workflow(&self.context, &self.deployment_id, |_| {
                 std::future::ready(responses.next().ok_or_else(invalid))
             })
             .await?
         } else {
-            read_arm_workflow(&self.context, &self.deployment_id, capture_arm).await?
+            read_pre_hook_workflow(&self.context, &self.deployment_id, capture_arm).await?
         };
         #[cfg(not(all(test, windows)))]
-        let workflow_resource_id =
-            read_arm_workflow(&self.context, &self.deployment_id, capture_arm).await?;
+        let workflow =
+            read_pre_hook_workflow(&self.context, &self.deployment_id, capture_arm).await?;
 
         if saved_environment(
             &persistence.database,
@@ -402,7 +471,7 @@ impl PreparedCapture {
         Ok(VerifiedCapture {
             inputs: self.admitted.inputs,
             deployment_id: self.deployment_id,
-            workflow_resource_id,
+            workflow,
         })
     }
 }
@@ -599,7 +668,8 @@ impl Capture {
             return;
         };
         if event.state != "succeeded"
-            || observation.workflow_resource_id != prepared.workflow_resource_id
+            || observation.workflow_resource_id != prepared.workflow.workflow_resource_id
+            || observation.hostname != prepared.workflow.hostname
         {
             return;
         }
@@ -615,7 +685,7 @@ impl Capture {
         // supplied ID and the reviewed child's observation.
         if !prepared.inputs.matches_final(&saved_environment.inputs)
             || saved_environment.workflow_resource_id.as_deref()
-                != Some(prepared.workflow_resource_id.as_str())
+                != Some(prepared.workflow.workflow_resource_id.as_str())
         {
             return;
         }

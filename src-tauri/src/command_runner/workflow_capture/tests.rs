@@ -151,6 +151,7 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
             arm_result(&output.workflow_resource_id)
                 .to_string()
                 .into_bytes(),
+            projected_callback(&output.hostname),
         ],
     });
 
@@ -190,6 +191,14 @@ fn subscription_result() -> Value {
         "tenantId": "11111111-1111-4111-8111-111111111111",
         "state": "Enabled"
     })
+}
+
+fn projected_callback(host: &str) -> Vec<u8> {
+    json!({
+        "basePath": format!("https://{host}/workflows/synthetic/triggers/manual/paths/invoke")
+    })
+    .to_string()
+    .into_bytes()
 }
 
 fn replace_arm_response(candidate: &mut Capture, workflow: &str) {
@@ -325,6 +334,93 @@ fn deployment_locator_rejects_foreign_and_ambiguous_records_and_is_single_use() 
     let mut foreign = context.clone();
     foreign.tenant_id = Some("44444444-4444-4444-8444-444444444444".into());
     assert!(readback(&locator).take_locator(&foreign).is_err());
+}
+
+#[tokio::test]
+async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let deployment = DEPLOYMENT.to_ascii_lowercase();
+    let query = |deployment_result: Value, callback: Vec<u8>| {
+        let context = &context;
+        let deployment = &deployment;
+        async move {
+            let mut responses = [
+                subscription_result().to_string().into_bytes(),
+                deployment_result.to_string().into_bytes(),
+                callback,
+            ]
+            .into_iter();
+            let mut specs = Vec::new();
+            let result = read_pre_hook_workflow(context, deployment, |spec| {
+                specs.push(spec);
+                std::future::ready(responses.next().ok_or_else(invalid))
+            })
+            .await;
+            (result, specs)
+        }
+    };
+    let (result, commands) = query(
+        arm_result(WORKFLOW),
+        projected_callback("example.logic.azure.com"),
+    )
+    .await;
+    let proof = result.unwrap();
+    assert_eq!(proof.workflow_resource_id, WORKFLOW.to_ascii_lowercase());
+    assert_eq!(proof.hostname, "example.logic.azure.com");
+    let [_, _, callback] = commands.as_slice() else {
+        panic!("expected the two readbacks and one callback metadata request");
+    };
+    let url = format!(
+        "https://management.azure.com{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
+        WORKFLOW.to_ascii_lowercase()
+    );
+    assert_eq!(
+        callback.args,
+        [
+            "rest",
+            "--method",
+            "POST",
+            "--url",
+            &url,
+            "--subscription",
+            context.subscription_id.as_deref().unwrap(),
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query",
+            "{basePath:basePath}"
+        ]
+    );
+
+    let (result, calls) = query(
+        arm_result(&WORKFLOW.replace("rg-fixture", "rg-foreign")),
+        projected_callback("example.logic.azure.com"),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(calls.len(), 2);
+}
+
+#[test]
+fn callback_hostname_rejects_signed_ambiguous_or_unbounded_output() {
+    let valid = "https://example.logic.azure.com/workflows/synthetic/triggers/manual/paths/invoke";
+    for url in [
+        valid.replace("https://", "http://"),
+        valid.replace("example.logic.azure.com", "localhost"),
+        valid.replace("example.logic.azure.com", "192.0.2.8"),
+        valid.replace("example.logic.azure.com", "user@example.logic.azure.com"),
+        valid.replace("example.logic.azure.com", "example.logic.azure.com:443"),
+        valid.replace("/workflows/", "/elsewhere/"),
+        format!("{valid}?sig=synthetic-only"),
+        format!("{valid}#fragment"),
+    ] {
+        let payload = json!({ "basePath": url }).to_string();
+        assert!(callback_hostname(payload.as_bytes()).is_err());
+    }
+    let unexpected = json!({ "basePath": valid, "value": "not admitted" }).to_string();
+    assert!(callback_hostname(unexpected.as_bytes()).is_err());
+    assert!(callback_hostname(&vec![b' '; ARM_READBACK_LIMIT + 1]).is_err());
 }
 
 #[tokio::test]
@@ -536,6 +632,20 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
     let emitted = serde_json::to_string(&*events.lock().unwrap()).unwrap();
     assert!(!emitted.contains("example.logic.azure.com"));
     assert!(!emitted.contains("synthetic failure after role linking"));
+}
+
+#[tokio::test]
+async fn hook_hostname_must_match_the_pre_hook_arm_observation() {
+    let fixture = Fixture::new();
+    let script = EMIT.replace("example.logic.azure.com", "other.logic.azure.com");
+    let (candidate, receiver) = capture(&fixture, script);
+    let (sink, events) = record_events();
+    let id = fixture.launch(candidate, sink).unwrap();
+    assert!(result(receiver).await.is_none());
+    fixture.assert_operation(&id, "succeeded");
+    let emitted = serde_json::to_string(&*events.lock().unwrap()).unwrap();
+    assert!(!emitted.contains("example.logic.azure.com"));
+    assert!(!emitted.contains("other.logic.azure.com"));
 }
 
 #[tokio::test]
