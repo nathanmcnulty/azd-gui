@@ -94,8 +94,12 @@ impl PriorDeployment {
                 .while_current(tenant, &self.worker.operator, || ())
                 .is_some()
     }
-    pub(super) async fn read(&self, database: &Database) -> AppResult<String> {
-        let actual = self.target.read(database, &self.id).await?;
+    pub(super) async fn read(
+        &self,
+        database: &Database,
+        current: impl Fn() -> bool,
+    ) -> AppResult<String> {
+        let actual = self.target.read(database, &self.id, current).await?;
         if actual != self.hostname {
             return Err(changed());
         }
@@ -304,7 +308,8 @@ impl<'a> Selection<'a> {
             return Err(changed());
         }
         self.check()?;
-        let host = self.saved.read(self.database, id).await?;
+        let current = || ticket.current() && self.check().is_ok() && ticket.current();
+        let host = self.saved.read(self.database, id, current).await?;
         self.check()?;
         if !ticket.current() {
             return Err(changed());
@@ -316,7 +321,16 @@ impl<'a> Selection<'a> {
         }
         let read = self
             .sessions
-            .read_selected_application(&self.worker, self.target.object_id)
+            .read_selected_application(&self.worker, self.target.object_id, || {
+                #[cfg(target_os = "linux")]
+                if self.saved.review_profile()
+                    && adoption::compatible(self.saved.project(), &self.target, Some(&host))
+                        .is_none()
+                {
+                    return false;
+                }
+                current()
+            })
             .await?;
         let app = read.application().map_err(|_| changed())?;
         if app.id != self.target.object_id

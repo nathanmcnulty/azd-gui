@@ -659,6 +659,7 @@ impl PriorTarget {
         database: &Database,
         _deployment: &str,
         spec: CommandSpec,
+        current: &impl Fn() -> bool,
     ) -> AppResult<Vec<u8>> {
         if self.review_profile()
             && !self.current(
@@ -668,6 +669,7 @@ impl PriorTarget {
                 self.application.0,
                 Some(self.application.1),
             )
+            || !current()
         {
             return Err(invalid());
         }
@@ -675,52 +677,64 @@ impl PriorTarget {
         {
             assert!(matches!(spec.executable, Executable::AzureCli));
             assert_eq!(spec.args[0], "rest");
-            let mut replies = self.responses.lock().unwrap();
-            let subscription = self.context.subscription_id.as_deref().unwrap();
-            assert_eq!(spec.args[6], subscription);
-            let (method, path) = match replies.len() {
-                4 => (
-                    "GET",
-                    format!("/subscriptions/{subscription}?api-version=2022-12-01"),
-                ),
-                3 => ("GET", format!("{}?api-version=2025-04-01", _deployment)),
-                2 => (
-                    "GET",
-                    format!("{}?api-version=2019-05-01", self.workflow_id),
-                ),
-                1 => (
-                    "POST",
-                    format!(
-                        "{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
-                        self.workflow_id
+            let reply = {
+                let mut replies = self.responses.lock().unwrap();
+                let subscription = self.context.subscription_id.as_deref().unwrap();
+                assert_eq!(spec.args[6], subscription);
+                let (method, path) = match replies.len() {
+                    4 => (
+                        "GET",
+                        format!("/subscriptions/{subscription}?api-version=2022-12-01"),
                     ),
-                ),
-                _ => panic!("unexpected prior deployment request"),
+                    3 => ("GET", format!("{}?api-version=2025-04-01", _deployment)),
+                    2 => (
+                        "GET",
+                        format!("{}?api-version=2019-05-01", self.workflow_id),
+                    ),
+                    1 => (
+                        "POST",
+                        format!(
+                            "{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
+                            self.workflow_id
+                        ),
+                    ),
+                    _ => panic!("unexpected prior deployment request"),
+                };
+                assert_eq!(spec.args[2], method);
+                assert_eq!(spec.args[4], format!("https://management.azure.com{path}"));
+                replies.pop_front().ok_or_else(invalid)
             };
-            assert_eq!(spec.args[2], method);
-            assert_eq!(spec.args[4], format!("https://management.azure.com{path}"));
-            replies.pop_front().ok_or_else(invalid)
+            // Let the offline caller suspend between actual request boundaries.
+            tokio::task::yield_now().await;
+            reply
         }
         #[cfg(not(test))]
         capture_arm(spec).await
     }
 
-    pub(crate) async fn read(&self, database: &Database, deployment: &str) -> AppResult<String> {
+    pub(crate) async fn read(
+        &self,
+        database: &Database,
+        deployment: &str,
+        current: impl Fn() -> bool,
+    ) -> AppResult<String> {
         let id = self.deployment_id(deployment)?;
-        let workflow =
-            read_arm_workflow(&self.context, &id, |spec| self.query(database, &id, spec)).await?;
+        let workflow = read_arm_workflow(&self.context, &id, |spec| {
+            self.query(database, &id, spec, &current)
+        })
+        .await?;
         if workflow != self.workflow_id {
             return Err(invalid());
         }
         let principal = read_workflow_principal(&self.context, &workflow, async |spec| {
-            self.query(database, &id, spec).await
+            self.query(database, &id, spec, &current).await
         })
         .await?;
         if principal != self.principal {
             return Err(invalid());
         }
         Ok(read_callback(&self.context, workflow, |spec| {
-            self.query(database, &id, spec)
+            self.query(database, &id, spec, &current)
         })
         .await?
         .hostname)

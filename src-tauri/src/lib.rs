@@ -366,6 +366,15 @@ async fn check_connections(
 ) -> AppResult<Vec<ConnectionStatus>> {
     connections::validate_target(target.as_ref())?;
     let mut statuses = connections::check_all(target.as_ref()).await;
+    refresh_graph_connection(&state, target.as_ref(), &mut statuses).await?;
+    Ok(statuses)
+}
+
+async fn refresh_graph_connection(
+    state: &AppState,
+    target: Option<&ConnectionTarget>,
+    statuses: &mut [ConnectionStatus],
+) -> AppResult<()> {
     let verified = match state.graph_sessions.verified_binding().await {
         Ok(verified) => verified,
         Err(_) => {
@@ -374,10 +383,7 @@ async fn check_connections(
         }
     };
     if let Some((binding, observation)) = verified {
-        if target
-            .as_ref()
-            .is_some_and(|target| !target.tenant_id.eq_ignore_ascii_case(&binding.tenant_id))
-        {
+        if target.is_some_and(|target| !target.tenant_id.eq_ignore_ascii_case(&binding.tenant_id)) {
             state.graph_sessions.invalidate();
             state.execution_approvals.clear()?;
         } else if let Some(graph) = statuses
@@ -391,7 +397,7 @@ async fn check_connections(
             graph.detail=Some("Fresh owned-process Graph read verified. This evidence cannot authorize separate azd hooks.".into());
         }
     }
-    Ok(statuses)
+    Ok(())
 }
 
 #[tauri::command]
@@ -1428,21 +1434,15 @@ async fn request_graph_session(
         }
     };
     state.execution_approvals.clear()?;
-    let worker = graph_session::GraphWorker::spawn(binding.clone()).await?;
+    let worker = graph_session::GraphWorker::spawn_selected(binding.clone(), &snapshot).await?;
     state.graph_sessions.install(ticket, worker.clone()).await?;
     let result = async {
         state.graph_sessions.ensure_current(ticket, &worker)?;
         worker.authenticate().await?;
-        // Authentication can outlive a saved review setting. Check again
-        // before the protected probe, even for an already installed worker.
-        if snapshot
-            .requirements
-            .controller_values
-            .contains_key(application_ownership::review_profile::SWITCH)
-        {
-            selected_requirements(state.inner(), &selection, &expected_digest)?;
-        }
-        state.graph_sessions.probe(&binding).await?;
+        state
+            .graph_sessions
+            .probe_selected(ticket, &worker, state.inner(), &selection)
+            .await?;
         selected_requirements(state.inner(), &selection, &expected_digest)?;
         state.graph_sessions.ensure_current(ticket, &worker)?;
         Ok(binding)
@@ -3088,6 +3088,26 @@ async fn set_project_environment_values(
     values: Vec<ProjectEnvironmentValueInput>,
     expected_options_tenant_id: Option<String>,
 ) -> AppResult<()> {
+    save_environment(
+        &state,
+        project_path,
+        environment,
+        values,
+        expected_options_tenant_id,
+        azd::environment_set_values,
+    )
+    .await
+}
+
+// Use the same intent boundary for an offline writer and the azd adapter.
+async fn save_environment(
+    state: &AppState,
+    project_path: String,
+    environment: String,
+    values: Vec<ProjectEnvironmentValueInput>,
+    expected_options_tenant_id: Option<String>,
+    write: impl AsyncFnOnce(&Path, &str, &[(String, String)]) -> AppResult<()>,
+) -> AppResult<()> {
     let _environment_lock = state.lock_environment_for_write().await;
     let _environment_change = state.operations.begin_environment_change()?;
     let canonical = std::fs::canonicalize(project_path)?;
@@ -3105,7 +3125,7 @@ async fn set_project_environment_values(
         .database
         .project_by_path(&canonical.display().to_string())?
     {
-        let fields = template_configuration_fields(&state, &project)?;
+        let fields = template_configuration_fields(state, &project)?;
         if fields.iter().any(|field| field.options_provider.is_some()) {
             deployment::validate_environment_name(&environment)?;
             let tenant = read_target_values(&canonical, &environment).tenant_id;
@@ -3124,7 +3144,7 @@ async fn set_project_environment_values(
     state
         .database
         .note_project_environment_edit(&canonical.display().to_string())?;
-    azd::environment_set_values(&canonical, &environment, &values).await
+    write(&canonical, &environment, &values).await
 }
 
 #[tauri::command]

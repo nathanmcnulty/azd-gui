@@ -1219,7 +1219,19 @@ async fn verify_saved_project(
     else {
         return reject(Unknown::ProviderUnavailable);
     };
-    let Ok(hostname) = prior.read(database).await else {
+    let expected = attempt.target.clone();
+    let current = || {
+        request.matches_prior(database, &expected, &prior)
+            && reviews.0.lock().is_ok_and(|state| {
+                state
+                    .in_flight
+                    .as_ref()
+                    .is_some_and(|active| active.id == id)
+                    && state.prior.as_ref().is_some_and(|p| Arc::ptr_eq(p, &prior))
+                    && resolve(state.revision).as_ref().ok() == Some(&expected)
+            })
+    };
+    let Ok(hostname) = prior.read(database, current).await else {
         return reject(Unknown::Unavailable);
     };
     if !request.matches_prior(database, &attempt.target, &prior) {
@@ -1234,7 +1246,7 @@ async fn verify_saved_project(
         Err(result) => return reviews.reject_verification(id, result),
     };
     let response = sessions
-        .read_selected_application(&prior.worker, admitted.attempt.target.object_id)
+        .read_selected_application(&prior.worker, admitted.attempt.target.object_id, current)
         .await
         .map_err(|_| Unknown::ProviderUnavailable);
     if !request.matches_prior(database, &admitted.attempt.target, &prior) {
@@ -1262,7 +1274,18 @@ async fn confirm_prior_review(
         .as_ref()
         .filter(|prior| request.matches_prior(database, &target, prior))
         .ok_or_else(changed)?;
-    if prior.read(database).await? != pending.endpoint_host {
+    let current = || {
+        request.resolve(database, revision).as_ref().ok() == Some(&target)
+            && request.matches_prior(database, &target, prior)
+            && pending.check(&target, digest).is_ok()
+            && reviews.0.lock().is_ok_and(|state| {
+                state.revision == revision
+                    && state.prior.as_ref().is_some_and(|p| Arc::ptr_eq(p, prior))
+                    && state.pending.is_none()
+                    && state.in_flight.is_none()
+            })
+    };
+    if prior.read(database, current).await? != pending.endpoint_host {
         return Err(changed());
     }
     let mut state = reviews.0.lock().map_err(|_| changed())?;

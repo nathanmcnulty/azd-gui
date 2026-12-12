@@ -274,7 +274,12 @@ impl Transaction<'_> {
 
     async fn evidence(&self) -> Option<Value> {
         if !self.current()
-            || self.prior.read(self.database).await.ok()? != self.review.endpoint_host
+            || self
+                .prior
+                .read(self.database, || self.current())
+                .await
+                .ok()?
+                != self.review.endpoint_host
             || !self.current()
         {
             return None;
@@ -282,7 +287,7 @@ impl Transaction<'_> {
         let target = &self.review.binding.target;
         let response = self
             .sessions
-            .read_selected_application(&self.prior.worker, target.object_id)
+            .read_selected_application(&self.prior.worker, target.object_id, || self.current())
             .await
             .ok()?;
         let session = match (&self.review.authority, &response.authority) {

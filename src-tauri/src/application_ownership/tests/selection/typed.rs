@@ -133,7 +133,7 @@ fn typed_profile_and_independent_catalog_are_both_required() {
 }
 
 pub(crate) async fn exercise_typed(
-    start: impl AsyncFn(GraphBinding) -> GraphSessions,
+    start: impl AsyncFn(GraphBinding, crate::requirements::RequirementSnapshot) -> GraphSessions,
     reads: impl Fn() -> usize,
 ) {
     let (mut w, file, env) = setup();
@@ -144,7 +144,7 @@ pub(crate) async fn exercise_typed(
         initial.probe_uri,
         "https://graph.microsoft.com/v1.0/me?$select=id"
     );
-    w.fixture.state.graph_sessions = start(initial.clone()).await;
+    w.fixture.state.graph_sessions = start(initial.clone(), requirements(&w).unwrap()).await;
     let off = env.replace(ENABLED, "AZD_GUI_PIM_REVIEW_ENABLED=false\n");
     let base_reads = reads();
     let select = async |w: &Wizard| {
@@ -189,7 +189,7 @@ pub(crate) async fn exercise_typed(
     // A correctly rebound session must still reject a Graph object whose
     // returned appId differs from the independently saved client ID.
     w.fixture.state.graph_sessions.invalidate();
-    w.fixture.state.graph_sessions = start(binding(&w).unwrap()).await;
+    w.fixture.state.graph_sessions = start(binding(&w).unwrap(), requirements(&w).unwrap()).await;
     w.queue("ok");
     assert!(select(&w).await.is_err());
     assert_eq!(reads(), base_reads + 1);
@@ -208,7 +208,7 @@ pub(crate) async fn exercise_typed(
     fs::remove_file(checkpoint).unwrap();
     eprintln!("Verified worker refused disabled, malformed, conflicting and stale targets before ARM or application reads. Rebound worker rejected mismatched appId.");
     w.fixture.state.graph_sessions.invalidate();
-    w.fixture.state.graph_sessions = start(binding(&w).unwrap()).await;
+    w.fixture.state.graph_sessions = start(binding(&w).unwrap(), requirements(&w).unwrap()).await;
     let sessions = &w.fixture.state.graph_sessions;
     w.queue("principal");
     assert!(select(&w).await.is_err());
@@ -228,7 +228,8 @@ pub(crate) async fn exercise_typed(
     sessions.invalidate();
     for mode in ["pending", "held", "recovery", "success"] {
         fs::write(&file, &env).unwrap();
-        w.fixture.state.graph_sessions = start(binding(&w).unwrap()).await;
+        w.fixture.state.graph_sessions =
+            start(binding(&w).unwrap(), requirements(&w).unwrap()).await;
         let state = &w.fixture.state;
         let path = &w.fixture.project;
         w.queue("ok");
@@ -331,4 +332,247 @@ pub(crate) async fn exercise_typed(
         state.graph_sessions.invalidate();
         eprintln!("typed review {mode} passed");
     }
+}
+
+// Poll exactly once. The fake ARM response yields once and the worker
+// transport can be held independently. No sleeps or scheduler races.
+async fn suspended<F: std::future::Future>(mut f: std::pin::Pin<&mut F>) {
+    std::future::poll_fn(|cx| {
+        assert!(f.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await
+}
+
+pub(crate) async fn dispatch_case(
+    case: &str,
+    start: impl AsyncFn(
+        GraphBinding,
+        crate::requirements::RequirementSnapshot,
+    ) -> Arc<crate::graph_session::GraphWorker>,
+    counts: impl Fn() -> (usize, usize),
+) {
+    let (w, file, env) = setup();
+    let state = &w.fixture.state;
+    let path = &w.fixture.project;
+    let sessions = &state.graph_sessions;
+    let request = binding(&w).unwrap();
+    let worker = start(request.clone(), requirements(&w).unwrap()).await;
+    let ticket = sessions.begin(&request).unwrap();
+    sessions.install(ticket, worker.clone()).await.unwrap();
+    let drift = || fs::write(file.with_file_name("azd-pim-state.json"), b"{}").unwrap();
+    let off = env.replace(ENABLED, "AZD_GUI_PIM_REVIEW_ENABLED=false\n");
+    let baseline = counts();
+    assert_eq!(baseline, (1, 0));
+    match case {
+        "refresh" => {
+            for bad in [
+                env.clone(),
+                off,
+                env.replace(ENABLED, ""),
+                env.replace("=true", "=invalid"),
+                env.replace(APPLICATION, OTHER),
+            ] {
+                fs::write(&file, bad).unwrap();
+                crate::refresh_graph_connection(state, None, &mut [])
+                    .await
+                    .unwrap();
+                assert!(sessions.probe(&request).await.is_err());
+                assert_eq!(
+                    counts(),
+                    baseline,
+                    "generic refresh probed a saved-review worker"
+                );
+            }
+        }
+        "probe" => {
+            let held = worker.block_transport().await;
+            let selection = crate::requirements::RequirementSelection {
+                project_path: Some(path.clone()),
+                reviewed_contract_digest: None,
+                environment: "dev".into(),
+                environment_values: None,
+                target: None,
+            };
+            let mut probe =
+                std::pin::pin!(sessions.probe_selected(ticket, &worker, state, &selection));
+            suspended(probe.as_mut()).await;
+            fs::write(&file, &off).unwrap();
+            drop(held);
+            assert!(probe.await.is_err());
+            assert_eq!(counts(), baseline);
+        }
+        "arm" | "checkpoint" | "replacement" => {
+            let remaining = match case {
+                "arm" => 3,
+                "checkpoint" => 2,
+                _ => 1,
+            };
+            w.queue("ok");
+            let mut select = std::pin::pin!(w.select(sessions, Some(w.id.clone()), unexpected));
+            for _ in remaining..4 {
+                suspended(select.as_mut()).await;
+            }
+            assert_eq!(w.replies.lock().unwrap().len(), remaining);
+            let mut replacement = None;
+            match case {
+                "arm" => state.application_reviews.invalidate(),
+                "checkpoint" => drift(),
+                _ => {
+                    let next = start(request, requirements(&w).unwrap()).await;
+                    sessions.replace(next.clone()).await.unwrap();
+                    replacement = Some(next);
+                }
+            }
+            let before = counts();
+            assert_eq!(before, (if replacement.is_some() { 2 } else { 1 }, 0));
+            assert!(select.await.is_err());
+            assert_eq!(
+                w.replies.lock().unwrap().len(),
+                remaining,
+                "ARM after {case}"
+            );
+            assert_eq!(counts(), before);
+            if let Some(next) = replacement {
+                next.close().await;
+            }
+        }
+        "transport" | "queued-ticket" | "queued-checkpoint" => {
+            let held = worker.block_transport().await;
+            w.queue("ok");
+            let mut select = std::pin::pin!(w.select(sessions, Some(w.id.clone()), unexpected));
+            for remaining in (0..4).rev() {
+                suspended(select.as_mut()).await;
+                assert_eq!(w.replies.lock().unwrap().len(), remaining);
+            }
+            suspended(select.as_mut()).await;
+            match case {
+                "queued-ticket" => state.application_reviews.invalidate(),
+                "queued-checkpoint" => drift(),
+                _ => fs::write(&file, &off).unwrap(),
+            }
+            drop(held);
+            assert!(select.await.is_err());
+            assert_eq!(counts(), baseline, "application read after {case}");
+        }
+        "verify" | "confirm" => {
+            w.queue("ok");
+            assert!(w
+                .select(sessions, Some(w.id.clone()), |_| {
+                    w.queue("ok");
+                    true
+                })
+                .await
+                .unwrap());
+            let request = w.fixture.request();
+            let digest = if case == "confirm" {
+                w.queue("ok");
+                let Verification::Verified {
+                    verification_digest,
+                    ..
+                } = verify_registered(state, &request).await.unwrap()
+                else {
+                    panic!("expected verification")
+                };
+                Some(verification_digest)
+            } else {
+                None
+            };
+            let before = counts();
+            w.queue("ok");
+            let mut read = std::pin::pin!(async {
+                if let Some(digest) = digest {
+                    assert!(confirm_and_hold(state, &request, &digest).await.is_err());
+                } else {
+                    assert!(matches!(
+                        verify_registered(state, &request).await,
+                        Ok(Verification::Unknown { .. }) | Err(_)
+                    ));
+                }
+            });
+            suspended(read.as_mut()).await;
+            assert_eq!(w.replies.lock().unwrap().len(), 3);
+            state.application_reviews.invalidate();
+            read.await;
+            assert_eq!(
+                w.replies.lock().unwrap().len(),
+                3,
+                "ARM after {case} invalidation"
+            );
+            assert_eq!(counts(), before);
+        }
+        "save" => {
+            fs::write(Path::new(path).join("azure.yaml"), "name: fixture\n").unwrap();
+            w.queue("ok");
+            assert!(w
+                .select(sessions, Some(w.id.clone()), |_| {
+                    w.queue("ok");
+                    true
+                })
+                .await
+                .unwrap());
+            let before = counts();
+            let request = w.fixture.request();
+            let target = registered_target(&state.database, path, "dev").unwrap();
+            let binding = target.adoption_binding(path);
+            let op = Uuid::new_v4().to_string();
+            assert!(state
+                .database
+                .begin_adoption(&binding, None, &op, "absent", &"a".repeat(64))
+                .unwrap());
+            let prior = state
+                .application_reviews
+                .0
+                .lock()
+                .unwrap()
+                .prior
+                .clone()
+                .unwrap();
+            assert!(adoption::inspect_pending_application(state, path).is_some());
+            let revision = state
+                .database
+                .project_selection_revision(path)
+                .unwrap()
+                .unwrap();
+            crate::save_environment(
+                state,
+                path.clone(),
+                "dev".into(),
+                vec![crate::models::ProjectEnvironmentValueInput {
+                    name: review_profile::SWITCH.into(),
+                    value: "false".into(),
+                }],
+                None,
+                async |project: &Path, environment: &str, values: &[(String, String)]| {
+                    assert_eq!(project, Path::new(path));
+                    assert_eq!(environment, "dev");
+                    assert_eq!(
+                        values,
+                        &[(review_profile::SWITCH.to_owned(), "false".to_owned())]
+                    );
+                    assert!(!prior.worker.current(sessions));
+                    assert_eq!(
+                        state.database.project_selection_revision(path)?.unwrap(),
+                        revision + 1
+                    );
+                    w.empty();
+                    fs::write(&file, &off)?;
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), off);
+            assert!(verify_registered(state, &request).await.is_err());
+            assert!(adoption::inspect_pending_application(state, path).is_none());
+            let marker = state.database.adoption_status(&binding).unwrap().unwrap();
+            assert_eq!(marker.operation, op);
+            assert_eq!(marker.before.as_deref(), Some("absent"));
+            assert!(!file.with_file_name("azd-pim-state.json").exists());
+            assert_eq!(counts(), before);
+            eprintln!("GUI switch-off revoked the session and advanced revision before the azd writer. Unresolved marker retained.");
+        }
+        _ => unreachable!(),
+    }
+    worker.close().await;
 }
