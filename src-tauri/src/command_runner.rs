@@ -25,6 +25,8 @@ use tokio::{
 use uuid::Uuid;
 
 mod workflow_capture;
+#[cfg(test)]
+pub(crate) use workflow_capture::ArmReplies;
 pub(crate) use workflow_capture::PriorTarget;
 #[cfg(all(test, windows))]
 mod workflow_producer;

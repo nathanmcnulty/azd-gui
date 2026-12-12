@@ -519,9 +519,14 @@ async fn capture_arm(spec: CommandSpec) -> AppResult<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Saved constraints only. No read, review or adoption authority. This
-/// path does not consume an azd lifecycle locator.
+mod arm;
+#[cfg(test)]
+pub(crate) use arm::Replies as ArmReplies;
+
+/// Bound prior-deployment reads only. This path does not consume an azd
+/// lifecycle locator or authorize checkpoint changes.
 pub(crate) struct PriorTarget {
+    arm: arm::Lease,
     path: String,
     context: OperationEvidenceContext,
     workflow_id: String,
@@ -529,7 +534,7 @@ pub(crate) struct PriorTarget {
     application: (Uuid, Uuid),
     saved: SavedEnvironment,
     #[cfg(test)]
-    pub(crate) responses: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>>,
+    pub(crate) responses: ArmReplies,
 }
 
 impl PriorTarget {
@@ -537,9 +542,8 @@ impl PriorTarget {
         database: &Database,
         path: &str,
         context: OperationEvidenceContext,
-        #[cfg(test)] responses: std::sync::Arc<
-            std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
-        >,
+        worker: &crate::graph_session::ApplicationWorker,
+        #[cfg(test)] responses: ArmReplies,
     ) -> AppResult<Self> {
         let saved = saved_environment(database, path, &context).ok_or_else(invalid)?;
         let application = match saved.review {
@@ -554,7 +558,15 @@ impl PriorTarget {
         if !scoped_workflow_id(&workflow_id, &context) {
             return Err(invalid());
         }
+        let arm = arm::Lease::issue(
+            &context,
+            worker,
+            saved.review.is_some(),
+            #[cfg(test)]
+            &responses,
+        )?;
         Ok(Self {
+            arm,
             path: path.into(),
             context,
             workflow_id,
@@ -564,6 +576,10 @@ impl PriorTarget {
             #[cfg(test)]
             responses,
         })
+    }
+
+    pub(crate) fn while_authorized<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        self.arm.guard(action)
     }
 
     pub(crate) fn deployment_id(&self, input: &str) -> AppResult<String> {
@@ -597,7 +613,8 @@ impl PriorTarget {
         object: Uuid,
         client: Option<Uuid>,
     ) -> bool {
-        self.path == path
+        self.while_authorized(|| ()).is_some()
+            && self.path == path
             && self.context.environment == environment
             && self.application.0 == object
             && Some(self.application.1) == client
@@ -636,7 +653,8 @@ impl PriorTarget {
         let Some(now) = saved_environment(database, path, &self.context) else {
             return false;
         };
-        self.path == path
+        self.while_authorized(|| ()).is_some()
+            && self.path == path
             && self.context.environment == environment
             && self.application == pair
             && pair.0 == object
@@ -677,39 +695,77 @@ impl PriorTarget {
         {
             assert!(matches!(spec.executable, Executable::AzureCli));
             assert_eq!(spec.args[0], "rest");
-            let reply = {
-                let mut replies = self.responses.lock().unwrap();
-                let subscription = self.context.subscription_id.as_deref().unwrap();
-                assert_eq!(spec.args[6], subscription);
-                let (method, path) = match replies.len() {
-                    4 => (
-                        "GET",
-                        format!("/subscriptions/{subscription}?api-version=2022-12-01"),
-                    ),
-                    3 => ("GET", format!("{}?api-version=2025-04-01", _deployment)),
-                    2 => (
-                        "GET",
-                        format!("{}?api-version=2019-05-01", self.workflow_id),
-                    ),
-                    1 => (
-                        "POST",
-                        format!(
-                            "{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
-                            self.workflow_id
+            let reply = self
+                .arm
+                .dispatch(|program| {
+                    let mut replies = self.responses.try_lock().map_err(|_| invalid())?;
+                    let subscription = self.context.subscription_id.as_deref().unwrap();
+                    assert_eq!(spec.args[6], subscription);
+                    let (method, path) = match replies.len() {
+                        4 => (
+                            "GET",
+                            format!("/subscriptions/{subscription}?api-version=2022-12-01"),
                         ),
-                    ),
-                    _ => panic!("unexpected prior deployment request"),
-                };
-                assert_eq!(spec.args[2], method);
-                assert_eq!(spec.args[4], format!("https://management.azure.com{path}"));
-                replies.pop_front().ok_or_else(invalid)
-            };
+                        3 => ("GET", format!("{}?api-version=2025-04-01", _deployment)),
+                        2 => (
+                            "GET",
+                            format!("{}?api-version=2019-05-01", self.workflow_id),
+                        ),
+                        1 => (
+                            "POST",
+                            format!(
+                                "{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
+                                self.workflow_id
+                            ),
+                        ),
+                        _ => panic!("unexpected prior deployment request"),
+                    };
+                    assert_eq!(spec.args[2], method);
+                    assert_eq!(spec.args[4], format!("https://management.azure.com{path}"));
+                    if let Some(program) = program {
+                        // The pinned synthetic CLI accepts only the exact four
+                        // methods and projections, with an explicit subscription.
+                        let (verb, query) = program
+                            .lines()
+                            .nth(4 - replies.len())
+                            .and_then(|line| line.split_once('\t'))
+                            .ok_or_else(invalid)?;
+                        let url = format!("https://management.azure.com{path}");
+                        if spec.args
+                            != [
+                                "rest",
+                                "--method",
+                                verb,
+                                "--url",
+                                &url,
+                                "--subscription",
+                                subscription,
+                                "--output",
+                                "json",
+                                "--only-show-errors",
+                                "--query",
+                                query,
+                            ]
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                    replies.pop_front().ok_or_else(invalid)
+                })
+                .ok_or_else(invalid)??;
             // Let the offline caller suspend between actual request boundaries.
             tokio::task::yield_now().await;
-            reply
+            if !current() {
+                return Err(invalid());
+            }
+            self.while_authorized(|| reply).ok_or_else(invalid)
         }
         #[cfg(not(test))]
-        capture_arm(spec).await
+        {
+            // Never fall through to the generic PATH-based lifecycle runner.
+            let _ = spec;
+            Err(invalid())
+        }
     }
 
     pub(crate) async fn read(

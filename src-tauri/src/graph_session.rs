@@ -943,7 +943,10 @@ impl Registry {
 
 /// Snapshot of an already approved worker for a native selector. It cannot
 /// substitute for the lease returned by a successful application read.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct ApplicationWorker {
+    #[cfg(test)]
+    registry: Weak<Mutex<Registry>>,
     generation: Uuid,
     worker: Weak<GraphWorker>,
     pub(crate) binding: GraphBinding,
@@ -951,6 +954,40 @@ pub(crate) struct ApplicationWorker {
 }
 
 impl ApplicationWorker {
+    #[cfg(test)]
+    pub(crate) fn is_saved_review(&self) -> bool {
+        self.worker.upgrade().is_some_and(|w| w.saved_review)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn while_arm_user<T>(
+        &self,
+        tenant: &str,
+        account: &str,
+        subject: &str,
+        dispatch: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let registry = self.registry.upgrade()?;
+        let registry = registry.try_lock().ok()?;
+        let worker = registry.worker.as_ref()?;
+        if registry.generation != self.generation
+            || !self.worker.ptr_eq(&Arc::downgrade(worker))
+            || !worker.saved_review
+            || worker.binding != self.binding
+        {
+            return None;
+        }
+        let observed = worker.process_evidence().ok()?;
+        let context = observed.context;
+        (observed.active
+            && context.verification_reads > 0
+            && context.tenant_id == tenant
+            && context.account == account
+            && context.principal_fingerprint.as_ref() == Some(&self.operator)
+            && context.review_subject.is_some_and(|s| s.0 == subject))
+        .then(dispatch)
+    }
+
     pub(crate) fn current(&self, sessions: &GraphSessions) -> bool {
         self.worker.upgrade().is_some_and(|worker| {
             sessions.ensure_current(self.generation, &worker).is_ok()
@@ -1379,6 +1416,8 @@ impl GraphSessions {
             })
             .ok_or_else(unavailable)?;
         Ok(ApplicationWorker {
+            #[cfg(test)]
+            registry: Arc::downgrade(&self.current),
             binding,
             operator,
             generation: registry.generation,
@@ -1923,8 +1962,19 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "synthetic exclusive ARM provider and offline Graph worker"]
+    async fn typed_arm_lease_rejects_untrusted_or_replaced_context() {
+        dispatch_fixture("arm-lease").await;
+        dispatch_fixture("arm-foreign-worker").await;
+    }
+
+    #[cfg(target_os = "linux")]
     async fn dispatch_fixture(case: &str) {
         let fixture = Fixture::new();
+        if case == "arm-foreign-worker" {
+            fixture.control("otherReviewUser", 0);
+        }
         std::fs::write(
             fixture.root.path().join("application.json"),
             crate::application_ownership::tests::application_body().to_string(),

@@ -147,6 +147,13 @@ impl Checkpoint for Offline<'_> {
             decision.workflow_principal_id.to_string()
         );
         assert_eq!(evidence["workflow"]["id"], decision.workflow_resource_id);
+        if self.scenario == "arm-final" {
+            self.prior.responses.change("config");
+            assert!(!recheck(decision));
+            assert!(!recheck(decision));
+            assert!(!path.exists());
+            return Some(Response::FailedBeforeCommit {});
+        }
         if self.scenario == "wrong-decision" {
             let mut other = decision.clone();
             other.environment = "other".into();
@@ -443,8 +450,8 @@ pub(in crate::application_ownership) async fn exercise(
         ("decline" | "wrong-decision", Outcome::Declined)
         | (
             "dispatch-swap" | "busy" | "expired" | "pending" | "resolved" | "mark-failed"
-            | "state-drift" | "arm-drift" | "graph-drift" | "failed-before" | "size-over"
-            | "size-unicode",
+            | "state-drift" | "arm-drift" | "graph-drift" | "arm-final" | "failed-before"
+            | "size-over" | "size-unicode",
             Outcome::FailedBeforeCommit,
         )
         | (

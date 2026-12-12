@@ -37,6 +37,8 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
     private string? lastToken;
     private string? lastProbeToken;
     private int tokenGeneration;
+    private string ReviewId => Control.Mode == "otherReviewUser"
+        ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : "abababab-abab-4bab-8bab-abababababab";
     internal Control Control => JsonSerializer.Deserialize<Control>(File.ReadAllText(controlFile), Bootstrap.JsonOptions)!;
     public string ClientId => Control.Mode == "client" ? "44444444-4444-4444-8444-444444444444" : options.ClientId;
     internal void Log(object value) => File.AppendAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "calls.jsonl"), JsonSerializer.Serialize(value) + "\n");
@@ -84,7 +86,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         if (control.Mode == "resource") grants = ["https://graph.microsoft.us/Directory.Read.All"];
         lastToken = "offline-only-token-" + owner + "-" + (++tokenGeneration);
         var unique = options.ProbeUri == "https://graph.microsoft.com/v1.0/me?$select=id"
-            ? "abababab-abab-4bab-8bab-abababababab" : "synthetic-user";
+            ? ReviewId : "synthetic-user";
         return new AuthenticationResult(lastToken, false, control.Mode == "object" ? "different-user-object" : unique, DateTimeOffset.UtcNow.AddMinutes(control.Mode == "cached" ? -1 : 10),
             DateTimeOffset.UtcNow.AddMinutes(10), control.Mode == "tenant" ? "33333333-3333-4333-8333-333333333333" : options.TenantId,
             control.Mode == "appOnly" ? null! : actual, "", grants, Guid.NewGuid(), null!, "Bearer");
@@ -130,7 +132,9 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         {
             var path = Path.Combine(Path.GetDirectoryName(controlFile)!, "me.json");
             var bytes = File.Exists(path) ? File.ReadAllBytes(path) :
-                "{\"@odata.context\":\"https://graph.microsoft.com/v1.0/$metadata#users(id)/$entity\",\"id\":\"abababab-abab-4bab-8bab-abababababab\"}"u8.ToArray();
+                JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> {
+                    ["@odata.context"] = "https://graph.microsoft.com/v1.0/$metadata#users(id)/$entity", ["id"] = ReviewId
+                });
             response.Content = new StreamContent(new NonSeekableBody(bytes));
         }
         if (control.Mode is "pim" or "pilot")
