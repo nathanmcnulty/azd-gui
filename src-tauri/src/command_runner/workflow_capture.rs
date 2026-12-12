@@ -399,7 +399,10 @@ where
     );
     // The ARM action reads the existing trigger metadata. Project the unsigned
     // base path so the GUI never receives the signed URL or its SAS queries.
-    let read = arm_read("POST", &subscription, &url, "{basePath:basePath}");
+    // Azure CLI applies the projection after it receives the HTTP body.
+    // Override file logging for this child even when the user's config enables it.
+    let read = arm_read("POST", &subscription, &url, "{basePath:basePath}")
+        .env("AZURE_LOGGING_ENABLE_LOG_FILE", "false");
     read.validate().map_err(|_| invalid())?;
     let hostname = callback_hostname(&query(read).await?)?;
     Ok(Observation {

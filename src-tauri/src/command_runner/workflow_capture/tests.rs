@@ -393,6 +393,11 @@ async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow()
         ]
     );
 
+    assert_eq!(
+        callback.environment,
+        [("AZURE_LOGGING_ENABLE_LOG_FILE".into(), "false".into())]
+    );
+
     let (result, calls) = query(
         arm_result(&WORKFLOW.replace("rg-fixture", "rg-foreign")),
         projected_callback("example.logic.azure.com"),

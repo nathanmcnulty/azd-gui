@@ -126,8 +126,9 @@ identifiers that the Windows Azure CLI wrapper cannot pass safely. Both requests
 and the deployment query returns only the deployment ID, status and workflow
 output. Before starting the reviewed hook, the native reader obtains the
 existing workflow trigger's hostname from ARM's `listCallbackUrl` metadata
-action. The CLI projects `basePath` alone, and the native reader validates the
-unsigned HTTPS path and retains only the DNS hostname. The later hook
+action. The CLI projects `basePath` alone and disables file logging for that
+child. The native reader validates the unsigned HTTPS path and retains only
+the DNS hostname. The later hook
 observation must agree on both the workflow ID and hostname. The coordinator
 still needs to retain the private locator when it starts azd, present
 verification for explicit adoption at the pre-hook boundary, and dispatch the
