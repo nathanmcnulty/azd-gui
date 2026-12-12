@@ -83,7 +83,9 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         if (control.Mode == "unrequestedApplicationGrant") grants.Add("Application.Read.All");
         if (control.Mode == "resource") grants = ["https://graph.microsoft.us/Directory.Read.All"];
         lastToken = "offline-only-token-" + owner + "-" + (++tokenGeneration);
-        return new AuthenticationResult(lastToken, false, control.Mode == "object" ? "different-user-object" : "synthetic-user", DateTimeOffset.UtcNow.AddMinutes(control.Mode == "cached" ? -1 : 10),
+        var unique = options.ProbeUri == "https://graph.microsoft.com/v1.0/me?$select=id"
+            ? "abababab-abab-4bab-8bab-abababababab" : "synthetic-user";
+        return new AuthenticationResult(lastToken, false, control.Mode == "object" ? "different-user-object" : unique, DateTimeOffset.UtcNow.AddMinutes(control.Mode == "cached" ? -1 : 10),
             DateTimeOffset.UtcNow.AddMinutes(10), control.Mode == "tenant" ? "33333333-3333-4333-8333-333333333333" : options.TenantId,
             control.Mode == "appOnly" ? null! : actual, "", grants, Guid.NewGuid(), null!, "Bearer");
     }
@@ -124,6 +126,13 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         var response = new HttpResponseMessage(control.ResponseStatus != 200 ? (HttpStatusCode)control.ResponseStatus : control.Mode == "denied" ? HttpStatusCode.Forbidden : control.Mode == "redirect" ? HttpStatusCode.Found : HttpStatusCode.OK);
         if (response.IsSuccessStatusCode && request.RequestUri.AbsoluteUri == options.ProbeUri)
             lastProbeToken = request.Headers.Authorization!.Parameter;
+        if (options.ProbeUri == "https://graph.microsoft.com/v1.0/me?$select=id")
+        {
+            var path = Path.Combine(Path.GetDirectoryName(controlFile)!, "me.json");
+            var bytes = File.Exists(path) ? File.ReadAllBytes(path) :
+                "{\"@odata.context\":\"https://graph.microsoft.com/v1.0/$metadata#users(id)/$entity\",\"id\":\"abababab-abab-4bab-8bab-abababababab\"}"u8.ToArray();
+            response.Content = new StreamContent(new NonSeekableBody(bytes));
+        }
         if (control.Mode is "pim" or "pilot")
         {
             var fixtures = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "responses.json")))!;

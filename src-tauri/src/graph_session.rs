@@ -149,6 +149,16 @@ impl GraphBinding {
     }
 }
 
+// Private worker RPC only. Never export this cross-provider comparison key.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+struct ReviewSubject(String);
+
+impl std::fmt::Debug for ReviewSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private subject]")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ContextEvidence {
@@ -162,6 +172,8 @@ pub(crate) struct ContextEvidence {
     environment: String,
     #[serde(default)]
     principal_fingerprint: Option<String>,
+    #[serde(default, skip_serializing)]
+    review_subject: Option<ReviewSubject>,
     #[serde(default)]
     verification_reads: u32,
     #[serde(default)]
@@ -545,8 +557,11 @@ impl GraphWorker {
         }
         transport.sequence += 1;
         let sequence = transport.sequence;
-        let request = serde_json::json!({"action":action,"sequence":sequence,"sessionId":self.session_id,
+        let mut request = serde_json::json!({"action":action,"sequence":sequence,"sessionId":self.session_id,
             "requirementsDigest":self.binding.requirements_digest,"binding":self.binding,"allowInteractive":allow_interactive,"parameters":parameters});
+        if action == "initialize" && self.saved_review {
+            request["binding"]["savedReview"] = true.into();
+        }
         let mut bytes = serde_json::to_vec(&request)?;
         bytes.push(b'\n');
         // Only an admitted PIM planner/catalog RPC counts. Waiting on the transport mutex,
@@ -703,7 +718,17 @@ impl GraphWorker {
                 .evidence
                 .as_ref()
                 .ok_or_else(|| invalid("Graph context evidence absent."))?;
-            if evidence.account != self.binding.account
+            let needs_subject = self.saved_review && action != "authenticate";
+            if needs_subject != evidence.review_subject.is_some()
+                || evidence.review_subject.as_ref().is_some_and(|s| {
+                    evidence.verification_reads == 0
+                        || s.0.len() != 64
+                        || !s
+                            .0
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+                || evidence.account != self.binding.account
                 || evidence.auth_type != "Delegated"
                 || evidence.context_scope != "Process"
                 || evidence.environment != "Global"
@@ -749,7 +774,9 @@ impl GraphWorker {
             return Err(invalid("Invalid PIM execution evidence."));
         }
         if let Some(previous) = observed.as_ref() {
-            if evidence.principal_fingerprint != previous.principal_fingerprint
+            if (previous.review_subject.is_some()
+                && previous.review_subject != evidence.review_subject)
+                || evidence.principal_fingerprint != previous.principal_fingerprint
                 || evidence.scopes.len() != previous.scopes.len()
                 || evidence
                     .scopes
@@ -1764,6 +1791,96 @@ mod tests {
             .await
             .expect("fake protected operation did not start");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline verified /me response and synthetic authentication"]
+    async fn typed_subject_rejects_ambiguous_foreign_and_oversized_me() {
+        let (binding, snapshot) =
+            crate::application_ownership::tests::selection::typed::probe_inputs();
+        let id = "abababab-abab-4bab-8bab-abababababab";
+        let valid = json!({"id":id}).to_string();
+        for body in [
+            "{}".into(),
+            json!({"id":Uuid::nil()}).to_string(),
+            json!({"id":APPLICATION_OBJECT}).to_string(),
+            json!({"id":id,"Id":id}).to_string(),
+            format!(r#"{{"id":"{id}","id":"{id}"}}"#),
+            json!({"id":id,"@odata.type":"#microsoft.graph.servicePrincipal"}).to_string(),
+            format!("{valid}{}", " ".repeat(4097 - valid.len())),
+        ] {
+            let f = Fixture::new();
+            std::fs::write(f.root.path().join("me.json"), body).unwrap();
+            let worker = GraphWorker::spawn_scoped(
+                binding.clone(),
+                Some(&f.root.path().join("Fake.Graph.psm1")),
+                Some(&snapshot),
+            )
+            .await
+            .unwrap();
+            worker.authenticate().await.unwrap();
+            assert!(
+                worker.checked_probe(|| Ok(())).await.is_err(),
+                "invalid subject accepted"
+            );
+            assert!(!worker.process_evidence().unwrap().active);
+            assert_eq!(
+                f.calls()
+                    .iter()
+                    .filter(|v| v["kind"] == "protected-read-start")
+                    .count(),
+                1
+            );
+            assert!(!f.calls().iter().any(|v| v["kind"] == "application-read"));
+            worker.close().await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline owned adapter with synthetic /me body"]
+    async fn typed_subject_is_private_and_legacy_me_remains_status_only() {
+        let (binding, snapshot) =
+            crate::application_ownership::tests::selection::typed::probe_inputs();
+        let f = Fixture::new();
+        let module = f.root.path().join("Fake.Graph.psm1");
+        let raw = "abababab-abab-4bab-8bab-abababababab";
+        let digest = "55347dbc0fc6b75c423a8a07c3a8295a1328a90d0b99660e6d23eabe3883faf8";
+        let mut body = json!({"id":raw}).to_string().into_bytes();
+        body.resize(4096, b' ');
+        std::fs::write(f.root.path().join("me.json"), body).unwrap();
+        let worker = GraphWorker::spawn_scoped(binding.clone(), Some(&module), Some(&snapshot))
+            .await
+            .unwrap();
+        worker.authenticate().await.unwrap();
+        let evidence = worker.checked_probe(|| Ok(())).await.unwrap();
+        assert_eq!(evidence.review_subject.as_ref().unwrap().0, digest);
+        let process = worker.process_evidence().unwrap();
+        for text in [
+            serde_json::to_string(&process).unwrap(),
+            format!("{process:?}"),
+            json!(f.calls()).to_string(),
+        ] {
+            assert!(
+                !text.contains(raw) && !text.contains(digest) && !text.contains("reviewSubject")
+            );
+        }
+        assert_eq!(
+            f.calls()
+                .iter()
+                .filter(|v| v["kind"] == "protected-read-start")
+                .count(),
+            1
+        );
+        worker.close().await;
+        std::fs::write(f.root.path().join("me.json"), b"{}").unwrap();
+        let legacy = GraphWorker::spawn_with_module(binding, Some(&module))
+            .await
+            .unwrap();
+        legacy.authenticate().await.unwrap();
+        assert!(legacy.probe().await.unwrap().review_subject.is_none());
+        legacy.close().await;
     }
 
     #[cfg(target_os = "linux")]

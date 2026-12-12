@@ -47,6 +47,11 @@ fn binding(w: &Wizard) -> AppResult<GraphBinding> {
     )
 }
 
+pub(crate) fn probe_inputs() -> (GraphBinding, crate::requirements::RequirementSnapshot) {
+    let (w, _, _) = setup();
+    (binding(&w).unwrap(), requirements(&w).unwrap())
+}
+
 #[test]
 fn typed_profile_and_independent_catalog_are_both_required() {
     let raw: Value = serde_json::from_str(include_str!(
