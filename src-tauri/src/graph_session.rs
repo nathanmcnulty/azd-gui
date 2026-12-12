@@ -417,7 +417,7 @@ impl GraphWorker {
         Ok(worker)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) async fn block_transport(&self) -> impl Drop + '_ {
         self.transport.lock().await
     }
