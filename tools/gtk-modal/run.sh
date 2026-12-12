@@ -23,13 +23,20 @@ import sys
 
 work = Path(sys.argv[1])
 libs = {"gtk": set(), "tokio": set()}
+search = []
 for line in (work / "artifacts.jsonl").read_text().splitlines():
     item = json.loads(line)
+    if item["reason"] == "build-script-executed":
+        search.extend(p for p in item["linked_paths"] if p.startswith("native="))
     if item["reason"] != "compiler-artifact":
         continue
+    # Cargo 1.100 can place each dependency in a separate output directory.
+    # Include transitive Rust libraries and proc macros from this build only.
+    files = [Path(f) for f in item["filenames"]]
+    search.extend(f"dependency={f.parent}" for f in files if f.suffix in (".rlib", ".so"))
     name = item["target"]["name"]
     if name in libs:
-        libs[name].update(Path(f) for f in item["filenames"] if f.endswith(".rlib"))
+        libs[name].update(f for f in files if f.suffix == ".rlib")
 
 args = ["rustc", "--edition=2021", "-Dwarnings", "tools/gtk-modal/main.rs", "-o", work / "probe"]
 for name, paths in libs.items():
@@ -37,7 +44,9 @@ for name, paths in libs.items():
         sys.exit(f"Expected one test library for {name}, got {paths}")
     lib, = paths
     print(f"Using {lib}", flush=True)
-    args.extend(["--extern", f"{name}={lib}", "-L", f"dependency={lib.parent}"])
+    args.extend(["--extern", f"{name}={lib}"])
+for path in dict.fromkeys(search):
+    args.extend(["-L", path])
 subprocess.run(args, check=True)
 PY
 
