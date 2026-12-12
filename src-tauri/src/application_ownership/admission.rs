@@ -184,6 +184,8 @@ impl<'a> Ticket<'a> {
                     }
                     state.invalidate();
                     state.prior = Some(prior.clone());
+                    #[cfg(all(test, target_os = "linux"))]
+                    prior.responses.assert_provider_locked_during_install();
                     Ok(match target.reviewable() {
                         Ok(target) => SelectionResult::Review {
                             context: Box::new(ReviewContext::new(target, state.revision)),

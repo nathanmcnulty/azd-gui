@@ -115,6 +115,21 @@ mod offline {
         }
 
         #[cfg(target_os = "linux")]
+        pub(crate) fn assert_provider_locked_during_install(&self) {
+            if let Some(provider) = &self.provider {
+                // A check before installation would already have released this
+                // mutex, leaving a window for the issuer to revoke the lease.
+                assert!(
+                    matches!(
+                        provider.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ),
+                    "ARM provider lease must cover selection installation"
+                );
+            }
+        }
+
+        #[cfg(target_os = "linux")]
         pub(crate) fn change(&self, fault: &str) {
             let mut p = self.provider.as_ref().unwrap().lock().unwrap();
             match fault {
