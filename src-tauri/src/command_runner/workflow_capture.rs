@@ -183,6 +183,7 @@ pub(super) struct VerifiedCapture {
     deployment_id: String,
     workflow: Observation,
     approved_application: Option<(Uuid, Uuid)>,
+    approval: Option<AdoptionApproval>,
 }
 
 // Validate before constructing an ARM request. This is a resource ID path,
@@ -498,7 +499,24 @@ impl PreparedCapture {
             deployment_id: self.deployment_id,
             workflow,
             approved_application: None,
+            approval: None,
         })
+    }
+}
+
+impl VerifiedCapture {
+    pub(super) fn while_approved<T>(&self, launch: impl FnOnce() -> T) -> AppResult<T> {
+        if let Some(approval) = &self.approval {
+            return approval.while_current(launch).ok_or_else(|| {
+                AppError::Invalid("The approved application operator session changed.".into())
+            });
+        }
+        #[cfg(all(test, windows))]
+        {
+            return Ok(launch());
+        }
+        #[cfg(not(all(test, windows)))]
+        Err(invalid())
     }
 }
 
@@ -686,6 +704,7 @@ impl Capture {
     pub(super) async fn authorize(
         &mut self,
         verified: &mut VerifiedCapture,
+        spec: &mut CommandSpec,
         operation_id: &str,
         persistence: &OperationPersistence,
     ) -> AppResult<()> {
@@ -716,7 +735,9 @@ impl Capture {
             &persistence.project_path,
             &context.environment,
         )?;
-        if verified.saved.inputs.application_object_id != Some(approved.0)
+        if verified.saved.workflow_resource_id.as_deref()
+            != Some(verified.workflow.workflow_resource_id.as_str())
+            || verified.saved.inputs.application_object_id != Some(approved.0)
             || verified
                 .saved
                 .inputs
@@ -727,7 +748,30 @@ impl Capture {
         {
             return Err(invalid());
         }
+        for (key, value) in [
+            (WORKFLOW_ID, verified.workflow.workflow_resource_id.clone()),
+            (APPLICATION_OBJECT_ID, approved.0.to_string()),
+            (APPLICATION_CLIENT_ID, approved.1.to_string()),
+            (
+                "AZURE_TENANT_ID",
+                context.tenant_id.clone().ok_or_else(invalid)?,
+            ),
+            (
+                "AZURE_SUBSCRIPTION_ID",
+                context.subscription_id.clone().ok_or_else(invalid)?,
+            ),
+            (
+                "AZURE_RESOURCE_GROUP",
+                context.resource_group.clone().ok_or_else(invalid)?,
+            ),
+            ("AZURE_ENV_NAME", context.environment.clone()),
+        ] {
+            spec.environment
+                .retain(|(existing, _)| !existing.eq_ignore_ascii_case(key));
+            spec.environment.push((key.into(), value));
+        }
         verified.approved_application = Some(approved);
+        verified.approval = Some(approval);
         Ok(())
     }
 

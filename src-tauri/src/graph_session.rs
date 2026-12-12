@@ -10,7 +10,7 @@ use std::{
     process::Stdio,
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
     time::{Duration, Instant},
 };
@@ -853,9 +853,47 @@ impl Registry {
     }
 }
 
+/// Opaque lease on the worker that provided the application review.
+pub(crate) struct AdoptionSession {
+    registry: Weak<Mutex<Registry>>,
+    generation: Uuid,
+    worker: Weak<GraphWorker>,
+}
+
+impl AdoptionSession {
+    pub(crate) fn while_current<T>(
+        &self,
+        tenant: Uuid,
+        operator: &str,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let registry = self.registry.upgrade()?;
+        let registry = registry.lock().ok()?;
+        let worker = self.worker.upgrade()?;
+        if registry.generation != self.generation
+            || !registry
+                .worker
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &worker))
+        {
+            return None;
+        }
+        let observed = worker.process_evidence().ok()?;
+        if !observed.active
+            || observed.context.verification_reads == 0
+            || Uuid::parse_str(&observed.context.tenant_id).ok() != Some(tenant)
+            || observed.context.principal_fingerprint.as_deref() != Some(operator)
+        {
+            return None;
+        }
+        // Session replacement uses this same registry lock.
+        Some(action())
+    }
+}
+
 #[derive(Default)]
 pub struct GraphSessions {
-    current: Mutex<Registry>,
+    current: Arc<Mutex<Registry>>,
     last_pim_failure: Mutex<Option<(String, ProcessEvidence)>>,
 }
 
@@ -1167,6 +1205,28 @@ impl GraphSessions {
                 registry.revoke();
             }
         }
+    }
+
+    /// Capture before reading the application, then retain for native consent.
+    #[allow(dead_code)]
+    pub(crate) fn capture_adoption_session(
+        &self,
+        binding: &GraphBinding,
+    ) -> AppResult<AdoptionSession> {
+        let registry = self
+            .current
+            .lock()
+            .map_err(|_| invalid("Graph sessions unavailable."))?;
+        let worker = registry
+            .worker
+            .as_ref()
+            .filter(|worker| &worker.binding == binding)
+            .ok_or_else(|| invalid("No owned Graph session for this application review."))?;
+        Ok(AdoptionSession {
+            registry: Arc::downgrade(&self.current),
+            generation: registry.generation,
+            worker: Arc::downgrade(worker),
+        })
     }
 
     /// Use the already admitted worker and its most recent verified credential.
@@ -1528,6 +1588,12 @@ mod tests {
 
             let sessions = GraphSessions::default();
             sessions.replace(worker.clone()).await.unwrap();
+            let lease = sessions.capture_adoption_session(&worker.binding).unwrap();
+            let tenant = Uuid::parse_str(APPLICATION_TENANT).unwrap();
+            assert_eq!(lease.while_current(tenant, &operator, || true), Some(true));
+            assert!(lease
+                .while_current(Uuid::nil(), &operator, || true)
+                .is_none());
             let object = Uuid::parse_str(APPLICATION_OBJECT).unwrap();
             let mut foreign = worker.binding.clone();
             foreign.tenant_id = "44444444-4444-4444-8444-444444444444".into();
@@ -1582,6 +1648,8 @@ mod tests {
             assert_eq!(read["method"], "GET");
             assert_eq!(read["uri"], APPLICATION_URI);
             assert!(calls.iter().all(|call| call["pid"] == worker.pid));
+            sessions.invalidate();
+            assert!(lease.while_current(tenant, &operator, || true).is_none());
             worker.close().await;
         }
     }

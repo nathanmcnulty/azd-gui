@@ -1028,7 +1028,7 @@ fn spawn_native_operation(
                 _ = &mut cancel_receiver => None,
                 result = async {
                     let mut verified = prepared.verify(persistence).await?;
-                    capture.authorize(&mut verified, &operation_id, persistence).await?;
+                    capture.authorize(&mut verified, &mut spec, &operation_id, persistence).await?;
                     Ok::<_, AppError>(verified)
                 } => Some(result),
             };
@@ -1083,8 +1083,12 @@ fn spawn_native_operation(
             }
         };
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let spawn = if captures_workflow {
-            operations.spawn_reviewed_if_reserved(&operation_id, || command.spawn())
+        let spawn = if let Some((_, verified)) = &workflow {
+            operations
+                .spawn_reviewed_if_reserved(&operation_id, || {
+                    verified.while_approved(|| command.spawn())
+                })
+                .and_then(Option::transpose)
         } else {
             Ok(Some(command.spawn()))
         };

@@ -810,8 +810,28 @@ pub struct ReviewReceipt {
 
 /// Native-only authorization consumed by the one selected operation.
 /// The serialized review decision never contains this authority.
+pub(crate) enum AdoptionAuthority {
+    #[allow(dead_code)]
+    OwnedGraph(crate::graph_session::AdoptionSession),
+    #[cfg(all(test, windows))]
+    OfflineFixture,
+}
+
+impl AdoptionAuthority {
+    fn while_current<T>(&self, binding: &Binding, action: impl FnOnce() -> T) -> Option<T> {
+        match self {
+            Self::OwnedGraph(session) => {
+                session.while_current(binding.target.tenant_id, &binding.operator_digest, action)
+            }
+            #[cfg(all(test, windows))]
+            Self::OfflineFixture => Some(action()),
+        }
+    }
+}
+
 pub(crate) struct AdoptionApproval {
     review: ReviewReceipt,
+    authority: AdoptionAuthority,
     operation_id: String,
     workflow_resource_id: String,
 }
@@ -824,12 +844,15 @@ impl ReviewReceipt {
         self,
         operation_id: &str,
         workflow_resource_id: &str,
+        authority: AdoptionAuthority,
         confirm: impl FnOnce(&Self) -> bool,
     ) -> AppResult<AdoptionApproval> {
         if uuid(operation_id).is_none()
             || self.issued.elapsed() >= REVIEW_LIFETIME
+            || authority.while_current(&self.binding, || ()).is_none()
             || !confirm(&self)
             || self.issued.elapsed() >= REVIEW_LIFETIME
+            || authority.while_current(&self.binding, || ()).is_none()
         {
             return Err(invalid(
                 "Application adoption needs a current native approval.",
@@ -837,6 +860,7 @@ impl ReviewReceipt {
         }
         Ok(AdoptionApproval {
             review: self,
+            authority,
             operation_id: operation_id.into(),
             workflow_resource_id: workflow_resource_id.into(),
         })
@@ -844,8 +868,12 @@ impl ReviewReceipt {
 }
 
 impl AdoptionApproval {
+    pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        self.authority.while_current(&self.review.binding, action)
+    }
+
     pub(crate) fn admit(
-        self,
+        &self,
         operation_id: &str,
         workflow_resource_id: &str,
         hostname: &str,
@@ -857,6 +885,7 @@ impl AdoptionApproval {
             || self.workflow_resource_id != workflow_resource_id
             || self.review.endpoint_host != hostname
             || self.review.issued.elapsed() >= REVIEW_LIFETIME
+            || self.while_current(|| ()).is_none()
             || registered_target(database, project_path, environment)? != self.review.binding.target
         {
             return Err(invalid(
@@ -1097,7 +1126,12 @@ pub(crate) mod tests {
         };
         reviews
             .confirm(|_| Ok(target), &transport, &verification_digest)?
-            .approve_adoption(operation_id, workflow_resource_id, |_| true)
+            .approve_adoption(
+                operation_id,
+                workflow_resource_id,
+                AdoptionAuthority::OfflineFixture,
+                |_| true,
+            )
     }
 
     struct Scripted {

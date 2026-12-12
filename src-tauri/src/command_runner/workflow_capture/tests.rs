@@ -650,9 +650,25 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
 
 #[tokio::test]
 async fn reviewed_adoption_waits_for_exact_native_approval_before_starting_the_hook() {
-    for scenario in ["approved", "declined", "wrong-operation", "changed-target"] {
+    for scenario in [
+        "approved",
+        "declined",
+        "wrong-operation",
+        "changed-target",
+        "foreign-workflow",
+    ] {
         let fixture = Fixture::new();
-        let (mut candidate, receiver) = capture(&fixture, EMIT);
+        if scenario == "foreign-workflow" {
+            let foreign = fs::read_to_string(fixture.saved())
+                .unwrap()
+                .replace("pim-revoke-sessions-example", "pim-revoke-sessions-other");
+            fs::write(fixture.saved(), foreign).unwrap();
+        }
+        let script = format!(
+            "if ($env:{WORKFLOW_ID} -cne '{}' -or $env:{APPLICATION_OBJECT_ID} -cne '{APP_OBJECT}' -or $env:{APPLICATION_CLIENT_ID} -cne '{APP_CLIENT}') {{ exit 19 }}; {EMIT}",
+            WORKFLOW.to_ascii_lowercase()
+        );
+        let (mut candidate, receiver) = capture(&fixture, script);
         let (target, ready) = oneshot::channel();
         let (decision, approval) = oneshot::channel();
         candidate.admission = Some(HookAdmission::ApprovedAdoption {
