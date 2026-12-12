@@ -959,7 +959,7 @@ enum OperationLaunch {
     Command(CommandSpec),
     // The pinned producer still requires a native-owned deployment handoff.
     #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-    ReviewedWorkflow(workflow_capture::Capture),
+    ReviewedWorkflow(Box<workflow_capture::Capture>),
 }
 
 pub fn spawn_operation(

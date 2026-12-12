@@ -124,7 +124,7 @@ impl Fixture {
             events,
             self.operations.clone(),
             "up".into(),
-            OperationLaunch::ReviewedWorkflow(capture),
+            OperationLaunch::ReviewedWorkflow(Box::new(capture)),
             Some(self.persistence()),
         )
     }
