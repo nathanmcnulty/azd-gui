@@ -591,6 +591,69 @@ pub(crate) async fn host_flow(sessions: GraphSessions) {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) async fn missing_provision(sessions: GraphSessions) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = Wizard::new();
+    w.fixture.state.graph_sessions = sessions;
+    let state = &w.fixture.state;
+    let project = Path::new(&w.fixture.project);
+    let db = w.fixture._root.path().join("test.sqlite");
+    for dir in [".azure", ".azure/dev"] {
+        fs::set_permissions(project.join(dir), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let initial = adoption::tests::setup("existing", &db, project, TENANT);
+    w.queue("ok");
+    assert!(matches!(
+        admission::choose_registered(
+            state,
+            &w.fixture.project,
+            async || Some(w.id.clone()),
+            async |_| {
+                w.queue("ok");
+                true
+            },
+            w.replies.clone(),
+        )
+        .await
+        .unwrap(),
+        admission::SelectionResult::Review { .. }
+    ));
+    let request = w.fixture.request();
+    w.queue("ok");
+    let Verification::Verified {
+        verification_digest,
+        ..
+    } = verify_registered(state, &request).await.unwrap()
+    else {
+        panic!("expected a verified application")
+    };
+    w.queue("ok");
+    let public = confirm_and_hold(state, &request, &verification_digest)
+        .await
+        .unwrap();
+
+    // Supply valid ARM replies so missing evidence cannot mask an unintended transaction.
+    w.queue("ok");
+    let replies = w.replies.lock().unwrap().clone();
+    adoption::tests::missing_provision(
+        state,
+        &request,
+        public["receiptDigest"].as_str().unwrap(),
+        &db,
+        &initial,
+    )
+    .await;
+    assert_eq!(*w.replies.lock().unwrap(), replies);
+    assert!(state
+        .database
+        .operation_history(&w.fixture.project)
+        .unwrap()
+        .is_empty());
+    assert!(!project.join("reports").exists());
+    state.graph_sessions.invalidate();
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) async fn selection_lifetime(sessions: GraphSessions) {
     use tokio::sync::oneshot;
     let mut wizard = Wizard::new();

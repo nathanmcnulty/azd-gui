@@ -1,6 +1,23 @@
 use super::*;
 use std::cell::Cell;
 
+// Attribute attempts by private fixture project so concurrent workers in
+// other tests cannot hide a short-lived or immediately reaped child.
+static SPAWN_ATTEMPTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(super) fn record_spawn_attempt(root: &str) {
+    SPAWN_ATTEMPTS.lock().unwrap().push(root.to_owned());
+}
+
+pub(in crate::application_ownership::adoption) fn spawn_attempts(root: &str) -> usize {
+    SPAWN_ATTEMPTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| path.as_str() == root)
+        .count()
+}
+
 pub(in crate::application_ownership::adoption) fn provision(assets: [Vec<u8>; 4]) -> Provision {
     Provision::new(Some(runtime::fixture()), assets).unwrap()
 }

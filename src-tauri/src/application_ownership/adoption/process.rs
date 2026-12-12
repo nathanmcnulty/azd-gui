@@ -179,6 +179,8 @@ impl Worker {
             });
         }
         self.budget.checked_sub(start.elapsed())?;
+        #[cfg(test)]
+        tests::record_spawn_attempt(&decision.project_root);
         let mut child = command.spawn().ok()?;
         #[cfg(test)]
         self.pid

@@ -859,6 +859,82 @@ pub(in crate::application_ownership) async fn host_recovery(
     assert!(inspect_pending_application(state, project).is_none());
 }
 
+pub(in crate::application_ownership) async fn missing_provision(
+    state: &crate::AppState,
+    request: &ReviewRequest,
+    digest: &str,
+    database_path: &Path,
+    initial: &[u8],
+) {
+    let root = &request.project_path;
+    let env = &request.environment;
+    let target = registered_target(&state.database, root, env).unwrap();
+    let binding = target.adoption_binding(root);
+    assert!(target.adoption.is_none());
+    let path = Path::new(root).join(".azure").join(env).join(STATE);
+    let stamp = || {
+        let meta = path.metadata().unwrap();
+        (
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            fs::read(&path).unwrap(),
+        )
+    };
+    let checkpoint = stamp();
+    assert_eq!(checkpoint.3, initial);
+    let database_files = || {
+        [
+            Some(fs::read(database_path).unwrap()),
+            fs::read(database_path.with_extension("sqlite-wal")).ok(),
+        ]
+    };
+    let before = database_files();
+    {
+        let active = state.application_reviews.0.lock().unwrap();
+        let held = active.held.as_ref().unwrap();
+        assert_eq!(active.reviewed, Some(held.handle));
+        assert_eq!(held.receipt_digest, digest);
+        assert_eq!(held.binding.target, target);
+        assert!(held.is_current());
+        assert!(
+            checkpoint::projected(initial, &target, held.application_id, &held.endpoint_host)
+                .is_some()
+        );
+    }
+    let unchanged = || {
+        assert!(state.application_reviews.0.lock().unwrap().held.is_none());
+        assert_eq!(process::tests::spawn_attempts(root), 0);
+        assert!(state.database.adoption_status(&binding).unwrap().is_none());
+        assert_eq!(database_files(), before);
+        assert_eq!(stamp(), checkpoint);
+        assert!(state.environment_writes.try_lock().is_ok());
+        assert!(state.operations.begin_preparation().is_ok());
+        assert!(Project::acquire(root, env).is_some());
+    };
+    assert!(matches!(
+        adopt_held(state, request, digest, None, async |_| panic!(
+            "unexpected confirmation"
+        ))
+        .await,
+        Outcome::FailedBeforeCommit
+    ));
+    unchanged();
+    // Even a genuine provision cannot replay the consumed review.
+    let provision = process::tests::provision(fixture_assets(Path::new(
+        &std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap(),
+    )));
+    assert!(matches!(
+        adopt_held(state, request, digest, Some(provision), async |_| panic!(
+            "replayed review"
+        ))
+        .await,
+        Outcome::FailedBeforeCommit
+    ));
+    unchanged();
+    eprintln!("missing provision and provisioned replay: failedBeforeCommit, no confirmation, marker or worker spawn, unchanged checkpoint and journal");
+}
+
 pub(in crate::application_ownership) async fn host_action(
     state: &crate::AppState,
     request: &ReviewRequest,
@@ -943,5 +1019,9 @@ pub(in crate::application_ownership) async fn host_action(
         adopt_held(state, request, digest, inputs(), async |_| panic!("replay")).await,
         Outcome::FailedBeforeCommit
     ));
+    assert_eq!(
+        process::tests::spawn_attempts(root),
+        usize::from(approve == Some(true))
+    );
     assert!(state.application_reviews.0.lock().unwrap().held.is_none());
 }

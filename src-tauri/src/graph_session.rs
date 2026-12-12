@@ -1738,6 +1738,27 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[ignore = "offline host with a verified worker and a withheld adoption provision"]
+    async fn missing_provision_spends_the_held_review_before_confirmation_or_spawn() {
+        use crate::application_ownership::tests::selection;
+        let (fixture, sessions, worker) = selection_worker().await;
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope((), selection::missing_provision(sessions))
+            .await;
+        // Selection, selection recheck and review only. No adoption evidence requests.
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|c| c["kind"] == "application-read")
+                .count(),
+            3
+        );
+        worker.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     #[ignore = "offline wizard lifetime with verified worker and fake dialogs"]
     async fn dropped_and_expired_selection_release_both_guards_without_late_admission() {
         use crate::application_ownership::tests as ownership;
