@@ -294,14 +294,11 @@ impl<'a> Selection<'a> {
         {
             return Err(changed());
         }
+        let expected = (self.target.tenant_id, self.worker.operator.as_str());
         let session = match read.authority {
-            AdoptionAuthority::OwnedGraph(session) => session,
-            #[cfg(test)]
-            AdoptionAuthority::ReviewOnly => return Err(changed()),
+            AdoptionAuthority::OwnedGraph(session) if session.identity() == expected => session,
+            _ => return Err(changed()),
         };
-        if session.identity() != (self.target.tenant_id, self.worker.operator.as_str()) {
-            return Err(changed());
-        }
         self.check()?;
         Ok((host, session))
     }
