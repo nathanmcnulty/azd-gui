@@ -108,13 +108,19 @@ the new digest, unchanged target and verified scoped sign-in before calling
 context. Recording a decision still requires separate acknowledgement.
 The installed selection grants no checkpoint write or lifecycle action.
 The wizard receives no ticket, credential or deployment capability.
-A new selection invalidates the old review. The host
-holds the environment and operation guards across selection and confirmation.
+The host validates the request and rechecks the saved binding, worker and
+review revision before reserving a ticket. A rejected request leaves the
+current review intact. Reservation spends the old review even if the user
+later cancels. The environment and operation guards cover both dialogs.
+Installation holds the review lock, Graph registry and ARM lease in that order.
 
 The GTK picker and selection confirmation share the remaining five-minute
-ticket lifetime. Dropping the request or reaching its deadline releases
-the guards and signals the GTK main thread to dismiss the dialog. Parent
-destruction, Escape and closing the window cancel the interaction. Only an
+ticket lifetime. Worker revocation and ticket invalidation wake the host
+directly. The host also rechecks saved inputs once per second while waiting
+and again on response. Revocation, detected drift, request cancellation or
+expiry releases the guards and signals the GTK main thread to dismiss the
+dialog. Parent destruction, Escape and closing the window cancel the interaction.
+Only an
 explicit affirmative response received before expiry can proceed. Adoption
 and journal resolution use the same dialog lifetime rules with their own
 original review and inspection deadlines.

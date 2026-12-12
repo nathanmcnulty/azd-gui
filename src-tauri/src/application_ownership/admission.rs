@@ -119,37 +119,47 @@ impl PriorDeployment {
 // selection. Supersession can never install an older pending result.
 struct Ticket<'a> {
     reviews: &'a Reviews,
-    displayed_revision: u64,
+    invalidated: tokio::sync::oneshot::Receiver<()>,
     nonce: Uuid,
     issued: Instant,
 }
 
 impl<'a> Ticket<'a> {
-    fn begin(reviews: &'a Reviews) -> AppResult<Self> {
-        let mut state = reviews.0.lock().map_err(|_| changed())?;
-        let displayed_revision = state.revision;
+    fn begin(
+        reviews: &'a Reviews,
+        state: &mut ReviewState,
+        revision: u64,
+        issued: Instant,
+    ) -> AppResult<Self> {
+        if state.revision != revision || issued.elapsed() >= REVIEW_LIFETIME {
+            return Err(changed());
+        }
         state.invalidate();
         let nonce = Uuid::new_v4();
-        state.selecting = Some(nonce);
+        let (notify, invalidated) = tokio::sync::oneshot::channel();
+        state.selecting = Some((nonce, notify));
         Ok(Self {
             reviews,
-            displayed_revision,
+            invalidated,
             nonce,
-            issued: Instant::now(),
+            issued,
         })
+    }
+
+    fn owns(&self, state: &ReviewState) -> bool {
+        state
+            .selecting
+            .as_ref()
+            .is_some_and(|(id, _)| *id == self.nonce)
     }
 
     fn current(&self) -> bool {
         self.issued.elapsed() < REVIEW_LIFETIME
-            && self
-                .reviews
-                .0
-                .lock()
-                .is_ok_and(|s| s.selecting == Some(self.nonce))
+            && self.reviews.0.lock().is_ok_and(|s| self.owns(&s))
     }
 
     fn consume(&self, state: &mut ReviewState) -> AppResult<()> {
-        if state.selecting != Some(self.nonce) {
+        if !self.owns(state) {
             return Err(changed());
         }
         state.selecting = None;
@@ -159,28 +169,30 @@ impl<'a> Ticket<'a> {
         Ok(())
     }
 
-    fn install(self, prior: PriorDeployment, target: Target) -> AppResult<SelectionResult> {
+    fn install(self, prior: Arc<PriorDeployment>, target: Target) -> AppResult<SelectionResult> {
         let mut state = self.reviews.0.lock().map_err(|_| changed())?;
         self.consume(&mut state)?;
-        let prior = Arc::new(prior);
         prior
             .session
             .while_current(prior.session.identity().0, &prior.worker.operator, || {
-                if self.issued.elapsed() >= REVIEW_LIFETIME
-                    || prior.target.while_authorized(|| ()).is_none()
-                {
-                    return Err(changed());
-                }
-                state.invalidate();
-                state.prior = Some(prior.clone());
-                // Bind the refreshed context to this installation under both locks.
-                Ok(match target.reviewable() {
-                    Ok(target) => SelectionResult::Review {
-                        context: Box::new(ReviewContext::new(target, state.revision)),
-                    },
-                    Err(_) => SelectionResult::RecoveryRequired,
+                // Same order as adoption: review state, Graph registry, ARM.
+                // Consumption cleared the only selection slot. Never displace
+                // another lease (its destructor may lock the provider) here.
+                prior.target.while_authorized(|| {
+                    if state.prior.is_some() || self.issued.elapsed() >= REVIEW_LIFETIME {
+                        return Err(changed());
+                    }
+                    state.invalidate();
+                    state.prior = Some(prior.clone());
+                    Ok(match target.reviewable() {
+                        Ok(target) => SelectionResult::Review {
+                            context: Box::new(ReviewContext::new(target, state.revision)),
+                        },
+                        Err(_) => SelectionResult::RecoveryRequired,
+                    })
                 })
             })
+            .flatten()
             .ok_or_else(changed)?
     }
 }
@@ -188,7 +200,7 @@ impl<'a> Ticket<'a> {
 impl Drop for Ticket<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.reviews.0.lock() {
-            if state.selecting == Some(self.nonce) {
+            if self.owns(&state) {
                 state.selecting = None;
             }
         }
@@ -329,6 +341,55 @@ impl<'a> Selection<'a> {
         Ok(())
     }
 
+    fn reserve<'r>(
+        &self,
+        reviews: &'r Reviews,
+        revision: u64,
+        issued: Instant,
+    ) -> AppResult<Ticket<'r>> {
+        // Recheck saved inputs under the review lock, then serialize against
+        // worker replacement through reservation. Never await with these locks.
+        let mut state = reviews.0.lock().map_err(|_| changed())?;
+        self.check()?;
+        self.worker
+            .while_current(self.sessions, || {
+                Ticket::begin(reviews, &mut state, revision, issued)
+            })
+            .ok_or_else(changed)?
+    }
+
+    async fn interact<T>(
+        &self,
+        ticket: &mut Ticket<'_>,
+        interaction: impl std::future::Future<Output = T>,
+    ) -> AppResult<Option<T>> {
+        // Dropping the interaction closes the reply receiver. Only the GTK
+        // main-context task touches the dialog, including on revocation.
+        let answer = modal::before_expiry(ticket.issued, async {
+            let revoked = self.worker.revoked();
+            tokio::pin!(revoked, interaction);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut ticket.invalidated => return Err(changed()),
+                    _ = &mut revoked => return Err(changed()),
+                    // Files changed outside the host have no invalidation signal.
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => self.check()?,
+                    value = &mut interaction => return Ok(value),
+                }
+            }
+        })
+        .await
+        .transpose()?;
+        if answer.is_some() {
+            self.check()?;
+            if !ticket.current() {
+                return Err(changed());
+            }
+        }
+        Ok(answer)
+    }
+
     async fn verify(&self, ticket: &Ticket<'_>, id: &str) -> AppResult<(String, AdoptionSession)> {
         if !ticket.current() {
             return Err(changed());
@@ -419,17 +480,20 @@ async fn select_for_review(
 ) -> AppResult<SelectionResult> {
     let _writes = state.environment_writes.try_lock().map_err(|_| changed())?;
     let _exclusive = state.operations.begin_preparation()?;
-    let ticket = Ticket::begin(&state.application_reviews)?;
+    let issued = Instant::now();
+    let reviews = &state.application_reviews;
+    let revision = reviews.0.lock().map_err(|_| changed())?.revision;
     let selection = Selection::capture(
         &state.database,
         sessions,
         path,
         environment,
-        digest.map(|value| (value, ticket.displayed_revision)),
+        digest.map(|value| (value, revision)),
         #[cfg(test)]
         replies,
     )?;
-    let Some(Some(input)) = modal::before_expiry(ticket.issued, choose()).await else {
+    let mut ticket = selection.reserve(reviews, revision, issued)?;
+    let Some(Some(input)) = selection.interact(&mut ticket, choose()).await? else {
         return Ok(SelectionResult::Cancelled);
     };
     let id = selection.saved.deployment_id(&input)?;
@@ -452,7 +516,7 @@ async fn select_for_review(
         target.resource_group,
         target.object_id,
     );
-    if modal::before_expiry(ticket.issued, confirm(message)).await != Some(true) {
+    if selection.interact(&mut ticket, confirm(message)).await? != Some(true) {
         return Ok(SelectionResult::Cancelled);
     }
     let (fresh, session) = selection.verify(&ticket, &id).await?;
@@ -460,7 +524,7 @@ async fn select_for_review(
         return Err(changed());
     }
     ticket.install(
-        PriorDeployment {
+        Arc::new(PriorDeployment {
             #[cfg(test)]
             responses: selection.saved.responses.clone(),
             target: selection.saved,
@@ -468,7 +532,7 @@ async fn select_for_review(
             hostname: host,
             session,
             worker: selection.worker,
-        },
+        }),
         selection.target,
     )
 }
@@ -541,16 +605,40 @@ pub(super) async fn select_pilot(
     }
 }
 
+#[cfg(test)]
+fn test_ticket(reviews: &Reviews, revision: u64) -> AppResult<Ticket<'_>> {
+    Ticket::begin(
+        reviews,
+        &mut reviews.0.lock().unwrap(),
+        revision,
+        Instant::now(),
+    )
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn rejected_install(prior: Arc<PriorDeployment>, target: Target, revoke: impl FnOnce()) {
+    let reviews = Reviews::default();
+    let ticket = test_ticket(&reviews, 0).unwrap();
+    assert!(prior.target.while_authorized(|| ()).is_some());
+    revoke();
+    assert!(ticket.install(prior, target).is_err());
+    let state = reviews.0.try_lock().unwrap();
+    assert!(state.selecting.is_none() && state.prior.is_none() && state.recovery.is_none());
+    assert_eq!(state.revision, 1);
+}
+
 #[test]
 fn native_tickets_reject_forgery_expiry_supersession_and_replay() {
     let reviews = Reviews::default();
-    let first = Ticket::begin(&reviews).unwrap();
-    let next = Ticket::begin(&reviews).unwrap();
+    let first = test_ticket(&reviews, 0).unwrap();
+    assert!(test_ticket(&reviews, 0).is_err());
+    assert!(first.current());
+    let next = test_ticket(&reviews, 1).unwrap();
     assert!(!first.current());
     assert!(first.consume(&mut reviews.0.lock().unwrap()).is_err());
     drop(first);
     let forged = Ticket {
-        displayed_revision: 0,
+        invalidated: tokio::sync::oneshot::channel().1,
         nonce: Uuid::new_v4(),
         reviews: &reviews,
         issued: Instant::now(),
@@ -559,10 +647,10 @@ fn native_tickets_reject_forgery_expiry_supersession_and_replay() {
     assert!(next.current());
     next.consume(&mut reviews.0.lock().unwrap()).unwrap();
     assert!(next.consume(&mut reviews.0.lock().unwrap()).is_err());
-    let mut expired = Ticket::begin(&reviews).unwrap();
+    let mut expired = test_ticket(&reviews, 2).unwrap();
     expired.issued = Instant::now() - REVIEW_LIFETIME;
     assert!(expired.consume(&mut reviews.0.lock().unwrap()).is_err());
     assert!(reviews.0.lock().unwrap().selecting.is_none());
-    drop(Ticket::begin(&reviews).unwrap());
+    drop(test_ticket(&reviews, 3).unwrap());
     assert!(reviews.0.lock().unwrap().selecting.is_none());
 }

@@ -957,6 +957,18 @@ pub(crate) struct ApplicationWorker {
 }
 
 impl ApplicationWorker {
+    pub(crate) async fn revoked(&self) {
+        let Some(mut cancelled) = self
+            .worker
+            .upgrade()
+            .map(|worker| worker.cancel.subscribe())
+        else {
+            return;
+        };
+        // Includes cancellation before subscription and sender disappearance.
+        let _ = cancelled.wait_for(|value| *value).await;
+    }
+
     #[cfg(test)]
     pub(crate) fn is_saved_review(&self) -> bool {
         self.worker.upgrade().is_some_and(|w| w.saved_review)
@@ -991,15 +1003,25 @@ impl ApplicationWorker {
         .then(dispatch)
     }
 
+    pub(crate) fn while_current<T>(
+        &self,
+        sessions: &GraphSessions,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let registry = sessions.current.lock().ok()?;
+        let worker = registry.worker.as_ref()?;
+        if registry.generation != self.generation || !self.worker.ptr_eq(&Arc::downgrade(worker)) {
+            return None;
+        }
+        let observed = worker.process_evidence().ok()?;
+        (observed.active
+            && observed.context.verification_reads > 0
+            && observed.context.principal_fingerprint.as_ref() == Some(&self.operator))
+        .then(action)
+    }
+
     pub(crate) fn current(&self, sessions: &GraphSessions) -> bool {
-        self.worker.upgrade().is_some_and(|worker| {
-            sessions.ensure_current(self.generation, &worker).is_ok()
-                && worker.process_evidence().is_ok_and(|observed| {
-                    observed.active
-                        && observed.context.verification_reads > 0
-                        && observed.context.principal_fingerprint.as_ref() == Some(&self.operator)
-                })
-        })
+        self.while_current(sessions, || ()).is_some()
     }
 }
 
@@ -2089,6 +2111,20 @@ mod tests {
     #[ignore = "offline saved command route with synthetic Graph and ARM"]
     async fn saved_pilot_selection_reaches_verifier_without_writes() {
         dispatch_fixture("pilot").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline synthetic Graph and ARM"]
+    async fn pending_selection_revocation_releases_guards_and_rejects_late_input() {
+        for case in [
+            "modal-picker",
+            "modal-confirm",
+            "modal-picker-saved",
+            "modal-confirm-saved",
+        ] {
+            dispatch_fixture(case).await;
+        }
     }
 
     #[cfg(target_os = "linux")]

@@ -574,7 +574,8 @@ impl VerificationAttempt {
 struct ReviewState {
     // Never consulted by selection, verification, confirmation or adoption.
     recovery: Option<Arc<PriorDeployment>>,
-    selecting: Option<Uuid>,
+    // Clearing or replacing this slot wakes the pending native dialog.
+    selecting: Option<(Uuid, tokio::sync::oneshot::Sender<()>)>,
     reviewed: Option<Uuid>,
     held: Option<ReviewReceipt>,
     prior: Option<Arc<PriorDeployment>>,

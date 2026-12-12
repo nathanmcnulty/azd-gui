@@ -454,7 +454,7 @@ pub(crate) async fn dispatch_case(
             assert!(serde_json::from_value::<ReviewRequest>(forged).is_err());
             let stale = w.fixture.request();
             blocked(w.fixture.request(), Default::default()).await;
-            blocked(stale, w.replies.clone()).await;
+            assert_eq!(w.fixture.request().context_digest, stale.context_digest);
             let cancelled = admission::select_pilot(
                 state,
                 &w.fixture.request(),
@@ -465,6 +465,7 @@ pub(crate) async fn dispatch_case(
             .await
             .unwrap();
             assert_eq!(cancelled, json!({"state":"cancelled"}));
+            blocked(stale, w.replies.clone()).await;
             assert_eq!(counts(), (1, 0));
             let pick = async |accept: bool| {
                 let input = w.fixture.request();
@@ -518,11 +519,32 @@ pub(crate) async fn dispatch_case(
                 .await
                 .unwrap();
             assert_eq!(public["kind"], "ownershipReviewDecision");
-            assert!(state.application_reviews.0.lock().unwrap().held.is_some());
+            let prior = state
+                .application_reviews
+                .0
+                .lock()
+                .unwrap()
+                .prior
+                .clone()
+                .unwrap();
+            let mut unrelated = w.fixture.request();
+            unrelated.project_path.push_str("/unregistered");
+            let mut malformed = w.fixture.request();
+            malformed.environment = "..".into();
+            let mut bad_digest = w.fixture.request();
+            bad_digest.context_digest.clear();
+            for invalid in [unrelated, malformed, bad_digest, old] {
+                blocked(invalid, admission::Replies::admitted()).await;
+                assert_eq!(w.fixture.request().context_digest, input.context_digest);
+                let reviews = state.application_reviews.0.try_lock().unwrap();
+                assert!(reviews.held.is_some() && reviews.selecting.is_none());
+                assert!(Arc::ptr_eq(reviews.prior.as_ref().unwrap(), &prior));
+            }
             assert_eq!(counts(), (1, 4));
             assert!(w.replies.lock().unwrap().is_empty());
             assert_eq!(before, w.durable());
-            worker.cancel();
+            let target = registered_target(&state.database, path, "dev").unwrap();
+            admission::rejected_install(prior, target, || worker.cancel());
             assert_eq!(status().await.unwrap()["reviewSignInVerified"], false);
             assert!(!matches!(
                 verify_registered(state, &input).await,
@@ -587,6 +609,85 @@ pub(crate) async fn dispatch_case(
     let baseline = counts();
     assert_eq!(baseline, (1, 0));
     match case {
+        "modal-picker" | "modal-confirm" | "modal-picker-saved" | "modal-confirm-saved" => {
+            use tokio::sync::oneshot;
+            let confirming = case.starts_with("modal-confirm");
+            let binding = registered_target(&state.database, path, "dev")
+                .unwrap()
+                .adoption_binding(path);
+            let faults = if case.ends_with("-saved") {
+                &["saved"][..]
+            } else {
+                &["ticket", "worker"][..]
+            };
+            for (index, &fault) in faults.iter().enumerate() {
+                let before = w.durable();
+                w.queue("ok");
+                let (input, picker) = oneshot::channel();
+                let (accept, answer) = oneshot::channel();
+                let (opened, ready) = oneshot::channel();
+                let opened = std::cell::Cell::new(Some(opened));
+                let mut command = Box::pin(admission::choose_registered(
+                    state,
+                    path,
+                    async || {
+                        if confirming {
+                            return Some(w.id.clone());
+                        }
+                        opened.take().unwrap().send(()).unwrap();
+                        picker.await.ok()
+                    },
+                    async |_| {
+                        assert!(confirming);
+                        opened.take().unwrap().send(()).unwrap();
+                        answer.await.unwrap_or(false)
+                    },
+                    w.replies.clone(),
+                ));
+                tokio::select! {
+                    biased;
+                    _ = &mut command => panic!("{case} {fault} did not wait for input"),
+                    result = ready => result.unwrap(),
+                }
+                assert!(state.environment_writes.try_lock().is_err());
+                assert!(state.operations.begin_preparation().is_err());
+                let reads = (1, if confirming { index + 1 } else { 0 });
+                assert_eq!(counts(), reads);
+                tokio::time::pause();
+                match fault {
+                    "ticket" => state.application_reviews.invalidate(),
+                    "saved" => {
+                        fs::write(&file, &off).unwrap();
+                        tokio::time::advance(Duration::from_secs(2)).await;
+                    }
+                    _ => worker.cancel(),
+                }
+                // No UI response or further clock advance. Receiver closure
+                // requests dismissal on the GTK context.
+                tokio::select! {
+                    biased;
+                    result = &mut command => assert!(result.is_err()),
+                    _ = tokio::task::yield_now() => panic!("still waiting after {fault}"),
+                }
+                tokio::time::resume();
+                assert!(input.send(w.id.clone()).is_err());
+                assert!(accept.send(true).is_err());
+                assert!(state.environment_writes.try_lock().is_ok());
+                assert!(state.operations.begin_preparation().is_ok());
+                assert_eq!(counts(), reads);
+                assert_eq!(
+                    w.replies.lock().unwrap().len(),
+                    if confirming { 0 } else { 4 }
+                );
+                w.empty();
+                if fault == "saved" {
+                    fs::write(&file, &env).unwrap();
+                }
+                assert_eq!(before, w.durable());
+                assert!(state.database.adoption_status(&binding).unwrap().is_none());
+                assert!(!file.with_file_name("azd-pim-state.json").exists());
+            }
+        }
         "arm-lease" | "arm-foreign-worker" => {
             let before = w.durable();
             let faults = if case == "arm-foreign-worker" {
@@ -688,6 +789,16 @@ pub(crate) async fn dispatch_case(
                 .await
                 .is_err());
                 assert_eq!(w.replies.lock().unwrap().len(), 4);
+                let prior = state
+                    .application_reviews
+                    .0
+                    .lock()
+                    .unwrap()
+                    .prior
+                    .clone()
+                    .unwrap();
+                let target = registered_target(&state.database, path, "dev").unwrap();
+                admission::rejected_install(prior, target, || w.replies.change("config"));
                 assert_eq!(counts(), observed);
                 assert_eq!(w.durable(), before);
             }
