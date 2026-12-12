@@ -161,6 +161,7 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
             producer_sha256: hex::encode(Sha256::digest(script.as_bytes())),
             script,
             readback,
+            admission: Some(HookAdmission::OfflineFixture),
             completion,
             offline_powershell: None,
         },
@@ -645,6 +646,70 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
     let emitted = serde_json::to_string(&*events.lock().unwrap()).unwrap();
     assert!(!emitted.contains("example.logic.azure.com"));
     assert!(!emitted.contains("synthetic failure after role linking"));
+}
+
+#[tokio::test]
+async fn reviewed_adoption_waits_for_exact_native_approval_before_starting_the_hook() {
+    for scenario in ["approved", "declined", "wrong-operation", "changed-target"] {
+        let fixture = Fixture::new();
+        let (mut candidate, receiver) = capture(&fixture, EMIT);
+        let (target, ready) = oneshot::channel();
+        let (decision, approval) = oneshot::channel();
+        candidate.admission = Some(HookAdmission::ApprovedAdoption {
+            target,
+            decision: approval,
+        });
+        let (sink, events) = record_events();
+        let operation = fixture.launch(candidate, sink).unwrap();
+        let challenge = tokio::time::timeout(Duration::from_secs(10), ready)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(challenge.operation_id, operation);
+        assert_eq!(
+            challenge.workflow_resource_id,
+            WORKFLOW.to_ascii_lowercase()
+        );
+        assert!(!events.lock().unwrap().iter().any(|e| e.state == "running"));
+
+        if scenario == "declined" {
+            drop(decision);
+        } else {
+            let supplied_operation = if scenario == "wrong-operation" {
+                Uuid::new_v4().to_string()
+            } else {
+                operation.clone()
+            };
+            let approval = crate::application_ownership::tests::approve_test_adoption(
+                &fixture.database,
+                &fixture.project.path,
+                "dev",
+                &supplied_operation,
+                &challenge.workflow_resource_id,
+                &challenge.hostname,
+                Uuid::parse_str(APP_CLIENT).unwrap(),
+            )
+            .unwrap();
+            if scenario == "changed-target" {
+                fs::write(
+                    fixture.saved(),
+                    SAVED_TARGET.replace("rg-fixture", "rg-other"),
+                )
+                .unwrap();
+            }
+            decision.send(approval).ok().unwrap();
+        }
+
+        let receipt = result(receiver).await;
+        if scenario == "approved" {
+            assert!(receipt.is_some());
+            fixture.assert_operation(&operation, "succeeded");
+        } else {
+            assert!(receipt.is_none());
+            fixture.assert_operation(&operation, "failed");
+            assert!(!events.lock().unwrap().iter().any(|e| e.state == "running"));
+        }
+    }
 }
 
 #[tokio::test]

@@ -786,6 +786,8 @@ impl Reviews {
             reviewed_at,
             verification_digest: pending.digest,
             receipt_digest,
+            endpoint_host: pending.endpoint_host,
+            issued: pending.issued,
         })
     }
 }
@@ -800,6 +802,72 @@ pub struct ReviewReceipt {
     reviewed_at: String,
     verification_digest: String,
     receipt_digest: String,
+    #[serde(skip)]
+    endpoint_host: String,
+    #[serde(skip)]
+    issued: Instant,
+}
+
+/// Native-only authorization consumed by the one selected operation.
+/// The serialized review decision never contains this authority.
+pub(crate) struct AdoptionApproval {
+    review: ReviewReceipt,
+    operation_id: String,
+    workflow_resource_id: String,
+}
+
+impl ReviewReceipt {
+    /// The callback must be the native confirmation for this exact operation
+    /// and reviewed application. A review receipt alone grants no write.
+    #[allow(dead_code)]
+    pub(crate) fn approve_adoption(
+        self,
+        operation_id: &str,
+        workflow_resource_id: &str,
+        confirm: impl FnOnce(&Self) -> bool,
+    ) -> AppResult<AdoptionApproval> {
+        if uuid(operation_id).is_none()
+            || self.issued.elapsed() >= REVIEW_LIFETIME
+            || !confirm(&self)
+            || self.issued.elapsed() >= REVIEW_LIFETIME
+        {
+            return Err(invalid(
+                "Application adoption needs a current native approval.",
+            ));
+        }
+        Ok(AdoptionApproval {
+            review: self,
+            operation_id: operation_id.into(),
+            workflow_resource_id: workflow_resource_id.into(),
+        })
+    }
+}
+
+impl AdoptionApproval {
+    pub(crate) fn admit(
+        self,
+        operation_id: &str,
+        workflow_resource_id: &str,
+        hostname: &str,
+        database: &Database,
+        project_path: &str,
+        environment: &str,
+    ) -> AppResult<(Uuid, Uuid)> {
+        if self.operation_id != operation_id
+            || self.workflow_resource_id != workflow_resource_id
+            || self.review.endpoint_host != hostname
+            || self.review.issued.elapsed() >= REVIEW_LIFETIME
+            || registered_target(database, project_path, environment)? != self.review.binding.target
+        {
+            return Err(invalid(
+                "Application adoption approval no longer matches the operation.",
+            ));
+        }
+        Ok((
+            self.review.binding.target.object_id,
+            self.review.application_id,
+        ))
+    }
 }
 
 #[derive(Serialize)]
@@ -980,6 +1048,56 @@ pub(crate) mod tests {
             "identifierUris": [format!("api://{WORKFLOW_HOST}/{APPLICATION}")],
             "api": { "requestedAccessTokenVersion": 2 }
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn approve_test_adoption(
+        database: &Database,
+        project: &str,
+        environment: &str,
+        operation_id: &str,
+        workflow_resource_id: &str,
+        hostname: &str,
+        application_id: Uuid,
+    ) -> AppResult<AdoptionApproval> {
+        let target = registered_target(database, project, environment)?;
+        let identity = Identity {
+            tenant: target.tenant_id,
+            operator: "a".repeat(64),
+        };
+        let reviews = Reviews::default();
+        let mut response = application_body();
+        response["id"] = json!(target.object_id);
+        response["appId"] = json!(application_id);
+        response["identifierUris"] = json!([format!("api://{hostname}/{application_id}")]);
+        let mut transport = Scripted::matching();
+        transport.identity = Some(identity.clone());
+        // The Windows fixture uses the same synthetic workflow as the parser fixture.
+        assert_eq!(hostname, WORKFLOW_HOST);
+        transport.response = Ok(ApplicationRead {
+            identity,
+            status: reqwest::StatusCode::OK,
+            body: serde_json::to_vec(&response)?,
+        });
+        let attempt = reviews.begin_verification(|_| Ok(target.clone()))?;
+        let admitted = attempt
+            .admit(transport.identity.clone().unwrap(), transport.reviewed_host)
+            .map_err(|_| invalid("Synthetic application verification was not admitted."))?;
+        let result = reviews.finish_verification(
+            |_| Ok(target.clone()),
+            admitted,
+            transport.response.clone(),
+        )?;
+        let Verification::Verified {
+            verification_digest,
+            ..
+        } = result
+        else {
+            return Err(invalid("Synthetic application verification failed."));
+        };
+        reviews
+            .confirm(|_| Ok(target), &transport, &verification_digest)?
+            .approve_adoption(operation_id, workflow_resource_id, |_| true)
     }
 
     struct Scripted {

@@ -2,7 +2,7 @@
 //! Generic azd output and saved artifacts never enter this channel.
 use super::{capture_raw, read_bounded_output, CommandSpec, Executable, OperationPersistence};
 use crate::{
-    application_ownership::valid_endpoint_host,
+    application_ownership::{valid_endpoint_host, AdoptionApproval},
     error::{AppError, AppResult},
     evidence::{read_complete_environment_snapshot, OperationEvidenceContext},
     models::OperationEvent,
@@ -92,12 +92,30 @@ struct SavedEnvironment {
     workflow_resource_id: Option<String>,
 }
 
+#[cfg_attr(not(all(test, windows)), allow(dead_code))]
+struct AdoptionTarget {
+    operation_id: String,
+    workflow_resource_id: String,
+    hostname: String,
+}
+
+enum HookAdmission {
+    #[cfg(all(test, windows))]
+    OfflineFixture,
+    #[cfg_attr(not(all(test, windows)), allow(dead_code))]
+    ApprovedAdoption {
+        target: oneshot::Sender<AdoptionTarget>,
+        decision: oneshot::Receiver<AdoptionApproval>,
+    },
+}
+
 pub(super) struct Capture {
     // These values belong to a native registration, not template metadata or IPC.
     producer_revision: &'static str,
     producer_sha256: String,
     script: String,
     readback: DeploymentReadback,
+    admission: Option<HookAdmission>,
     completion: oneshot::Sender<Receipt>,
     #[cfg(all(test, windows))]
     offline_powershell: Option<std::path::PathBuf>,
@@ -161,9 +179,10 @@ pub(super) struct PreparedCapture {
 }
 
 pub(super) struct VerifiedCapture {
-    inputs: CaptureInputs,
+    saved: SavedEnvironment,
     deployment_id: String,
     workflow: Observation,
+    approved_application: Option<(Uuid, Uuid)>,
 }
 
 // Validate before constructing an ARM request. This is a resource ID path,
@@ -475,9 +494,10 @@ impl PreparedCapture {
             return Err(invalid());
         }
         Ok(VerifiedCapture {
-            inputs: self.admitted.inputs,
+            saved: self.admitted,
             deployment_id: self.deployment_id,
             workflow,
+            approved_application: None,
         })
     }
 }
@@ -663,6 +683,54 @@ impl Capture {
         ))
     }
 
+    pub(super) async fn authorize(
+        &mut self,
+        verified: &mut VerifiedCapture,
+        operation_id: &str,
+        persistence: &OperationPersistence,
+    ) -> AppResult<()> {
+        let approval = match self.admission.take().ok_or_else(invalid)? {
+            #[cfg(all(test, windows))]
+            HookAdmission::OfflineFixture => return Ok(()),
+            HookAdmission::ApprovedAdoption { target, decision } => {
+                let denied = || AppError::Invalid("Application adoption was not approved.".into());
+                target
+                    .send(AdoptionTarget {
+                        operation_id: operation_id.into(),
+                        workflow_resource_id: verified.workflow.workflow_resource_id.clone(),
+                        hostname: verified.workflow.hostname.clone(),
+                    })
+                    .map_err(|_| denied())?;
+                tokio::time::timeout(Duration::from_secs(300), decision)
+                    .await
+                    .map_err(|_| denied())?
+                    .map_err(|_| denied())?
+            }
+        };
+        let context = persistence.context.as_ref().ok_or_else(invalid)?;
+        let approved = approval.admit(
+            operation_id,
+            &verified.workflow.workflow_resource_id,
+            &verified.workflow.hostname,
+            &persistence.database,
+            &persistence.project_path,
+            &context.environment,
+        )?;
+        if verified.saved.inputs.application_object_id != Some(approved.0)
+            || verified
+                .saved
+                .inputs
+                .application_client_id
+                .is_some_and(|client| client != approved.1)
+            || saved_environment(&persistence.database, &persistence.project_path, context).as_ref()
+                != Some(&verified.saved)
+        {
+            return Err(invalid());
+        }
+        verified.approved_application = Some(approved);
+        Ok(())
+    }
+
     pub(super) fn complete(
         self,
         event: &OperationEvent,
@@ -689,7 +757,16 @@ impl Capture {
         };
         // Saved output is only a consistency check against the independently
         // supplied ID and the reviewed child's observation.
-        if !prepared.inputs.matches_final(&saved_environment.inputs)
+        if !prepared
+            .saved
+            .inputs
+            .matches_final(&saved_environment.inputs)
+            || prepared
+                .approved_application
+                .is_some_and(|(object, client)| {
+                    saved_environment.inputs.application_object_id != Some(object)
+                        || saved_environment.inputs.application_client_id != Some(client)
+                })
             || saved_environment.workflow_resource_id.as_deref()
                 != Some(prepared.workflow.workflow_resource_id.as_str())
         {
