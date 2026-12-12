@@ -11,6 +11,7 @@ const SAVED_TARGET: &str = "AZD_GUI_AZURE_CLOUD=AzureCloud\nAZURE_TENANT_ID=1111
 const OUTPUT: &str = include_str!("../../../tests/fixtures/azd-pim-workflow-host-observation.json");
 const WORKFLOW: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/pim-revoke-sessions-example";
 const DEPLOYMENT: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-fixture-01";
+const PRINCIPAL: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const APP_OBJECT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const APP_CLIENT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
@@ -338,6 +339,65 @@ fn deployment_locator_rejects_foreign_and_ambiguous_records_and_is_single_use() 
 }
 
 #[tokio::test]
+async fn adoption_identity_requires_the_exact_workflow_and_non_nil_principal() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let workflow = WORKFLOW.to_ascii_lowercase();
+    let principal = read_workflow_principal(&context, &workflow, async |spec| {
+        let url = format!("https://management.azure.com{workflow}?api-version=2019-05-01");
+        assert_eq!(
+            spec.args,
+            [
+                "rest",
+                "--method",
+                "GET",
+                "--url",
+                &url,
+                "--subscription",
+                context.subscription_id.as_deref().unwrap(),
+                "--output",
+                "json",
+                "--only-show-errors",
+                "--query",
+                "{id:id,principalId:identity.principalId}"
+            ]
+        );
+        assert_eq!(
+            spec.environment,
+            [("AZURE_LOGGING_ENABLE_LOG_FILE".into(), "false".into())]
+        );
+        Ok(
+            json!({"id": WORKFLOW, "principalId": PRINCIPAL.to_uppercase()})
+                .to_string()
+                .into_bytes(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(principal.to_string(), PRINCIPAL);
+    for bad in [
+        json!({"id":WORKFLOW}),
+        json!({"id":WORKFLOW,"principalId":null}),
+        json!({"id":WORKFLOW,"principalId":"malformed"}),
+        json!({"id":WORKFLOW,"principalId":Uuid::nil()}),
+        json!({"id":format!("{WORKFLOW}-other"),"principalId":PRINCIPAL}),
+    ] {
+        assert!(
+            read_workflow_principal(&context, &workflow, async |_| Ok(bad
+                .to_string()
+                .into_bytes()))
+            .await
+            .is_err()
+        );
+    }
+    assert!(
+        read_workflow_principal(&context, &workflow, async |_| Err(invalid()))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow() {
     let fixture = Fixture::new();
     let context = fixture.persistence().context.unwrap();
@@ -656,8 +716,24 @@ async fn reviewed_adoption_waits_for_exact_native_approval_before_starting_the_h
         "wrong-operation",
         "changed-target",
         "foreign-workflow",
+        "missing-principal",
+        "foreign-principal",
+        "wrong-approval-principal",
     ] {
         let fixture = Fixture::new();
+        if scenario != "missing-principal" {
+            let principal = if scenario == "foreign-principal" {
+                APP_OBJECT
+            } else {
+                PRINCIPAL
+            };
+            let saved = fs::read_to_string(fixture.saved()).unwrap();
+            fs::write(
+                fixture.saved(),
+                format!("{saved}{WORKFLOW_PRINCIPAL}={principal}\n"),
+            )
+            .unwrap();
+        }
         if scenario == "foreign-workflow" {
             let foreign = fs::read_to_string(fixture.saved())
                 .unwrap()
@@ -665,13 +741,16 @@ async fn reviewed_adoption_waits_for_exact_native_approval_before_starting_the_h
             fs::write(fixture.saved(), foreign).unwrap();
         }
         let script = format!(
-            "if ($env:{WORKFLOW_ID} -cne '{}' -or $env:{APPLICATION_OBJECT_ID} -cne '{APP_OBJECT}' -or $env:{APPLICATION_CLIENT_ID} -cne '{APP_CLIENT}') {{ exit 19 }}; {EMIT}",
+            "if ($env:{WORKFLOW_ID} -cne '{}' -or $env:{APPLICATION_OBJECT_ID} -cne '{APP_OBJECT}' -or $env:{APPLICATION_CLIENT_ID} -cne '{APP_CLIENT}' -or $env:AZD_GUI_APPROVED_WORKFLOW_PRINCIPAL_ID -cne '{PRINCIPAL}' -or $env:AZD_GUI_APPROVED_TENANT_ID -cne '11111111-1111-4111-8111-111111111111' -or $env:AZD_GUI_APPROVED_SUBSCRIPTION_ID -cne '22222222-2222-4222-8222-222222222222' -or $env:AZD_GUI_APPROVED_OPERATOR_ACCOUNT -cne 'operator@example.test') {{ exit 19 }}; {EMIT}",
             WORKFLOW.to_ascii_lowercase()
         );
         let (mut candidate, receiver) = capture(&fixture, script);
         let (target, ready) = oneshot::channel();
         let (decision, approval) = oneshot::channel();
         candidate.admission = Some(HookAdmission::ApprovedAdoption {
+            identity_response: json!({"id": WORKFLOW, "principalId": PRINCIPAL})
+                .to_string()
+                .into_bytes(),
             target,
             decision: approval,
         });
@@ -679,8 +758,19 @@ async fn reviewed_adoption_waits_for_exact_native_approval_before_starting_the_h
         let operation = fixture.launch(candidate, sink).unwrap();
         let challenge = tokio::time::timeout(Duration::from_secs(10), ready)
             .await
-            .unwrap()
             .unwrap();
+        if matches!(
+            scenario,
+            "foreign-workflow" | "missing-principal" | "foreign-principal"
+        ) {
+            assert!(challenge.is_err());
+            assert!(result(receiver).await.is_none());
+            fixture.assert_operation(&operation, "failed");
+            assert!(!events.lock().unwrap().iter().any(|e| e.state == "running"));
+            continue;
+        }
+        let mut challenge = challenge.unwrap();
+        assert_eq!(challenge.workflow_principal_id.to_string(), PRINCIPAL);
         assert_eq!(challenge.operation_id, operation);
         assert_eq!(
             challenge.workflow_resource_id,
@@ -691,18 +781,17 @@ async fn reviewed_adoption_waits_for_exact_native_approval_before_starting_the_h
         if scenario == "declined" {
             drop(decision);
         } else {
-            let supplied_operation = if scenario == "wrong-operation" {
-                Uuid::new_v4().to_string()
-            } else {
-                operation.clone()
-            };
+            if scenario == "wrong-operation" {
+                challenge.operation_id = Uuid::new_v4().to_string();
+            }
+            if scenario == "wrong-approval-principal" {
+                challenge.workflow_principal_id = Uuid::new_v4();
+            }
             let approval = crate::application_ownership::tests::approve_test_adoption(
                 &fixture.database,
                 &fixture.project.path,
                 "dev",
-                &supplied_operation,
-                &challenge.workflow_resource_id,
-                &challenge.hostname,
+                challenge,
                 Uuid::parse_str(APP_CLIENT).unwrap(),
             )
             .unwrap();

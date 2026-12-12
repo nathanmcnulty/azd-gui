@@ -854,13 +854,25 @@ impl Registry {
 }
 
 /// Opaque lease on the worker that provided the application review.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct AdoptionSession {
+    tenant: Uuid,
+    operator: String,
+    account: String,
     registry: Weak<Mutex<Registry>>,
     generation: Uuid,
     worker: Weak<GraphWorker>,
 }
 
 impl AdoptionSession {
+    pub(crate) fn identity(&self) -> (Uuid, &str) {
+        (self.tenant, &self.operator)
+    }
+
+    pub(crate) fn account(&self) -> &str {
+        &self.account
+    }
+
     pub(crate) fn while_current<T>(
         &self,
         tenant: Uuid,
@@ -870,7 +882,9 @@ impl AdoptionSession {
         let registry = self.registry.upgrade()?;
         let registry = registry.lock().ok()?;
         let worker = self.worker.upgrade()?;
-        if registry.generation != self.generation
+        if self.tenant != tenant
+            || self.operator != operator
+            || registry.generation != self.generation
             || !registry
                 .worker
                 .as_ref()
@@ -881,6 +895,7 @@ impl AdoptionSession {
         let observed = worker.process_evidence().ok()?;
         if !observed.active
             || observed.context.verification_reads == 0
+            || observed.context.account.to_ascii_lowercase() != self.account
             || Uuid::parse_str(&observed.context.tenant_id).ok() != Some(tenant)
             || observed.context.principal_fingerprint.as_deref() != Some(operator)
         {
@@ -1207,28 +1222,6 @@ impl GraphSessions {
         }
     }
 
-    /// Capture before reading the application, then retain for native consent.
-    #[allow(dead_code)]
-    pub(crate) fn capture_adoption_session(
-        &self,
-        binding: &GraphBinding,
-    ) -> AppResult<AdoptionSession> {
-        let registry = self
-            .current
-            .lock()
-            .map_err(|_| invalid("Graph sessions unavailable."))?;
-        let worker = registry
-            .worker
-            .as_ref()
-            .filter(|worker| &worker.binding == binding)
-            .ok_or_else(|| invalid("No owned Graph session for this application review."))?;
-        Ok(AdoptionSession {
-            registry: Arc::downgrade(&self.current),
-            generation: registry.generation,
-            worker: Arc::downgrade(worker),
-        })
-    }
-
     /// Use the already admitted worker and its most recent verified credential.
     /// The caller needs independently verified deployment evidence before calling.
     #[allow(dead_code)]
@@ -1237,7 +1230,7 @@ impl GraphSessions {
         binding: &GraphBinding,
         operator: &str,
         object_id: Uuid,
-    ) -> AppResult<ApplicationReadReply> {
+    ) -> AppResult<crate::application_ownership::ApplicationRead> {
         if object_id.is_nil()
             || operator.len() != 64
             || !operator
@@ -1295,9 +1288,31 @@ impl GraphSessions {
             }
         };
         self.ensure_current(generation, &worker)?;
-        reply
+        let evidence = reply
+            .evidence
+            .ok_or_else(|| invalid("Owned Graph identity absent."))?;
+        let tenant =
+            Uuid::parse_str(&evidence.tenant_id).map_err(|_| invalid("Invalid Graph tenant."))?;
+        if evidence.verification_reads == 0
+            || evidence.principal_fingerprint.as_deref() != Some(operator)
+            || evidence.account != binding.account
+            || !evidence.tenant_id.eq_ignore_ascii_case(&binding.tenant_id)
+        {
+            return Err(invalid("Application read identity changed."));
+        }
+        let response = reply
             .application_read
-            .ok_or_else(|| invalid("Owned application evidence absent."))
+            .ok_or_else(|| invalid("Owned application evidence absent."))?;
+        // This is the only minting site. Never look up a fresh lease after a read.
+        let session = AdoptionSession {
+            registry: Arc::downgrade(&self.current),
+            generation,
+            worker: Arc::downgrade(&worker),
+            tenant,
+            operator: operator.into(),
+            account: evidence.account.to_ascii_lowercase(),
+        };
+        crate::application_ownership::ApplicationRead::from_worker(session, response)
     }
 
     pub async fn verified_binding(&self) -> AppResult<Option<(GraphBinding, ContextEvidence)>> {
@@ -1552,6 +1567,88 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "offline real PowerShell application worker; substitutes MSAL and HTTP"]
+    async fn application_worker_replacement_cannot_adopt_an_earlier_read() {
+        use crate::application_ownership::{tests as ownership, AdoptionTarget};
+        let fixture = Fixture::new();
+        std::fs::write(
+            fixture.root.path().join("application.json"),
+            ownership::application_body().to_string(),
+        )
+        .unwrap();
+        let object = Uuid::parse_str(APPLICATION_OBJECT).unwrap();
+        for replacement in ["same-binding", "no-application-scope", "pimPlan"] {
+            let sessions = GraphSessions::default();
+            let worker = fixture.application_worker(true).await;
+            worker.authenticate().await.unwrap();
+            let operator = worker.probe().await.unwrap().principal_fingerprint.unwrap();
+            sessions.replace(worker.clone()).await.unwrap();
+            let read = sessions
+                .read_existing_application(&worker.binding, &operator, object)
+                .await
+                .unwrap();
+            let delayed = ownership::verify_worker_response(read.clone(), 200, None).unwrap();
+            let receipt = ownership::verify_worker_response(read, 200, None).unwrap();
+            let target = AdoptionTarget {
+                operation_id: Uuid::new_v4().to_string(),
+                workflow_resource_id: "/subscriptions/22222222-2222-4222-8222-222222222222/resourcegroups/rg-fixture/providers/microsoft.logic/workflows/example".into(),
+                hostname: "example.logic.azure.com".into(),
+                workflow_principal_id: Uuid::new_v4(),
+            };
+            let approval = receipt
+                .approve_adoption(target.clone(), |_, _| true)
+                .unwrap();
+            assert_eq!(
+                approval.while_current(|| sessions.current.try_lock().is_err()),
+                Some(true)
+            );
+
+            let next = if replacement == "pimPlan" {
+                let mut plan = binding();
+                plan.purpose = Some("pimPlan".into());
+                plan.probe_uri = "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id".into();
+                plan.scopes = vec!["Policy.Read.All".into()];
+                GraphWorker::spawn_with_module(
+                    plan,
+                    Some(&fixture.root.path().join("Fake.Graph.psm1")),
+                )
+                .await
+                .unwrap()
+            } else {
+                fixture
+                    .application_worker(replacement == "same-binding")
+                    .await
+            };
+            next.authenticate().await.unwrap();
+            let verified = next.probe().await.unwrap();
+            assert_eq!(
+                verified.principal_fingerprint.as_deref(),
+                Some(operator.as_str())
+            );
+            sessions.replace(next.clone()).await.unwrap();
+            let new_read = sessions
+                .read_existing_application(&next.binding, &operator, object)
+                .await;
+            if replacement == "same-binding" {
+                assert!(
+                    ownership::verify_worker_response(new_read.unwrap(), 200, None)
+                        .unwrap()
+                        .is_current()
+                );
+            } else {
+                assert!(new_read.is_err());
+            }
+            assert!(delayed
+                .approve_adoption(target, |_, _| panic!("stale prompt"))
+                .is_err());
+            assert!(approval.while_current(|| panic!("stale launch")).is_none());
+            sessions.invalidate();
+            next.close().await;
+            worker.close().await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "offline real PowerShell application worker; substitutes MSAL and HTTP"]
     async fn application_worker_reads_exact_object_once_and_reuses_only_verified_credential() {
         use crate::application_ownership::{tests as ownership, Unknown};
 
@@ -1588,12 +1685,6 @@ mod tests {
 
             let sessions = GraphSessions::default();
             sessions.replace(worker.clone()).await.unwrap();
-            let lease = sessions.capture_adoption_session(&worker.binding).unwrap();
-            let tenant = Uuid::parse_str(APPLICATION_TENANT).unwrap();
-            assert_eq!(lease.while_current(tenant, &operator, || true), Some(true));
-            assert!(lease
-                .while_current(Uuid::nil(), &operator, || true)
-                .is_none());
             let object = Uuid::parse_str(APPLICATION_OBJECT).unwrap();
             let mut foreign = worker.binding.clone();
             foreign.tenant_id = "44444444-4444-4444-8444-444444444444".into();
@@ -1620,15 +1711,7 @@ mod tests {
                 Some(operator.as_str())
             );
             assert_eq!(context.verification_reads, probes);
-            assert_eq!(response.status, status);
-            assert_eq!(response.body.is_some(), status == 200 && mode == "good");
-            ownership::verify_worker_response(
-                Uuid::parse_str(&context.tenant_id).unwrap(),
-                operator,
-                response.status,
-                response.body,
-                expected,
-            );
+            let receipt = ownership::verify_worker_response(response, status, expected);
             let calls = fixture.calls();
             assert_eq!(calls.len(), 2 * probes as usize + 2);
             let authenticate = &calls[0];
@@ -1649,7 +1732,9 @@ mod tests {
             assert_eq!(read["uri"], APPLICATION_URI);
             assert!(calls.iter().all(|call| call["pid"] == worker.pid));
             sessions.invalidate();
-            assert!(lease.while_current(tenant, &operator, || true).is_none());
+            if let Some(receipt) = receipt {
+                assert!(!receipt.is_current());
+            }
             worker.close().await;
         }
     }

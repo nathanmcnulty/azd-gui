@@ -2,7 +2,7 @@
 //! Generic azd output and saved artifacts never enter this channel.
 use super::{capture_raw, read_bounded_output, CommandSpec, Executable, OperationPersistence};
 use crate::{
-    application_ownership::{valid_endpoint_host, AdoptionApproval},
+    application_ownership::{valid_endpoint_host, AdoptionApproval, AdoptionTarget},
     error::{AppError, AppResult},
     evidence::{read_complete_environment_snapshot, OperationEvidenceContext},
     models::OperationEvent,
@@ -34,6 +34,7 @@ const AZD_DEPLOYMENT_ID_FILE: &str = "AZD_DEPLOYMENT_ID_FILE";
 const ARM_READBACK_LIMIT: usize = 64 * 1024;
 const ARM_READBACK_TIMEOUT: Duration = Duration::from_secs(15);
 const WORKFLOW_ID: &str = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
+const WORKFLOW_PRINCIPAL: &str = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID";
 const APPLICATION_OBJECT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID";
 const APPLICATION_CLIENT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID";
 // Outputs of the reviewed PIM ARM deployment and post-provision producer.
@@ -47,7 +48,7 @@ const OUTPUTS: &[&str] = &[
     "AZD_PIM_SENTINEL_NOTIFICATION_ACTION_GROUP_RESOURCE_ID",
     "AZD_PIM_REVOCATION_LOGIC_APP_NAME",
     WORKFLOW_ID,
-    "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID",
+    WORKFLOW_PRINCIPAL,
     "AZD_PIM_REVOCATION_ALERT_RESOURCE_ID",
     "AZD_PIM_REVOCATION_CUSTOM_EXTENSION_ID",
     "AZD_PIM_REVOCATION_PRE_APPROVAL_CUSTOM_EXTENSION_ID",
@@ -90,13 +91,8 @@ struct SavedEnvironment {
     modified: SystemTime,
     digest: [u8; 32],
     workflow_resource_id: Option<String>,
-}
-
-#[cfg_attr(not(all(test, windows)), allow(dead_code))]
-struct AdoptionTarget {
-    operation_id: String,
-    workflow_resource_id: String,
-    hostname: String,
+    #[serde(skip)]
+    workflow_principal_id: Option<Uuid>,
 }
 
 enum HookAdmission {
@@ -104,6 +100,8 @@ enum HookAdmission {
     OfflineFixture,
     #[cfg_attr(not(all(test, windows)), allow(dead_code))]
     ApprovedAdoption {
+        #[cfg(all(test, windows))]
+        identity_response: Vec<u8>,
         target: oneshot::Sender<AdoptionTarget>,
         decision: oneshot::Receiver<AdoptionApproval>,
     },
@@ -431,6 +429,48 @@ where
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowIdentity {
+    id: String,
+    principal_id: Uuid,
+}
+
+async fn read_workflow_principal(
+    context: &OperationEvidenceContext,
+    workflow: &str,
+    query: impl AsyncFnOnce(CommandSpec) -> AppResult<Vec<u8>>,
+) -> AppResult<Uuid> {
+    if context.azure_cloud.as_deref() != Some("AzureCloud")
+        || !scoped_workflow_id(workflow, context)
+    {
+        return Err(invalid());
+    }
+    let subscription = context
+        .subscription_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(invalid)?;
+    let url = format!("https://management.azure.com{workflow}?api-version=2019-05-01");
+    let read = arm_get(
+        &subscription.to_string(),
+        &url,
+        "{id:id,principalId:identity.principalId}",
+    )
+    .env("AZURE_LOGGING_ENABLE_LOG_FILE", "false");
+    read.validate().map_err(|_| invalid())?;
+    let response = query(read).await?;
+    if response.len() > ARM_READBACK_LIMIT {
+        return Err(invalid());
+    }
+    let identity: WorkflowIdentity = serde_json::from_slice(&response).map_err(|_| invalid())?;
+    if !identity.id.eq_ignore_ascii_case(workflow) || identity.principal_id.is_nil() {
+        return Err(invalid());
+    }
+    Ok(identity.principal_id)
+}
+
 fn arm_get(subscription: &str, url: &str, projection: &str) -> CommandSpec {
     arm_read("GET", subscription, url, projection)
 }
@@ -646,6 +686,9 @@ fn saved_environment(
         modified: saved.modified?,
         digest: Sha256::digest(serde_json::to_vec(&entries).ok()?).into(),
         workflow_resource_id: saved_value(WORKFLOW_ID).map(str::to_ascii_lowercase),
+        workflow_principal_id: saved_value(WORKFLOW_PRINCIPAL)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .filter(|id| !id.is_nil()),
     })
 }
 
@@ -708,35 +751,54 @@ impl Capture {
         operation_id: &str,
         persistence: &OperationPersistence,
     ) -> AppResult<()> {
-        let approval = match self.admission.take().ok_or_else(invalid)? {
+        let (target, decision, principal) = match self.admission.take().ok_or_else(invalid)? {
             #[cfg(all(test, windows))]
             HookAdmission::OfflineFixture => return Ok(()),
-            HookAdmission::ApprovedAdoption { target, decision } => {
-                let denied = || AppError::Invalid("Application adoption was not approved.".into());
-                target
-                    .send(AdoptionTarget {
-                        operation_id: operation_id.into(),
-                        workflow_resource_id: verified.workflow.workflow_resource_id.clone(),
-                        hostname: verified.workflow.hostname.clone(),
-                    })
-                    .map_err(|_| denied())?;
-                tokio::time::timeout(Duration::from_secs(300), decision)
-                    .await
-                    .map_err(|_| denied())?
-                    .map_err(|_| denied())?
+            HookAdmission::ApprovedAdoption {
+                target,
+                decision,
+                #[cfg(all(test, windows))]
+                identity_response,
+            } => {
+                let context = persistence.context.as_ref().ok_or_else(invalid)?;
+                let workflow = &verified.workflow.workflow_resource_id;
+                if verified.saved.workflow_resource_id.as_ref() != Some(workflow) {
+                    return Err(invalid());
+                }
+                #[cfg(all(test, windows))]
+                let query = async move |_| Ok(identity_response);
+                #[cfg(not(all(test, windows)))]
+                let query = capture_arm;
+                let principal = read_workflow_principal(context, workflow, query).await?;
+                if verified.saved.workflow_principal_id != Some(principal) {
+                    return Err(invalid());
+                }
+                (target, decision, principal)
             }
         };
+        let challenge = AdoptionTarget {
+            operation_id: operation_id.into(),
+            workflow_resource_id: verified.workflow.workflow_resource_id.clone(),
+            hostname: verified.workflow.hostname.clone(),
+            workflow_principal_id: principal,
+        };
+        let denied = || AppError::Invalid("Application adoption was not approved.".into());
+        target.send(challenge.clone()).map_err(|_| denied())?;
+        let approval = tokio::time::timeout(Duration::from_secs(300), decision)
+            .await
+            .map_err(|_| denied())?
+            .map_err(|_| denied())?;
         let context = persistence.context.as_ref().ok_or_else(invalid)?;
-        let approved = approval.admit(
-            operation_id,
-            &verified.workflow.workflow_resource_id,
-            &verified.workflow.hostname,
+        let selectors = approval.admit(
+            &challenge,
             &persistence.database,
             &persistence.project_path,
             &context.environment,
         )?;
-        if verified.saved.workflow_resource_id.as_deref()
-            != Some(verified.workflow.workflow_resource_id.as_str())
+        let approved = selectors.application;
+        let scope_id = |value: Option<&str>| value.and_then(|id| Uuid::parse_str(id).ok());
+        if scope_id(context.tenant_id.as_deref()) != Some(selectors.tenant)
+            || scope_id(context.subscription_id.as_deref()) != Some(selectors.subscription)
             || verified.saved.inputs.application_object_id != Some(approved.0)
             || verified
                 .saved
@@ -750,6 +812,17 @@ impl Capture {
         }
         for (key, value) in [
             (WORKFLOW_ID, verified.workflow.workflow_resource_id.clone()),
+            (WORKFLOW_PRINCIPAL, principal.to_string()),
+            (
+                "AZD_GUI_APPROVED_WORKFLOW_PRINCIPAL_ID",
+                principal.to_string(),
+            ),
+            ("AZD_GUI_APPROVED_TENANT_ID", selectors.tenant.to_string()),
+            (
+                "AZD_GUI_APPROVED_SUBSCRIPTION_ID",
+                selectors.subscription.to_string(),
+            ),
+            ("AZD_GUI_APPROVED_OPERATOR_ACCOUNT", selectors.account),
             (
                 "AZD_GUI_APPROVED_WORKFLOW_RESOURCE_ID",
                 verified.workflow.workflow_resource_id.clone(),
@@ -768,14 +841,8 @@ impl Capture {
             ),
             (APPLICATION_OBJECT_ID, approved.0.to_string()),
             (APPLICATION_CLIENT_ID, approved.1.to_string()),
-            (
-                "AZURE_TENANT_ID",
-                context.tenant_id.clone().ok_or_else(invalid)?,
-            ),
-            (
-                "AZURE_SUBSCRIPTION_ID",
-                context.subscription_id.clone().ok_or_else(invalid)?,
-            ),
+            ("AZURE_TENANT_ID", selectors.tenant.to_string()),
+            ("AZURE_SUBSCRIPTION_ID", selectors.subscription.to_string()),
             (
                 "AZURE_RESOURCE_GROUP",
                 context.resource_group.clone().ok_or_else(invalid)?,
@@ -824,7 +891,8 @@ impl Capture {
             || prepared
                 .approved_application
                 .is_some_and(|(object, client)| {
-                    saved_environment.inputs.application_object_id != Some(object)
+                    saved_environment.workflow_principal_id != prepared.saved.workflow_principal_id
+                        || saved_environment.inputs.application_object_id != Some(object)
                         || saved_environment.inputs.application_client_id != Some(client)
                 })
             || saved_environment.workflow_resource_id.as_deref()

@@ -197,8 +197,9 @@ struct Identity {
 const MAX_APPLICATION_RESPONSE_BYTES: usize = 64 * 1024;
 const APPLICATION_FIELDS: &str = "id,appId,signInAudience,identifierUris,api";
 
-#[derive(Clone)]
-struct ApplicationRead {
+#[cfg_attr(test, derive(Clone))]
+pub(crate) struct ApplicationRead {
+    authority: AdoptionAuthority,
     // The owned transport attests its identity outside the Graph body.
     identity: Identity,
     status: reqwest::StatusCode,
@@ -277,6 +278,23 @@ fn application_request(object_id: Uuid) -> AppResult<reqwest::Request> {
 }
 
 impl ApplicationRead {
+    pub(crate) fn from_worker(
+        session: crate::graph_session::AdoptionSession,
+        response: crate::graph_session::ApplicationReadReply,
+    ) -> AppResult<Self> {
+        let (tenant, operator) = session.identity();
+        Ok(Self {
+            identity: Identity {
+                tenant,
+                operator: operator.into(),
+            },
+            authority: AdoptionAuthority::OwnedGraph(session),
+            status: reqwest::StatusCode::from_u16(response.status)
+                .map_err(|_| invalid("Invalid Graph status."))?,
+            body: response.body.unwrap_or_default().into_bytes(),
+        })
+    }
+
     fn application(&self) -> Result<GraphApplication, Unknown> {
         use reqwest::StatusCode;
         match self.status {
@@ -397,6 +415,7 @@ pub(crate) enum Verification {
 }
 
 struct Pending {
+    authority: AdoptionAuthority,
     target: Target,
     identity: Identity,
     endpoint_host: String,
@@ -712,6 +731,11 @@ impl Reviews {
             identifier_uri_matches: true,
             access_token_version: 2,
         };
+        if !response.authority.current(&identity) {
+            return Ok(Verification::Unknown {
+                reason: Unknown::Cancelled,
+            });
+        }
         let checked_at = crate::timestamp::now();
         let verification_digest = digest(json!([
             "application-registration-verification",
@@ -727,6 +751,7 @@ impl Reviews {
         ]));
         let binding = Box::new(Binding::new(target.clone(), &identity));
         state.pending = Some(Pending {
+            authority: response.authority,
             target,
             identity,
             endpoint_host,
@@ -759,6 +784,7 @@ impl Reviews {
         })?;
         let target = resolve(state.revision)?;
         if pending.issued.elapsed() >= REVIEW_LIFETIME
+            || !pending.authority.current(&pending.identity)
             || pending.target != target
             || expected_digest != pending.digest
             || transport.identity().ok().as_ref() != Some(&pending.identity)
@@ -779,6 +805,7 @@ impl Reviews {
             pending.digest
         ]));
         Ok(ReviewReceipt {
+            authority: pending.authority,
             binding: Binding::new(target, &pending.identity),
             kind: "ownershipReviewDecision",
             application_id: pending.properties.application_id,
@@ -795,6 +822,8 @@ impl Reviews {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewReceipt {
+    #[serde(skip)]
+    authority: AdoptionAuthority,
     kind: &'static str,
     binding: Binding,
     application_id: Uuid,
@@ -810,49 +839,77 @@ pub struct ReviewReceipt {
 
 /// Native-only authorization consumed by the one selected operation.
 /// The serialized review decision never contains this authority.
-pub(crate) enum AdoptionAuthority {
-    #[allow(dead_code)]
+#[cfg_attr(test, derive(Clone))]
+enum AdoptionAuthority {
     OwnedGraph(crate::graph_session::AdoptionSession),
+    #[cfg(test)]
+    ReviewOnly,
     #[cfg(all(test, windows))]
     OfflineFixture,
 }
 
 impl AdoptionAuthority {
-    fn while_current<T>(&self, binding: &Binding, action: impl FnOnce() -> T) -> Option<T> {
+    fn current(&self, identity: &Identity) -> bool {
         match self {
-            Self::OwnedGraph(session) => {
-                session.while_current(binding.target.tenant_id, &binding.operator_digest, action)
-            }
-            #[cfg(all(test, windows))]
-            Self::OfflineFixture => Some(action()),
+            Self::OwnedGraph(session) => session
+                .while_current(identity.tenant, &identity.operator, || ())
+                .is_some(),
+            #[cfg(test)]
+            _ => true,
         }
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AdoptionTarget {
+    pub(crate) operation_id: String,
+    pub(crate) workflow_resource_id: String,
+    pub(crate) hostname: String,
+    pub(crate) workflow_principal_id: Uuid,
+}
+
 pub(crate) struct AdoptionApproval {
     review: ReviewReceipt,
-    authority: AdoptionAuthority,
-    operation_id: String,
-    workflow_resource_id: String,
+    target: AdoptionTarget,
 }
 
 impl ReviewReceipt {
-    /// The callback must be the native confirmation for this exact operation
-    /// and reviewed application. A review receipt alone grants no write.
+    fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        // Evaluate the deadline after acquiring the worker registry lock, immediately
+        // before invoking the caller (including child spawn).
+        let launch = || (self.issued.elapsed() < REVIEW_LIFETIME).then(action);
+        match &self.authority {
+            AdoptionAuthority::OwnedGraph(session) => session
+                .while_current(
+                    self.binding.target.tenant_id,
+                    &self.binding.operator_digest,
+                    launch,
+                )
+                .flatten(),
+            #[cfg(test)]
+            AdoptionAuthority::ReviewOnly => None,
+            #[cfg(all(test, windows))]
+            AdoptionAuthority::OfflineFixture => launch(),
+        }
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.while_current(|| ()).is_some()
+    }
+
+    /// Native confirmation must display this exact operation and workflow.
     #[allow(dead_code)]
     pub(crate) fn approve_adoption(
         self,
-        operation_id: &str,
-        workflow_resource_id: &str,
-        authority: AdoptionAuthority,
-        confirm: impl FnOnce(&Self) -> bool,
+        target: AdoptionTarget,
+        confirm: impl FnOnce(&Self, &AdoptionTarget) -> bool,
     ) -> AppResult<AdoptionApproval> {
-        if uuid(operation_id).is_none()
-            || self.issued.elapsed() >= REVIEW_LIFETIME
-            || authority.while_current(&self.binding, || ()).is_none()
-            || !confirm(&self)
-            || self.issued.elapsed() >= REVIEW_LIFETIME
-            || authority.while_current(&self.binding, || ()).is_none()
+        if uuid(&target.operation_id).is_none()
+            || target.workflow_principal_id.is_nil()
+            || self.endpoint_host != target.hostname
+            || !self.is_current()
+            || !confirm(&self, &target)
+            || !self.is_current()
         {
             return Err(invalid(
                 "Application adoption needs a current native approval.",
@@ -860,45 +917,52 @@ impl ReviewReceipt {
         }
         Ok(AdoptionApproval {
             review: self,
-            authority,
-            operation_id: operation_id.into(),
-            workflow_resource_id: workflow_resource_id.into(),
+            target,
         })
     }
 }
 
+pub(crate) struct ApprovedSelectors {
+    pub(crate) application: (Uuid, Uuid),
+    pub(crate) tenant: Uuid,
+    pub(crate) subscription: Uuid,
+    pub(crate) account: String,
+}
+
 impl AdoptionApproval {
     pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
-        if self.review.issued.elapsed() >= REVIEW_LIFETIME {
-            return None;
-        }
-        self.authority.while_current(&self.review.binding, action)
+        self.review.while_current(action)
     }
 
     pub(crate) fn admit(
         &self,
-        operation_id: &str,
-        workflow_resource_id: &str,
-        hostname: &str,
+        target: &AdoptionTarget,
         database: &Database,
         project_path: &str,
         environment: &str,
-    ) -> AppResult<(Uuid, Uuid)> {
-        if self.operation_id != operation_id
-            || self.workflow_resource_id != workflow_resource_id
-            || self.review.endpoint_host != hostname
-            || self.review.issued.elapsed() >= REVIEW_LIFETIME
-            || self.while_current(|| ()).is_none()
-            || registered_target(database, project_path, environment)? != self.review.binding.target
+    ) -> AppResult<ApprovedSelectors> {
+        let registered = registered_target(database, project_path, environment)?;
+        if &self.target != target
+            || !self.review.is_current()
+            || registered != self.review.binding.target
         {
             return Err(invalid(
                 "Application adoption approval no longer matches the operation.",
             ));
         }
-        Ok((
-            self.review.binding.target.object_id,
-            self.review.application_id,
-        ))
+        let account = match &self.review.authority {
+            AdoptionAuthority::OwnedGraph(session) => session.account(),
+            #[cfg(test)]
+            AdoptionAuthority::ReviewOnly => return Err(invalid("Review only.")),
+            #[cfg(all(test, windows))]
+            AdoptionAuthority::OfflineFixture => "operator@example.test",
+        };
+        Ok(ApprovedSelectors {
+            application: (registered.object_id, self.review.application_id),
+            tenant: registered.tenant_id,
+            subscription: registered.subscription_id,
+            account: account.into(),
+        })
     }
 }
 
@@ -1087,11 +1151,10 @@ pub(crate) mod tests {
         database: &Database,
         project: &str,
         environment: &str,
-        operation_id: &str,
-        workflow_resource_id: &str,
-        hostname: &str,
+        challenge: AdoptionTarget,
         application_id: Uuid,
     ) -> AppResult<AdoptionApproval> {
+        let hostname = challenge.hostname.as_str();
         let target = registered_target(database, project, environment)?;
         let identity = Identity {
             tenant: target.tenant_id,
@@ -1107,6 +1170,7 @@ pub(crate) mod tests {
         // The Windows fixture uses the same synthetic workflow as the parser fixture.
         assert_eq!(hostname, WORKFLOW_HOST);
         transport.response = Ok(ApplicationRead {
+            authority: AdoptionAuthority::OfflineFixture,
             identity,
             status: reqwest::StatusCode::OK,
             body: serde_json::to_vec(&response)?,
@@ -1129,12 +1193,7 @@ pub(crate) mod tests {
         };
         reviews
             .confirm(|_| Ok(target), &transport, &verification_digest)?
-            .approve_adoption(
-                operation_id,
-                workflow_resource_id,
-                AdoptionAuthority::OfflineFixture,
-                |_| true,
-            )
+            .approve_adoption(challenge, |_, _| true)
     }
 
     struct Scripted {
@@ -1154,6 +1213,7 @@ pub(crate) mod tests {
                 identity: Some(identity.clone()),
                 reviewed_host: Some(WORKFLOW_HOST),
                 response: Ok(ApplicationRead {
+                    authority: AdoptionAuthority::ReviewOnly,
                     identity,
                     status: reqwest::StatusCode::OK,
                     body: serde_json::to_vec(&application_body()).unwrap(),
@@ -1206,26 +1266,22 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn verify_worker_response(
-        tenant: Uuid,
-        operator: String,
+        response: ApplicationRead,
         status: u16,
-        body: Option<String>,
         expected_unknown: Option<Unknown>,
-    ) {
+    ) -> Option<ReviewReceipt> {
         let fixture = Fixture::new();
         let request = fixture.request();
-        let identity = Identity { tenant, operator };
+        assert_eq!(response.status.as_u16(), status);
+        assert_eq!(response.body.is_empty(), expected_unknown.is_some());
         let transport = Scripted {
-            identity: Some(identity.clone()),
+            identity: Some(response.identity.clone()),
             reviewed_host: Some(WORKFLOW_HOST),
-            response: Ok(ApplicationRead {
-                identity,
-                status: reqwest::StatusCode::from_u16(status).unwrap(),
-                body: body.unwrap_or_default().into_bytes(),
-            }),
+            response: Ok(response),
             read_count: Cell::new(0),
         };
         let result = fixture.verify_saved(&request, &transport).unwrap();
+        assert_eq!(transport.read_count.get(), 1);
         match (result, expected_unknown) {
             (
                 Verification::Verified {
@@ -1237,13 +1293,15 @@ pub(crate) mod tests {
                 let receipt = fixture
                     .confirm_saved(&request, &transport, &verification_digest)
                     .unwrap();
-                let receipt = serde_json::to_value(receipt).unwrap();
-                assert_eq!(receipt["binding"]["objectId"], OBJECT);
-                assert_eq!(receipt["applicationId"], APPLICATION);
-                assert!(receipt.get("body").is_none());
+                let serialized = serde_json::to_value(&receipt).unwrap();
+                assert!(!serialized.to_string().contains("operator@example.test"));
+                assert_eq!(serialized["binding"]["objectId"], OBJECT);
+                assert_eq!(serialized["applicationId"], APPLICATION);
+                assert!(serialized.get("body").is_none());
                 assert!(fixture
                     .confirm_saved(&request, &transport, &verification_digest)
                     .is_err());
+                Some(receipt)
             }
             (Verification::Unknown { reason }, Some(expected)) => {
                 assert_eq!(
@@ -1253,10 +1311,10 @@ pub(crate) mod tests {
                 assert!(fixture
                     .confirm_saved(&request, &transport, &"a".repeat(64))
                     .is_err());
+                None
             }
             _ => panic!("Unexpected application verification state"),
         }
-        assert_eq!(transport.read_count.get(), 1);
     }
 
     #[test]
