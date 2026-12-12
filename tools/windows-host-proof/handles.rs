@@ -13,7 +13,19 @@ use windows_sys::Win32::{
     Storage::FileSystem::*,
 };
 
-fn private(file: &File, sid: &str) -> bool {
+enum Refusal {
+    Info,
+    Reparse,
+    Kind,
+    Links,
+    Volume,
+    Index,
+    Security,
+    Conversion,
+    Mismatch,
+}
+
+fn private(file: &File, sid: &str) -> Result<(), Refusal> {
     let mut descriptor = null_mut();
     let mut text = null_mut();
     let mut count = 0;
@@ -32,7 +44,7 @@ fn private(file: &File, sid: &str) -> bool {
             &mut descriptor,
         ) != 0
         {
-            return false;
+            return Err(Refusal::Security);
         }
         let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
             descriptor,
@@ -43,9 +55,8 @@ fn private(file: &File, sid: &str) -> bool {
         ) != 0;
         // NTFS can mark the protected DACL auto-inherited. Still require
         // exactly one explicit full-control allow ACE and the same owner.
-        let matched = ok
-            && !text.is_null()
-            && count > 0
+        let converted = ok && !text.is_null() && count > 0;
+        let matched = converted
             && String::from_utf16_lossy(std::slice::from_raw_parts(text, count as usize))
                 .trim_end_matches('\0')
                 .replace("D:PAI(", "D:P(")
@@ -54,25 +65,46 @@ fn private(file: &File, sid: &str) -> bool {
             LocalFree(text.cast());
         }
         LocalFree(descriptor);
-        matched
+        if !converted {
+            Err(Refusal::Conversion)
+        } else if !matched {
+            Err(Refusal::Mismatch)
+        } else {
+            Ok(())
+        }
     }
 }
 
 type Id = (u32, u32, u32);
 fn inspect(file: &File, dir: bool, sid: Option<&str>) -> Option<Id> {
+    checked(file, dir, sid).ok()
+}
+
+fn checked(file: &File, dir: bool, sid: Option<&str>) -> Result<Id, Refusal> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: initialized output storage, file borrowed for the call.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != dir
-        || (!dir && info.nNumberOfLinks != 1)
-        || info.dwVolumeSerialNumber == 0
-        || (info.nFileIndexHigh | info.nFileIndexLow) == 0
-        || sid.is_some_and(|s| !private(file, s))
-    {
-        return None;
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(Refusal::Info);
     }
-    Some((
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Refusal::Reparse);
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != dir {
+        return Err(Refusal::Kind);
+    }
+    if !dir && info.nNumberOfLinks != 1 {
+        return Err(Refusal::Links);
+    }
+    if info.dwVolumeSerialNumber == 0 {
+        return Err(Refusal::Volume);
+    }
+    if (info.nFileIndexHigh | info.nFileIndexLow) == 0 {
+        return Err(Refusal::Index);
+    }
+    if let Some(s) = sid {
+        private(file, s)?;
+    }
+    Ok((
         info.dwVolumeSerialNumber,
         info.nFileIndexHigh,
         info.nFileIndexLow,
@@ -111,7 +143,27 @@ impl Project {
         let mut chain = Vec::new();
         for path in folder.ancestors().collect::<Vec<_>>().into_iter().rev() {
             let handle = directory(path, path == azure).unwrap();
-            let id = inspect(&handle, true, path.starts_with(root).then_some(sid)).unwrap();
+            let private = path.starts_with(root);
+            // Only the source line survives supervisor filtering. Keep sites distinct.
+            let id = match checked(&handle, true, private.then_some(sid)) {
+                Ok(id) => id,
+                Err(Refusal::Info) if !private => panic!("ancestor Info"),
+                Err(Refusal::Reparse) if !private => panic!("ancestor Reparse"),
+                Err(Refusal::Kind) if !private => panic!("ancestor Kind"),
+                Err(Refusal::Volume) if !private => panic!("ancestor Volume"),
+                Err(Refusal::Index) if !private => panic!("ancestor Index"),
+                Err(Refusal::Info) => panic!("directory Info"),
+                Err(Refusal::Reparse) => panic!("directory Reparse"),
+                Err(Refusal::Kind) => panic!("directory Kind"),
+                Err(Refusal::Links) => panic!("directory Links"),
+                Err(Refusal::Volume) => panic!("directory Volume"),
+                Err(Refusal::Index) => panic!("directory Index"),
+                Err(Refusal::Security) => panic!("directory Security"),
+                Err(Refusal::Conversion) => panic!("directory Conversion"),
+                Err(Refusal::Mismatch) if path == root => panic!("root ACL"),
+                Err(Refusal::Mismatch) if path == azure => panic!("azure ACL"),
+                Err(Refusal::Mismatch) => panic!("dev ACL"),
+            };
             chain.push((path.to_owned(), handle, id));
         }
         Self {
