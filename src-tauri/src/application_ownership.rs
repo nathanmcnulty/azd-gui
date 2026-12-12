@@ -724,7 +724,7 @@ fn binding_values(target: &Target, identity: &Identity) -> Value {
 
 impl Reviews {
     // Restore the already verified fixture only for the restart test.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn admit_prior(&self, prior: Arc<PriorDeployment>) -> AppResult<()> {
         let mut state = self
             .0
