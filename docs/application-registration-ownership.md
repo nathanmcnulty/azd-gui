@@ -120,8 +120,9 @@ readback is consumed once and binds to the full admitted operation context.
 Only the normalized deployment and workflow IDs move forward in capture.
 
 The binder reads through the original native-owned handle. The capture checks
-Azure CLI's selected public-cloud tenant and enabled subscription before a GET
-to the exact resource-group deployment. Both requests limit captured output,
+the selected tenant and enabled subscription with a live public Azure ARM read
+before a second GET to the exact resource-group deployment. The runner rejects
+identifiers that the Windows Azure CLI wrapper cannot pass safely. Both requests limit captured output,
 and the deployment query returns only the deployment ID, status and workflow
 output. The hook starts only after a successful readback and a fresh comparison
 of the saved environment. The coordinator still needs to retain the private

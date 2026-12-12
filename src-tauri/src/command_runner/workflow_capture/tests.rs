@@ -153,7 +153,7 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
                 )),
                 fixture: Some(ReadbackFixture {
                     responses: [
-                        account_result().to_string().into_bytes(),
+                        subscription_result().to_string().into_bytes(),
                         arm_result(&output.workflow_resource_id)
                             .to_string()
                             .into_bytes(),
@@ -173,11 +173,10 @@ fn locator_file(bytes: &[u8]) -> fs::File {
     file
 }
 
-fn account_result() -> Value {
+fn subscription_result() -> Value {
     json!({
-        "id": "22222222-2222-4222-8222-222222222222",
+        "subscriptionId": "22222222-2222-4222-8222-222222222222",
         "tenantId": "11111111-1111-4111-8111-111111111111",
-        "environmentName": "AzureCloud",
         "state": "Enabled"
     })
 }
@@ -255,24 +254,29 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
         (output, specs)
     };
 
-    let (result, commands) = read(account_result(), response.to_string().into_bytes()).await;
+    let (result, commands) = read(subscription_result(), response.to_string().into_bytes()).await;
     assert_eq!(result.unwrap(), WORKFLOW.to_ascii_lowercase());
-    let [account, arm] = commands.as_slice() else {
+    let [subscription_read, arm] = commands.as_slice() else {
         panic!("Expected two bounded reads.");
     };
     let subscription = context.subscription_id.as_deref().unwrap();
+    let subscription_url =
+        format!("https://management.azure.com/subscriptions/{subscription}?api-version=2022-12-01");
     assert_eq!(
-        account.args,
+        subscription_read.args,
         [
-            "account",
-            "show",
+            "rest",
+            "--method",
+            "GET",
+            "--url",
+            &subscription_url,
             "--subscription",
             subscription,
             "--output",
             "json",
             "--only-show-errors",
             "--query",
-            "{id:id,tenantId:tenantId,environmentName:environmentName,state:state}"
+            "{subscriptionId:subscriptionId,tenantId:tenantId,state:state}"
         ]
     );
     let expected_url = format!(
@@ -298,12 +302,11 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
     assert_eq!(arm.args[11], "{id:id,properties:{provisioningState:properties.provisioningState,outputs:{AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID}}}");
 
     for (field, value) in [
-        ("id", "66666666-6666-4666-8666-666666666666"),
+        ("subscriptionId", "66666666-6666-4666-8666-666666666666"),
         ("tenantId", "55555555-5555-4555-8555-555555555555"),
-        ("environmentName", "AzureUSGovernment"),
         ("state", "Disabled"),
     ] {
-        let mut account = account_result();
+        let mut account = subscription_result();
         account[field] = json!(value);
         let (result, commands) = read(account, response.to_string().into_bytes()).await;
         assert!(result.is_err(), "{field}");
@@ -330,17 +333,45 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
         let mut candidate = response.clone();
         *candidate.pointer_mut(pointer).unwrap() = value;
         assert!(
-            read(account_result(), candidate.to_string().into_bytes())
+            read(subscription_result(), candidate.to_string().into_bytes())
                 .await
                 .0
                 .is_err(),
             "{pointer}"
         );
     }
-    assert!(read(account_result(), vec![b' '; ARM_READBACK_LIMIT + 1])
-        .await
-        .0
-        .is_err());
+    assert!(
+        read(subscription_result(), vec![b' '; ARM_READBACK_LIMIT + 1])
+            .await
+            .0
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn windows_cli_unsafe_name_is_rejected_before_starting_any_read() {
+    let fixture = Fixture::new();
+    let mut context = fixture.persistence().context.unwrap();
+    context.resource_group = Some("rg(dev)".into());
+    let locator = format!(
+        "{}\n",
+        json!({
+            "deploymentId": DEPLOYMENT.replace("rg-fixture", "rg(dev)"),
+            "layer": ""
+        })
+    );
+    let id = deployment_id(locator.as_bytes(), &context).unwrap();
+    let result = read_arm_workflow(
+        &context,
+        &id,
+        |_| -> std::future::Ready<AppResult<Vec<u8>>> {
+            panic!("an unsafe Windows CLI command reached the read boundary")
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(AppError::Invalid(message))
+        if message == "The installed Azure CLI cannot safely pass this deployment identifier."
+    ));
 }
 
 async fn result(receiver: oneshot::Receiver<Receipt>) -> Option<Receipt> {

@@ -604,6 +604,24 @@ impl OperationManager {
         Ok(receiver)
     }
 
+    fn spawn_reviewed_if_reserved<T>(
+        &self,
+        operation_id: &str,
+        spawn: impl FnOnce() -> T,
+    ) -> AppResult<Option<T>> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Invalid("Operation registry is unavailable.".into()))?;
+        // Use the same lock as cancel() to establish which action wins.
+        if !registry.capturing_workflow
+            || !matches!(registry.cancellations.get(operation_id), Some(Some(_)))
+        {
+            return Ok(None);
+        }
+        Ok(Some(spawn()))
+    }
+
     // Return whether the reservation finished without an accepted cancellation.
     // cancel() takes the sender under the same lock before waking the child.
     fn remove(&self, operation_id: &str) -> bool {
@@ -690,14 +708,27 @@ impl BoundedLineBuffer {
 }
 
 pub async fn capture(spec: CommandSpec, timeout: Duration) -> AppResult<CapturedOutput> {
-    capture_with_limit(spec, timeout, MAX_CAPTURE_BYTES_PER_STREAM).await
+    let result = capture_raw(spec, timeout, MAX_CAPTURE_BYTES_PER_STREAM).await?;
+    Ok(CapturedOutput {
+        stdout: redact(&String::from_utf8_lossy(&result.stdout)),
+        stderr: redact(&String::from_utf8_lossy(&result.stderr)),
+        success: result.success,
+        executable_path: result.executable_path,
+    })
 }
 
-async fn capture_with_limit(
+struct RawCapturedOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    success: bool,
+    executable_path: String,
+}
+
+async fn capture_raw(
     spec: CommandSpec,
     timeout: Duration,
     limit: usize,
-) -> AppResult<CapturedOutput> {
+) -> AppResult<RawCapturedOutput> {
     let executable_name = spec.executable.command().to_string();
     let (mut command, executable) = spec.process()?;
     let executable_path = display_executable(&executable);
@@ -728,9 +759,9 @@ async fn capture_with_limit(
     .await
     .map_err(|_| AppError::Timeout(executable_path.clone()))?;
     let status = status?;
-    Ok(CapturedOutput {
-        stdout: redact(&String::from_utf8_lossy(&stdout?)),
-        stderr: redact(&String::from_utf8_lossy(&stderr?)),
+    Ok(RawCapturedOutput {
+        stdout: stdout?,
+        stderr: stderr?,
         success: status.success(),
         executable_path,
     })
@@ -1000,14 +1031,10 @@ fn spawn_native_operation(
             match readback {
                 Some(Ok(verified)) => Some((capture, verified)),
                 outcome => {
-                    let (state, level, message) = if outcome.is_none() {
-                        ("cancelled", "warning", "Operation cancelled.")
-                    } else {
-                        (
-                            "failed",
-                            "error",
-                            "The reviewed workflow deployment could not be verified.",
-                        )
+                    let (state, level, message) = match outcome {
+                        None => ("cancelled", "warning", "Operation cancelled.".to_owned()),
+                        Some(Err(error)) => ("failed", "error", error.to_string()),
+                        Some(Ok(_)) => unreachable!(),
                     };
                     let event = emit_event(
                         &events,
@@ -1016,7 +1043,7 @@ fn spawn_native_operation(
                         state,
                         "system",
                         level,
-                        message,
+                        &message,
                         None,
                         None,
                     );
@@ -1052,7 +1079,38 @@ fn spawn_native_operation(
             }
         };
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = match command.spawn() {
+        let spawn = if captures_workflow {
+            operations.spawn_reviewed_if_reserved(&operation_id, || command.spawn())
+        } else {
+            Ok(Some(command.spawn()))
+        };
+        let spawned = match spawn {
+            Ok(Some(child)) => child,
+            outcome => {
+                let (state, level, message) = match outcome {
+                    Ok(None) => ("cancelled", "warning", "Operation cancelled.".to_owned()),
+                    Err(error) => ("failed", "error", error.to_string()),
+                    Ok(Some(_)) => unreachable!(),
+                };
+                let event = emit_event(
+                    &events,
+                    &operation_id,
+                    &kind,
+                    state,
+                    "system",
+                    level,
+                    &message,
+                    None,
+                    None,
+                );
+                if let Some(persistence) = persistence.as_ref() {
+                    persistence.record(&event);
+                }
+                operations.remove(&operation_id);
+                return;
+            }
+        };
+        let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
                 let message = if error.kind() == std::io::ErrorKind::NotFound {
@@ -1171,7 +1229,7 @@ fn spawn_native_operation(
         let timeout = tokio::time::sleep(operation_timeout(&kind));
         tokio::pin!(timeout);
         let status = tokio::select! {
-            value = child.wait() => value,
+            biased;
             _ = &mut cancel_receiver => {
                 cancelled = true;
                 if let Some(tree) = &tree {
@@ -1180,6 +1238,7 @@ fn spawn_native_operation(
                 let _ = child.kill().await;
                 child.wait().await
             }
+            value = child.wait() => value,
             _ = &mut timeout => {
                 timed_out = true;
                 if let Some(tree) = &tree {
@@ -1206,6 +1265,9 @@ fn spawn_native_operation(
                 None
             }
         };
+        if captures_workflow && cancel_receiver.try_recv().is_ok() {
+            cancelled = true;
+        }
         if !captures_workflow {
             operations.remove(&operation_id);
         }
@@ -1293,6 +1355,28 @@ fn spawn_native_operation(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn accepted_cancellation_prevents_reviewed_hook_launch() {
+        let operations = super::OperationManager::default();
+        let mut cancellation = operations.reserve("reviewed", true).unwrap();
+        assert!(operations.cancel("reviewed").await);
+        assert!(cancellation.try_recv().is_ok());
+        let result = operations
+            .spawn_reviewed_if_reserved("reviewed", || panic!("cancelled hook would have started"))
+            .unwrap();
+        assert_eq!(result, None::<()>);
+        assert!(!operations.remove("reviewed"));
+
+        let _cancellation = operations.reserve("admitted", true).unwrap();
+        assert_eq!(
+            operations
+                .spawn_reviewed_if_reserved("admitted", || "started")
+                .unwrap(),
+            Some("started")
+        );
+        assert!(operations.remove("admitted"));
+    }
+
     #[test]
     fn executable_check_rejects_directories_and_missing_files() {
         let directory = tempfile::tempdir().unwrap();

@@ -1,8 +1,6 @@
 //! Native-only evidence for the registered azd-pim workflow producer.
 //! Generic azd output and saved artifacts never enter this channel.
-use super::{
-    capture_with_limit, read_bounded_output, CommandSpec, Executable, OperationPersistence,
-};
+use super::{capture_raw, read_bounded_output, CommandSpec, Executable, OperationPersistence};
 use crate::{
     application_ownership::valid_endpoint_host,
     error::{AppError, AppResult},
@@ -221,10 +219,9 @@ impl DeploymentReadback {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AzureAccount {
-    id: Uuid,
+struct ArmSubscription {
+    subscription_id: Uuid,
     tenant_id: Uuid,
-    environment_name: String,
     state: String,
 }
 
@@ -246,54 +243,39 @@ where
     let subscription = required_id(context.subscription_id.as_deref())?;
     let tenant = required_id(context.tenant_id.as_deref())?;
     let subscription_arg = subscription.to_string();
-    let account_result = query(CommandSpec::new(
-        Executable::AzureCli,
-        [
-            "account",
-            "show",
-            "--subscription",
-            &subscription_arg,
-            "--output",
-            "json",
-            "--only-show-errors",
-            "--query",
-            "{id:id,tenantId:tenantId,environmentName:environmentName,state:state}",
-        ],
+    let deployment_url =
+        format!("https://management.azure.com{deployment_id}?api-version=2025-04-01");
+    let deployment_projection = format!(
+        "{{id:id,properties:{{provisioningState:properties.provisioningState,outputs:{{{WORKFLOW_ID}:properties.outputs.{WORKFLOW_ID}}}}}}}"
+    );
+    let deployment = arm_get(&subscription_arg, &deployment_url, &deployment_projection);
+    deployment.validate().map_err(|_| {
+        AppError::Invalid(
+            "The installed Azure CLI cannot safely pass this deployment identifier.".into(),
+        )
+    })?;
+
+    let subscription_url =
+        format!("https://management.azure.com/subscriptions/{subscription}?api-version=2022-12-01");
+    let subscription_response = query(arm_get(
+        &subscription_arg,
+        &subscription_url,
+        "{subscriptionId:subscriptionId,tenantId:tenantId,state:state}",
     ))
     .await?;
-    if account_result.len() > ARM_READBACK_LIMIT {
+    if subscription_response.len() > ARM_READBACK_LIMIT {
         return Err(invalid());
     }
-    let account: AzureAccount = serde_json::from_slice(&account_result).map_err(|_| invalid())?;
-    if account.id != subscription
-        || account.tenant_id != tenant
-        || account.environment_name != "AzureCloud"
-        || account.state != "Enabled"
+    let subscription_readback: ArmSubscription =
+        serde_json::from_slice(&subscription_response).map_err(|_| invalid())?;
+    if subscription_readback.subscription_id != subscription
+        || subscription_readback.tenant_id != tenant
+        || subscription_readback.state != "Enabled"
     {
         return Err(invalid());
     }
-    let url = format!("https://management.azure.com{deployment_id}?api-version=2025-04-01");
-    let projection = format!(
-        "{{id:id,properties:{{provisioningState:properties.provisioningState,outputs:{{{WORKFLOW_ID}:properties.outputs.{WORKFLOW_ID}}}}}}}"
-    );
-    let response = query(CommandSpec::new(
-        Executable::AzureCli,
-        [
-            "rest",
-            "--method",
-            "GET",
-            "--url",
-            &url,
-            "--subscription",
-            &subscription_arg,
-            "--output",
-            "json",
-            "--only-show-errors",
-            "--query",
-            &projection,
-        ],
-    ))
-    .await?;
+
+    let response = query(deployment).await?;
     if response.len() > ARM_READBACK_LIMIT {
         return Err(invalid());
     }
@@ -310,14 +292,34 @@ where
     Ok(workflow_resource_id)
 }
 
+fn arm_get(subscription: &str, url: &str, projection: &str) -> CommandSpec {
+    CommandSpec::new(
+        Executable::AzureCli,
+        [
+            "rest",
+            "--method",
+            "GET",
+            "--url",
+            url,
+            "--subscription",
+            subscription,
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query",
+            projection,
+        ],
+    )
+}
+
 async fn capture_arm(spec: CommandSpec) -> AppResult<Vec<u8>> {
-    let output = capture_with_limit(spec, ARM_READBACK_TIMEOUT, ARM_READBACK_LIMIT + 1)
+    let output = capture_raw(spec, ARM_READBACK_TIMEOUT, ARM_READBACK_LIMIT + 1)
         .await
         .map_err(|_| invalid())?;
     if !output.success {
         return Err(invalid());
     }
-    Ok(output.stdout.into_bytes())
+    Ok(output.stdout)
 }
 
 impl PreparedCapture {
