@@ -28,8 +28,12 @@ public static class Bootstrap
     internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true };
 }
 
-public sealed record SessionOptions(string RequirementsDigest, string Account, string TenantId, string ClientId, string Resource, string[] Scopes, string ProbeUri, string? Purpose = null);
-public sealed record GraphObservation(string Account, string TenantId, string ClientId, string Resource, string[] Scopes, string AuthType = "Delegated", string ContextScope = "Process", string Environment = "Global", string? PrincipalFingerprint = null, int VerificationReads = 0, int PimReadsAttempted = 0, int PimReadsCompleted = 0);
+public sealed record SessionOptions(string RequirementsDigest, string Account, string TenantId, string ClientId, string Resource, string[] Scopes, string ProbeUri, string? Purpose = null, bool SavedReview = false);
+public sealed record GraphObservation(string Account, string TenantId, string ClientId, string Resource, string[] Scopes, string AuthType = "Delegated", string ContextScope = "Process", string Environment = "Global", string? PrincipalFingerprint = null, int VerificationReads = 0, int PimReadsAttempted = 0, int PimReadsCompleted = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReviewSubject { get; init; }
+}
 public sealed record PimWriteObservation(string Method, string Uri, string Outcome);
 
 public sealed class GraphBoundaryException(string code) : InvalidOperationException(code)
@@ -44,14 +48,6 @@ internal interface IMsalSession
     string ClientId { get; }
     Task<AuthenticationResult> AuthenticateAsync(string[] scopes, string account, CancellationToken cancellation);
     Task<AuthenticationResult> RefreshAsync(string[] scopes, IAccount account, CancellationToken cancellation);
-}
-
-// A provider can supply an already-held credential only. This contract cannot
-// run MSAL, inspect a shared cache, refresh or request scopes. The production
-// MSAL session has no such capability; only the offline substitute implements it.
-internal interface IExistingGraphCredential
-{
-    AuthenticationResult? Current { get; }
 }
 
 internal sealed class MsalSession : IMsalSession
@@ -81,13 +77,17 @@ public sealed class OwnedGraphSession : IDisposable
     private readonly SessionOptions options;
     private readonly IMsalSession credential;
     private readonly HttpClient http;
+    private readonly TimeProvider clock;
     private readonly CancellationTokenSource lifetime = new();
     private IAccount? account;
     private string? principal;
+    private string? reviewSubject;
     private string[]? approvedGrants;
     private GraphObservation? observation;
     private bool disposed;
     private bool verified;
+    private const string ApplicationReadScope = "Application.Read.All";
+    private AuthenticationResult? applicationReadCredential;
     private readonly Dictionary<string, string> pimContinuations = new(StringComparer.Ordinal);
     private int pimReads;
     private int pimBytes;
@@ -107,7 +107,7 @@ public sealed class OwnedGraphSession : IDisposable
 
     private GraphObservation Observe(string[] grants) => new(options.Account, options.TenantId, options.ClientId, options.Resource, grants,
         PrincipalFingerprint: principal is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(principal))).ToLowerInvariant(),
-        VerificationReads: verificationReads, PimReadsAttempted: pimReadsAttempted, PimReadsCompleted: pimReadsCompleted);
+        VerificationReads: verificationReads, PimReadsAttempted: pimReadsAttempted, PimReadsCompleted: pimReadsCompleted) { ReviewSubject = reviewSubject };
 
     private void Progress(string kind, string[] grants)
     {
@@ -334,16 +334,21 @@ public sealed class OwnedGraphSession : IDisposable
         AllowAutoRedirect = false, UseCookies = false, ConnectTimeout = TimeSpan.FromSeconds(10)
     })) { }
 
-    internal OwnedGraphSession(SessionOptions options, IMsalSession credential, HttpClient http)
+    internal OwnedGraphSession(SessionOptions options, IMsalSession credential, HttpClient http, TimeProvider? clock = null)
     {
         this.options = options;
         this.credential = credential;
         this.http = http;
+        this.clock = clock ?? TimeProvider.System;
         ValidateOptions();
     }
 
     private void ValidateOptions()
     {
+        if (options.SavedReview && (options.Purpose is not null ||
+            options.ProbeUri != "https://graph.microsoft.com/v1.0/me?$select=id" ||
+            !options.Scopes.SequenceEqual(new[] { "Application.Read.All", "User.Read" })))
+            throw new GraphBoundaryException("GraphIdentityMismatch");
         if (options.Purpose is not null && options.Purpose is not ("pimPlan" or "pimPilot")) throw new GraphBoundaryException("InvalidPimSession");
         if (options.Purpose == "pimPilot" && !options.Scopes.OrderBy(s => s).SequenceEqual(new[] {
             "AuthenticationContext.ReadWrite.All", "Policy.Read.All", "Policy.ReadWrite.ConditionalAccess", "RoleManagement.Read.Directory", "RoleManagementPolicy.ReadWrite.Directory" }.OrderBy(s => s)))
@@ -388,7 +393,7 @@ public sealed class OwnedGraphSession : IDisposable
             !string.Equals(result.TenantId, options.TenantId, StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrEmpty(result.Account.HomeAccountId?.Identifier) ||
             string.IsNullOrEmpty(result.UniqueId) ||
-            result.ExpiresOn <= DateTimeOffset.UtcNow.AddSeconds(30) || string.IsNullOrEmpty(result.AccessToken) ||
+            result.ExpiresOn <= clock.GetUtcNow().AddSeconds(30) || string.IsNullOrEmpty(result.AccessToken) ||
             !string.Equals(result.TokenType, "Bearer", StringComparison.OrdinalIgnoreCase))
             throw new GraphBoundaryException("GraphIdentityMismatch");
         var grants = result.Scopes.Select(scope => scope.StartsWith(options.Resource + "/", StringComparison.OrdinalIgnoreCase)
@@ -416,6 +421,38 @@ public sealed class OwnedGraphSession : IDisposable
         observation = Observe(approvedGrants);
     });
 
+    // Only the existing typed-review probe contributes a tenant-local subject.
+    // A successful status, account label or MSAL home identity cannot supply it.
+    private string ReadReviewSubject(HttpResponseMessage response, AuthenticationResult result)
+    {
+        const int limit = 4096;
+        if ((int)response.StatusCode != 200 || response.Content.Headers.ContentLength > limit)
+            throw new GraphBoundaryException("GraphIdentityMismatch");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        using var stream = response.Content.ReadAsStreamAsync(timeout.Token).GetAwaiter().GetResult();
+        var bytes = new byte[limit + 1];
+        int count = stream.ReadAtLeastAsync(bytes, bytes.Length, false, timeout.Token).AsTask().GetAwaiter().GetResult();
+        if (count > limit) throw new GraphBoundaryException("GraphIdentityMismatch");
+        using var body = JsonDocument.Parse(bytes.AsMemory(0, count), new JsonDocumentOptions { MaxDepth = 2 });
+        if (body.RootElement.ValueKind != JsonValueKind.Object)
+            throw new GraphBoundaryException("GraphIdentityMismatch");
+        Guid id = Guid.Empty;
+        bool context = false;
+        foreach (var field in body.RootElement.EnumerateObject())
+        {
+            if (field.NameEquals("@odata.context") && !context && field.Value.ValueKind == JsonValueKind.String)
+                context = true;
+            else if (!field.NameEquals("id") || id != Guid.Empty || field.Value.ValueKind != JsonValueKind.String ||
+                !field.Value.TryGetGuid(out id) || id == Guid.Empty)
+                throw new GraphBoundaryException("GraphIdentityMismatch");
+        }
+        if (id == Guid.Empty || !Guid.TryParseExact(result.UniqueId, "D", out var local) || local != id)
+            throw new GraphBoundaryException("GraphIdentityMismatch");
+        var input = $"azd-gui:typed-review:arm-user:v1\0{Guid.Parse(options.TenantId):D}\0{id:D}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant();
+    }
+
     public void Probe() => Guard(() =>
     {
         if (disposed || account is null) throw new InvalidOperationException("No owned authenticated credential.");
@@ -432,14 +469,26 @@ public sealed class OwnedGraphSession : IDisposable
         Progress("verificationStarted", grants);
         using var response = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, lifetime.Token).GetAwaiter().GetResult();
         RequireReadSuccess(response);
+        if (options.SavedReview)
+        {
+            var subject = ReadReviewSubject(response, result);
+            if (reviewSubject is not null && reviewSubject != subject)
+                throw new GraphBoundaryException("GraphIdentityMismatch");
+            reviewSubject = subject;
+        }
         Validate(result);
         Progress("verificationCompleted", grants);
+        // Reuse only the result from the protected probe the operator already
+        // requested, and only when the selected general-purpose binding
+        // explicitly requested this scope. Never pull it from an SDK cache.
+        applicationReadCredential = options.Purpose is null
+            && options.Scopes.Contains(ApplicationReadScope, StringComparer.OrdinalIgnoreCase)
+            ? result : null;
         verified = true;
     });
 
     public string ReadApplicationJson(string tenantId, string operatorFingerprint, string objectId)
     {
-        const string scope = "Application.Read.All";
         // Keep even a maximally JSON-escaped UTF-8 body within the 64 KiB RPC frame.
         const int bodyLimit = 8192;
         string? reply = null;
@@ -450,9 +499,9 @@ public sealed class OwnedGraphSession : IDisposable
                 !string.Equals(operatorFingerprint, observation.PrincipalFingerprint, StringComparison.Ordinal) ||
                 !Guid.TryParseExact(objectId, "D", out var id) || id == Guid.Empty)
                 throw new GraphBoundaryException("GraphIdentityMismatch");
-            if (!options.Scopes.Contains(scope, StringComparer.OrdinalIgnoreCase))
+            if (!options.Scopes.Contains(ApplicationReadScope, StringComparer.OrdinalIgnoreCase))
                 throw new GraphBoundaryException("GraphDelegatedScopeMissing");
-            if (credential is not IExistingGraphCredential source || source.Current is not { } result)
+            if (applicationReadCredential is not { } result)
                 throw new GraphBoundaryException("ApplicationReadUnavailable");
             Validate(result); // Rechecks expiry, account, tenant, principal and exact grants.
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -488,6 +537,7 @@ public sealed class OwnedGraphSession : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        applicationReadCredential = null;
         lifetime.Cancel(); http.Dispose(); lifetime.Dispose();
         account = null; principal = null; approvedGrants = null; // Retain only whitelist identity/counter evidence for the terminal receipt.
         pimContinuations.Clear();

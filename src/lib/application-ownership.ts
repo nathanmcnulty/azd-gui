@@ -12,6 +12,8 @@ export interface ApplicationTarget {
 }
 
 export interface ApplicationReviewContext extends ApplicationTarget {
+  /** Local observation only. Absent for ordinary profiles. */
+  reviewSignInVerified?: boolean;
   resourceGroup: string;
   contextDigest: string;
 }
@@ -60,6 +62,13 @@ export async function getProjectApplicationReviewContext(
 ): Promise<ApplicationReviewContext> {
   if (!isTauri()) throw new Error("Native application review is unavailable.");
   return invoke("get_project_application_review_context", { projectPath, environment });
+}
+
+export async function selectProjectApplicationDeployment(
+  request: ApplicationReviewRequest
+): Promise<{ state: "cancelled" } | { state: "selected"; contextDigest: string }> {
+  if (!isTauri()) throw new Error("Native deployment selection is unavailable.");
+  return invoke("select_project_application_deployment", { request });
 }
 
 export async function verifyProjectApplication(request: ApplicationReviewRequest): Promise<ApplicationVerification> {

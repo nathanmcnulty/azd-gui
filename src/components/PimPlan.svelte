@@ -240,7 +240,8 @@
     try {
       await disposal;
       if (current !== epoch) return;
-      const observed = await connectPimPlan(candidate, selected.binding.requirementsDigest);
+      const observed = await connectPimPlan(candidate, selected.binding.requirementsDigest)
+        .finally(() => dispatch('graphSessionChanged'));
       if (current === epoch) {
         if (!observed.active) throw new Error('The Graph process is no longer active. Review and sign in again.');
         acceptEvidence(observed, selected); connected = true;
@@ -411,7 +412,7 @@
     <CatalogComponentPins entry={catalogEntry} />
   {/if}
 
-  <PimPilot {selectedProject} {sourceContext} on:environment={(event) => dispatch('environment', event.detail)} on:registered={(event) => dispatch('registered', event.detail)} {projects} input={{ reviewId: pilotReviewId, account, tenantId, clientId, configuration: {
+  <PimPilot on:graphSessionChanged {selectedProject} {sourceContext} on:environment={(event) => dispatch('environment', event.detail)} on:registered={(event) => dispatch('registered', event.detail)} {projects} input={{ reviewId: pilotReviewId, account, tenantId, clientId, configuration: {
     privilegedRoleIds: roleIds(privilegedIds), lessPrivilegedRoleIds: roleIds(lessPrivilegedIds),
     privilegedAuthenticationProfile: privilegedProfile, lessPrivilegedAuthenticationProfile: lessPrivilegedProfile,
     privilegedDeviceRequirement: privilegedDevice, lessPrivilegedDeviceRequirement: lessPrivilegedDevice,

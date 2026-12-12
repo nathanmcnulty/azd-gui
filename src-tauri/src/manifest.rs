@@ -149,6 +149,7 @@ pub(crate) fn validate(manifest: &TemplateManifest) -> AppResult<()> {
         }
     }
     crate::acknowledgements::validate_manifest(manifest)?;
+    crate::application_ownership::review_profile::validate(manifest)?;
     if let Some(declaration) = &manifest.application_ownership {
         declaration.validate(manifest)?;
     }

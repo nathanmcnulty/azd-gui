@@ -7,6 +7,7 @@ import fixture from "../lib/fixtures/application-registration-ownership.json";
 
 vi.mock("../lib/application-ownership", () => ({
   getProjectApplicationReviewContext: vi.fn(),
+  selectProjectApplicationDeployment: vi.fn(),
   verifyProjectApplication: vi.fn(),
   confirmProjectApplicationReview: vi.fn()
 }));
@@ -154,5 +155,87 @@ it("discards late and previously acknowledged results when the saved context cha
   await view.rerender({ ...props, inputsSaved: false });
   expect(verifyButton()).toBeDisabled();
   expect(decisionButton()).toBeNull();
+  expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+});
+
+it("exposes no review or reload action without an enabled native context", async () => {
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("disabled"));
+  const gated = { ...props, requiresEnabledContext: true };
+  const view = render(ProjectApplicationOwnership, { props: gated });
+  await waitFor(() => expect(service.getProjectApplicationReviewContext).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("region", { name: "Application ownership review" })).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  await view.rerender({ ...gated, context: "enabled" });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("disabled"));
+  await view.rerender({ ...gated, context: "disabled" });
+  await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+  expect(screen.queryByText(binding.objectId)).toBeNull();
+  expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+});
+
+it("uses only a fresh local sign-in observation for a saved review", async () => {
+  const generic = [{ id: "graphPowerShell", state: "connected", grantedScopes: ["private-scope"], account: "private-user" }];
+  const saved = { ...props, requiresEnabledContext: true, context: generic, sessionRevision: 1 };
+  const load = vi.mocked(service.getProjectApplicationReviewContext);
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: false });
+  const view = render(ProjectApplicationOwnership, { props: saved });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  const observation = () => screen.getByLabelText("Review sign-in");
+  expect(observation()).toHaveTextContent("no verified Graph sign-in");
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: true });
+  await fireEvent.click(screen.getByRole("button", { name: "Recheck review sign-in locally" }));
+  await waitFor(() => expect(observation()).toHaveTextContent("found a verified Graph sign-in"));
+  expect(screen.queryByText(/private-user|private-scope/)).toBeNull();
+
+  // Even a byte-identical connection list must discard an older response.
+  let finish!: (saved: service.ApplicationReviewContext) => void;
+  load.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await view.rerender({ ...saved, sessionRevision: 2 });
+  expect(screen.queryByLabelText("Review sign-in")).toBeNull();
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: false });
+  await view.rerender({ ...saved, sessionRevision: 3 });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  await act(() => finish({ ...target, reviewSignInVerified: true }));
+  expect(observation()).toHaveTextContent("no verified Graph sign-in");
+  await view.rerender({ ...saved, inputsSaved: false });
+  expect(screen.queryByLabelText("Review sign-in")).toBeNull();
+  expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+  expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+});
+
+it("never promotes a generic connection or a legacy context into review sign-in evidence", async () => {
+  const load = vi.mocked(service.getProjectApplicationReviewContext);
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: true });
+  const view = render(ProjectApplicationOwnership, { props });
+  await ready();
+  expect(screen.queryByLabelText("Review sign-in")).toBeNull();
+  await view.rerender({ ...props, sessionRevision: 1 });
+  expect(load).toHaveBeenCalledOnce();
+  await view.rerender({ ...props, requiresEnabledContext: true, context: { state: "connected" } });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  expect(screen.getByLabelText("Review sign-in")).toHaveTextContent("no verified Graph sign-in");
+});
+
+it.each(["selected", "cancelled", "stale", "revoked"])("handles %s native deployment selection before verification", async mode => {
+  const contextDigest = "d".repeat(64);
+  const load = vi.mocked(service.getProjectApplicationReviewContext);
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: true })
+    .mockResolvedValueOnce({ ...target, contextDigest, reviewSignInVerified: mode !== "revoked" });
+  const select = vi.mocked(service.selectProjectApplicationDeployment);
+  select.mockResolvedValueOnce(mode === "cancelled" ? { state: "cancelled" }
+    : { state: "selected", contextDigest: mode === "stale" ? target.contextDigest : contextDigest });
+  vi.mocked(service.verifyProjectApplication).mockResolvedValueOnce(verified);
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  await ready();
+  await fireEvent.click(verifyButton());
+  expect(select).toHaveBeenCalledWith(request);
+  if (mode === "selected") {
+    await screen.findByText(/Application properties verified/);
+    expect(service.verifyProjectApplication).toHaveBeenCalledWith({ ...request, contextDigest });
+  } else {
+    await screen.findByText(mode === "cancelled" ? /selection cancelled/ : /saved review changed/);
+    expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+  }
   expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
 });

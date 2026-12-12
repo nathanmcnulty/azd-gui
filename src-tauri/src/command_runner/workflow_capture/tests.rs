@@ -10,6 +10,8 @@ const REVISION: &str = "97054a7c8bb67c4a4de52caccb68442c1e1ce769";
 const SAVED_TARGET: &str = "AZD_GUI_AZURE_CLOUD=AzureCloud\nAZURE_TENANT_ID=11111111-1111-4111-8111-111111111111\nAZURE_SUBSCRIPTION_ID=22222222-2222-4222-8222-222222222222\nAZURE_RESOURCE_GROUP=rg-fixture\n";
 const OUTPUT: &str = include_str!("../../../tests/fixtures/azd-pim-workflow-host-observation.json");
 const WORKFLOW: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/pim-revoke-sessions-example";
+const DEPLOYMENT: &str = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-fixture-01";
+const PRINCIPAL: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const APP_OBJECT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const APP_CLIENT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
@@ -123,7 +125,7 @@ impl Fixture {
             events,
             self.operations.clone(),
             "up".into(),
-            OperationLaunch::ReviewedWorkflow(capture),
+            OperationLaunch::ReviewedWorkflow(Box::new(capture)),
             Some(self.persistence()),
         )
     }
@@ -136,21 +138,499 @@ impl Fixture {
     }
 }
 
-fn capture(script: impl Into<String>) -> (Capture, oneshot::Receiver<Receipt>) {
+fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::Receiver<Receipt>) {
     let script = script.into();
     let output: Observation = serde_json::from_str(OUTPUT).unwrap();
     let (completion, receiver) = oneshot::channel();
+    let mut readback = azd_readback(
+        fixture.persistence().context.unwrap(),
+        format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""})).as_bytes(),
+    );
+    readback.fixture = Some(ReadbackFixture {
+        responses: [
+            subscription_result().to_string().into_bytes(),
+            arm_result(&output.workflow_resource_id)
+                .to_string()
+                .into_bytes(),
+            projected_callback(&output.hostname),
+        ],
+    });
+
     (
         Capture {
             producer_revision: REVISION,
             producer_sha256: hex::encode(Sha256::digest(script.as_bytes())),
             script,
-            workflow_resource_id: output.workflow_resource_id,
+            readback,
             completion,
             offline_powershell: None,
         },
         receiver,
     )
+}
+
+fn azd_readback(context: OperationEvidenceContext, bytes: &[u8]) -> DeploymentReadback {
+    let mut spec = CommandSpec::new(Executable::Azd, ["provision"])
+        .env("azd_deployment_id_file", "untrusted-path");
+    let readback = DeploymentReadback::attach_to_azd(&mut spec, context).unwrap();
+    let [(key, path)] = spec.environment.as_slice() else {
+        panic!("expected only the owned deployment locator");
+    };
+    assert_eq!(key, AZD_DEPLOYMENT_ID_FILE);
+    assert_eq!(
+        Path::new(path).parent().unwrap(),
+        readback._directory.path()
+    );
+    // Match azd's truncate-and-write behavior through its child environment.
+    fs::write(path, bytes).unwrap();
+    readback
+}
+
+fn subscription_result() -> Value {
+    json!({
+        "subscriptionId": "22222222-2222-4222-8222-222222222222",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "state": "Enabled"
+    })
+}
+
+fn projected_callback(host: &str) -> Vec<u8> {
+    json!({
+        "basePath": format!("https://{host}/workflows/synthetic/triggers/manual/paths/invoke")
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn replace_arm_response(candidate: &mut Capture, workflow: &str) {
+    candidate.readback.fixture.as_mut().unwrap().responses[1] =
+        arm_result(workflow).to_string().into_bytes();
+}
+
+fn arm_result(workflow_id: &str) -> Value {
+    json!({
+        "id": DEPLOYMENT,
+        "properties": {
+            "provisioningState": "Succeeded",
+            "outputs": {
+                (WORKFLOW_ID): { "type": "String", "value": workflow_id }
+            }
+        }
+    })
+}
+
+#[test]
+fn only_azd_receives_a_fresh_locator_and_the_operation_cleans_it_up() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let mut other = CommandSpec::new(Executable::AzureCli, ["version"]);
+    assert!(DeploymentReadback::attach_to_azd(&mut other, context.clone()).is_err());
+    assert!(other.environment.is_empty());
+
+    let mut command = CommandSpec::new(Executable::Azd, ["provision"]);
+    let mut first = DeploymentReadback::attach_to_azd(&mut command, context.clone()).unwrap();
+    let first_path = PathBuf::from(&command.environment[0].1);
+    assert_eq!(fs::metadata(&first_path).unwrap().len(), 0);
+    let second = DeploymentReadback::attach_to_azd(&mut command, context.clone()).unwrap();
+    let second_path = PathBuf::from(&command.environment[0].1);
+    assert_ne!(first_path, second_path);
+    assert!(first.take_locator(&context).is_err());
+
+    drop(first);
+    assert!(!first_path.exists());
+    assert!(second_path.is_file());
+    drop(second);
+    assert!(!second_path.exists());
+}
+
+#[test]
+fn windows_locator_has_a_protected_user_acl_and_blocks_path_replacement() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let mut command = CommandSpec::new(Executable::Azd, ["provision"]);
+    let mut readback = DeploymentReadback::attach_to_azd(&mut command, context.clone()).unwrap();
+    let path = PathBuf::from(&command.environment[0].1);
+    let parent = path.parent().unwrap();
+    let moved = parent.join("moved.ndjson");
+    let replacement = parent.join("replacement.ndjson");
+    fs::write(&replacement, b"replacement").unwrap();
+
+    assert!(fs::rename(&path, &moved).is_err());
+    assert!(fs::rename(&replacement, &path).is_err());
+    assert!(fs::remove_file(&path).is_err());
+
+    let pwsh = super::super::resolve_system_executable("pwsh").unwrap();
+    let output = std::process::Command::new(pwsh)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+                $ErrorActionPreference = 'Stop'
+                $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+                $acl = Get-Acl -LiteralPath $env:AZD_GUI_LOCATOR_FIXTURE
+                $sidType = [Security.Principal.SecurityIdentifier]
+                $rules = @($acl.GetAccessRules($true, $true, $sidType))
+                if (-not $acl.AreAccessRulesProtected -or
+                    $acl.GetOwner($sidType).Value -ne $user.Value -or
+                    $rules.Count -ne 1 -or $rules[0].IsInherited -or
+                    $rules[0].IdentityReference.Value -ne $user.Value -or
+                    $rules[0].AccessControlType -ne 'Allow' -or
+                    $rules[0].FileSystemRights -ne 'FullControl') {
+                    throw 'Deployment locator ACL does not restrict access to the current user.'
+                }
+            "#,
+        ])
+        .env("AZD_GUI_LOCATOR_FIXTURE", &path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The intended same-user child can still truncate and write.
+    fs::write(
+        &path,
+        format!("{}\n", json!({"deploymentId": DEPLOYMENT, "layer": ""})),
+    )
+    .unwrap();
+    assert_eq!(
+        readback.take_locator(&context).unwrap(),
+        DEPLOYMENT.to_ascii_lowercase()
+    );
+}
+
+#[test]
+fn deployment_locator_rejects_foreign_and_ambiguous_records_and_is_single_use() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let readback = |locator: &str| azd_readback(context.clone(), locator.as_bytes());
+    let locator = format!("{}\n", json!({"deploymentId": DEPLOYMENT,"layer": ""}));
+    let mut single_use = readback(&locator);
+    assert_eq!(
+        single_use.take_locator(&context).unwrap(),
+        DEPLOYMENT.to_ascii_lowercase()
+    );
+    assert!(single_use.take_locator(&context).is_err());
+
+    for record in [
+        String::new(),
+        locator.trim_end().to_owned(),
+        locator.repeat(2),
+        format!("{}{}", " ".repeat(LIMIT), locator),
+        locator.replace("\"layer\":\"\"", "\"layer\":\"hostile-layer\""),
+        locator.replace("22222222", "66666666"),
+        locator.replace("/resourceGroups/rg-fixture", ""),
+        locator.replace("/resourceGroups/rg-fixture", "/resourceGroups/rg-foreign"),
+        locator.replace("dev-fixture-01", ".."),
+        locator.replace("dev-fixture-01", "dev-fixture-01?name=foreign"),
+    ] {
+        assert!(
+            readback(&record).take_locator(&context).is_err(),
+            "{record}"
+        );
+    }
+    let mut foreign = context.clone();
+    foreign.tenant_id = Some("44444444-4444-4444-8444-444444444444".into());
+    assert!(readback(&locator).take_locator(&foreign).is_err());
+}
+
+#[tokio::test]
+async fn adoption_identity_requires_the_exact_workflow_and_non_nil_principal() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let workflow = WORKFLOW.to_ascii_lowercase();
+    let principal = read_workflow_principal(&context, &workflow, async |spec| {
+        let url = format!("https://management.azure.com{workflow}?api-version=2019-05-01");
+        assert_eq!(
+            spec.args,
+            [
+                "rest",
+                "--method",
+                "GET",
+                "--url",
+                &url,
+                "--subscription",
+                context.subscription_id.as_deref().unwrap(),
+                "--output",
+                "json",
+                "--only-show-errors",
+                "--query",
+                "{id:id,principalId:identity.principalId}"
+            ]
+        );
+        assert_eq!(
+            spec.environment,
+            [("AZURE_LOGGING_ENABLE_LOG_FILE".into(), "false".into())]
+        );
+        Ok(
+            json!({"id": WORKFLOW, "principalId": PRINCIPAL.to_uppercase()})
+                .to_string()
+                .into_bytes(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(principal.to_string(), PRINCIPAL);
+    for bad in [
+        json!({"id":WORKFLOW}),
+        json!({"id":WORKFLOW,"principalId":null}),
+        json!({"id":WORKFLOW,"principalId":"malformed"}),
+        json!({"id":WORKFLOW,"principalId":Uuid::nil()}),
+        json!({"id":format!("{WORKFLOW}-other"),"principalId":PRINCIPAL}),
+    ] {
+        assert!(
+            read_workflow_principal(&context, &workflow, async |_| Ok(bad
+                .to_string()
+                .into_bytes()))
+            .await
+            .is_err()
+        );
+    }
+    assert!(
+        read_workflow_principal(&context, &workflow, async |_| Err(invalid()))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let deployment = DEPLOYMENT.to_ascii_lowercase();
+    let query = |deployment_result: Value, callback: Vec<u8>| {
+        let context = &context;
+        let deployment = &deployment;
+        async move {
+            let mut responses = [
+                subscription_result().to_string().into_bytes(),
+                deployment_result.to_string().into_bytes(),
+                callback,
+            ]
+            .into_iter();
+            let mut specs = Vec::new();
+            let result = read_pre_hook_workflow(context, deployment, |spec| {
+                specs.push(spec);
+                std::future::ready(responses.next().ok_or_else(invalid))
+            })
+            .await;
+            (result, specs)
+        }
+    };
+    let (result, commands) = query(
+        arm_result(WORKFLOW),
+        projected_callback("example.logic.azure.com"),
+    )
+    .await;
+    let proof = result.unwrap();
+    assert_eq!(proof.workflow_resource_id, WORKFLOW.to_ascii_lowercase());
+    assert_eq!(proof.hostname, "example.logic.azure.com");
+    let [_, _, callback] = commands.as_slice() else {
+        panic!("expected the two readbacks and one callback metadata request");
+    };
+    let url = format!(
+        "https://management.azure.com{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
+        WORKFLOW.to_ascii_lowercase()
+    );
+    assert_eq!(
+        callback.args,
+        [
+            "rest",
+            "--method",
+            "POST",
+            "--url",
+            &url,
+            "--subscription",
+            context.subscription_id.as_deref().unwrap(),
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query",
+            "{basePath:basePath}"
+        ]
+    );
+
+    assert_eq!(
+        callback.environment,
+        [("AZURE_LOGGING_ENABLE_LOG_FILE".into(), "false".into())]
+    );
+
+    let (result, calls) = query(
+        arm_result(&WORKFLOW.replace("rg-fixture", "rg-foreign")),
+        projected_callback("example.logic.azure.com"),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(calls.len(), 2);
+}
+
+#[test]
+fn callback_hostname_rejects_signed_ambiguous_or_unbounded_output() {
+    let valid = "https://example.logic.azure.com/workflows/synthetic/triggers/manual/paths/invoke";
+    for url in [
+        valid.replace("https://", "http://"),
+        valid.replace("example.logic.azure.com", "localhost"),
+        valid.replace("example.logic.azure.com", "192.0.2.8"),
+        valid.replace("example.logic.azure.com", "user@example.logic.azure.com"),
+        valid.replace("example.logic.azure.com", "example.logic.azure.com:8443"),
+        valid.replace("/workflows/", "/elsewhere/"),
+        format!("{valid}?sig=synthetic-only"),
+        format!("{valid}#fragment"),
+    ] {
+        let payload = json!({ "basePath": url }).to_string();
+        assert!(callback_hostname(payload.as_bytes()).is_err());
+    }
+    let default_port = valid.replace("example.logic.azure.com", "example.logic.azure.com:443");
+    for url in [valid, default_port.as_str()] {
+        let projected = json!({ "basePath": url }).to_string();
+        assert_eq!(
+            callback_hostname(projected.as_bytes()).unwrap(),
+            "example.logic.azure.com"
+        );
+    }
+    let unexpected = json!({ "basePath": valid, "value": "not admitted" }).to_string();
+    assert!(callback_hostname(unexpected.as_bytes()).is_err());
+    assert!(callback_hostname(&vec![b' '; ARM_READBACK_LIMIT + 1]).is_err());
+}
+
+#[tokio::test]
+async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let response = arm_result(WORKFLOW);
+    let context = &context;
+    let read = |account: Value, arm: Vec<u8>| async move {
+        let mut replies = [account.to_string().into_bytes(), arm].into_iter();
+        let mut specs = Vec::new();
+        let output = read_arm_workflow(context, &DEPLOYMENT.to_ascii_lowercase(), |spec| {
+            specs.push(spec);
+            std::future::ready(replies.next().ok_or_else(invalid))
+        })
+        .await;
+        (output, specs)
+    };
+
+    let (result, commands) = read(subscription_result(), response.to_string().into_bytes()).await;
+    assert_eq!(result.unwrap(), WORKFLOW.to_ascii_lowercase());
+    let [subscription_read, arm] = commands.as_slice() else {
+        panic!("Expected two bounded reads.");
+    };
+    let subscription = context.subscription_id.as_deref().unwrap();
+    let subscription_url =
+        format!("https://management.azure.com/subscriptions/{subscription}?api-version=2022-12-01");
+    assert_eq!(
+        subscription_read.args,
+        [
+            "rest",
+            "--method",
+            "GET",
+            "--url",
+            &subscription_url,
+            "--subscription",
+            subscription,
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query",
+            "{subscriptionId:subscriptionId,tenantId:tenantId,state:state}"
+        ]
+    );
+    let expected_url = format!(
+        "https://management.azure.com{}?api-version=2025-04-01",
+        DEPLOYMENT.to_ascii_lowercase()
+    );
+    assert_eq!(
+        &arm.args[..11],
+        [
+            "rest",
+            "--method",
+            "GET",
+            "--url",
+            &expected_url,
+            "--subscription",
+            subscription,
+            "--output",
+            "json",
+            "--only-show-errors",
+            "--query"
+        ]
+    );
+    assert_eq!(arm.args[11], "{id:id,properties:{provisioningState:properties.provisioningState,outputs:{AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID}}}");
+
+    for (field, value) in [
+        ("subscriptionId", "66666666-6666-4666-8666-666666666666"),
+        ("tenantId", "55555555-5555-4555-8555-555555555555"),
+        ("state", "Disabled"),
+    ] {
+        let mut account = subscription_result();
+        account[field] = json!(value);
+        let (result, commands) = read(account, response.to_string().into_bytes()).await;
+        assert!(result.is_err(), "{field}");
+        assert_eq!(commands.len(), 1, "{field}");
+    }
+
+    for (pointer, value) in [
+        ("/id", json!(DEPLOYMENT.replace("-01", "-02"))),
+        ("/properties/provisioningState", json!("Failed")),
+        ("/properties/provisioningState", json!("Running")),
+        (
+            "/properties/outputs/AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID/type",
+            json!("Object"),
+        ),
+        (
+            "/properties/outputs/AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID/value",
+            json!(WORKFLOW.replace("rg-fixture", "rg-foreign")),
+        ),
+        (
+            "/properties/outputs/AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID/value",
+            json!(""),
+        ),
+    ] {
+        let mut candidate = response.clone();
+        *candidate.pointer_mut(pointer).unwrap() = value;
+        assert!(
+            read(subscription_result(), candidate.to_string().into_bytes())
+                .await
+                .0
+                .is_err(),
+            "{pointer}"
+        );
+    }
+    assert!(
+        read(subscription_result(), vec![b' '; ARM_READBACK_LIMIT + 1])
+            .await
+            .0
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn windows_cli_unsafe_name_is_rejected_before_starting_any_read() {
+    let fixture = Fixture::new();
+    let mut context = fixture.persistence().context.unwrap();
+    context.resource_group = Some("rg(dev)".into());
+    let locator = format!(
+        "{}\n",
+        json!({
+            "deploymentId": DEPLOYMENT.replace("rg-fixture", "rg(dev)"),
+            "layer": ""
+        })
+    );
+    let id = deployment_id(locator.as_bytes(), &context).unwrap();
+    let result = read_arm_workflow(
+        &context,
+        &id,
+        |_| -> std::future::Ready<AppResult<Vec<u8>>> {
+            panic!("an unsafe Windows CLI command reached the read boundary")
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(AppError::Invalid(message))
+        if message == "The installed Azure CLI cannot safely pass this deployment identifier."
+    ));
 }
 
 async fn result(receiver: oneshot::Receiver<Receipt>) -> Option<Receipt> {
@@ -172,7 +652,7 @@ fn record_events() -> (OperationEvents, Arc<Mutex<Vec<OperationEvent>>>) {
 #[tokio::test]
 async fn captures_only_after_the_exact_deployment_is_persisted() {
     let fixture = Fixture::new();
-    let (capture, receiver) = capture(EMIT);
+    let (capture, receiver) = capture(&fixture, EMIT);
     let producer_sha256 = capture.producer_sha256.clone();
     let (sink, events) = record_events();
     let id = fixture.launch(capture, sink).unwrap();
@@ -183,6 +663,7 @@ async fn captures_only_after_the_exact_deployment_is_persisted() {
     assert_eq!(receipt.context, fixture.persistence().context.unwrap());
     assert_eq!(receipt.context.revision.as_deref(), Some(REVISION));
     assert_eq!(receipt.producer_sha256, producer_sha256);
+    assert_eq!(receipt.deployment_id, DEPLOYMENT.to_ascii_lowercase());
     let fixture_output: Observation = serde_json::from_str(OUTPUT).unwrap();
     assert_eq!(
         receipt.observation.workflow_resource_id,
@@ -215,7 +696,7 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
     fs::create_dir(&reports).unwrap();
     let partial = reports.join("azd-pim-applied.json");
     fs::write(&partial, br#"{"deploymentStatus":"partial","optionalFailurePhase":"sessionRevocation","coreTenantConfigurationApplied":true}"#).unwrap();
-    let (capture, receiver) = capture(PARTIAL);
+    let (capture, receiver) = capture(&fixture, PARTIAL);
     let (sink, events) = record_events();
     let id = fixture.launch(capture, sink).unwrap();
     assert!(result(receiver).await.is_none());
@@ -227,15 +708,29 @@ async fn pair_observed_before_later_optional_failure_yields_no_receipt() {
 }
 
 #[tokio::test]
+async fn hook_hostname_must_match_the_pre_hook_arm_observation() {
+    let fixture = Fixture::new();
+    let script = EMIT.replace("example.logic.azure.com", "other.logic.azure.com");
+    let (candidate, receiver) = capture(&fixture, script);
+    let (sink, events) = record_events();
+    let id = fixture.launch(candidate, sink).unwrap();
+    assert!(result(receiver).await.is_none());
+    fixture.assert_operation(&id, "succeeded");
+    let emitted = serde_json::to_string(&*events.lock().unwrap()).unwrap();
+    assert!(!emitted.contains("example.logic.azure.com"));
+    assert!(!emitted.contains("other.logic.azure.com"));
+}
+
+#[tokio::test]
 async fn rejects_another_resource_in_the_same_group_and_changed_environment() {
     let fixture = Fixture::new();
-    let (mut candidate, receiver) = capture(EMIT);
-    candidate.workflow_resource_id = candidate.workflow_resource_id.replace("-example", "-other");
+    let (mut candidate, receiver) = capture(&fixture, EMIT);
+    replace_arm_response(&mut candidate, &WORKFLOW.replace("-example", "-other"));
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
 
-    let (candidate, receiver) = capture(EMIT);
+    let (candidate, receiver) = capture(&fixture, EMIT);
     let saved = fixture.saved();
     let id = fixture
         .launch(
@@ -270,7 +765,7 @@ async fn reviewed_output_writes_are_allowed_and_unrelated_saved_edits_are_reject
         "{SAVED_TARGET}{}AZD_PIM_REVOCATION_LOGIC_APP_NAME=fixture\n",
         saved_outputs()
     );
-    let (candidate, receiver) = capture(writes_output(&path, &final_body));
+    let (candidate, receiver) = capture(&fixture, writes_output(&path, &final_body));
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     let mut receipt = result(receiver).await.unwrap();
     fixture.assert_operation(&id, "succeeded");
@@ -282,17 +777,20 @@ async fn reviewed_output_writes_are_allowed_and_unrelated_saved_edits_are_reject
 
     // Even a valid record and expected saved workflow ID cannot cover another input edit.
     fs::write(&path, SAVED_TARGET).unwrap();
-    let (candidate, receiver) = capture(writes_output(
-        &path,
-        &format!("{final_body}AZURE_LOCATION=unknown-drift\n"),
-    ));
+    let (candidate, receiver) = capture(
+        &fixture,
+        writes_output(
+            &path,
+            &format!("{final_body}AZURE_LOCATION=unknown-drift\n"),
+        ),
+    );
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
 
     fs::write(&path, SAVED_TARGET).unwrap();
     let wrong_id = final_body.replace("pim-revoke-sessions-example", "pim-revoke-sessions-other");
-    let (candidate, receiver) = capture(writes_output(&path, &wrong_id));
+    let (candidate, receiver) = capture(&fixture, writes_output(&path, &wrong_id));
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
@@ -313,14 +811,16 @@ async fn existing_application_selectors_cannot_be_replaced_when_the_hook_writes_
         // Filling the other ID is allowed only while preserving this selection.
         let admitted = format!("{SAVED_TARGET}{key}={id}\n");
         fs::write(&path, &admitted).unwrap();
-        let (candidate, receiver) = capture(writes_output(&path, &complete));
+        let (candidate, receiver) = capture(&fixture, writes_output(&path, &complete));
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_some());
         fixture.assert_operation(&operation, "succeeded");
 
         fs::write(&path, &admitted).unwrap();
-        let (candidate, receiver) =
-            capture(writes_output(&path, &complete.replace(id, replacement)));
+        let (candidate, receiver) = capture(
+            &fixture,
+            writes_output(&path, &complete.replace(id, replacement)),
+        );
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_none(), "{key} was replaced");
         fixture.assert_operation(&operation, "succeeded");
@@ -329,8 +829,10 @@ async fn existing_application_selectors_cannot_be_replaced_when_the_hook_writes_
     // A selected app is also bound when both selectors were preexisting.
     for id in [APP_OBJECT, APP_CLIENT] {
         fs::write(&path, &complete).unwrap();
-        let (candidate, receiver) =
-            capture(writes_output(&path, &complete.replace(id, replacement)));
+        let (candidate, receiver) = capture(
+            &fixture,
+            writes_output(&path, &complete.replace(id, replacement)),
+        );
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_none());
         fixture.assert_operation(&operation, "succeeded");
@@ -349,7 +851,7 @@ async fn freshly_written_application_outputs_must_be_a_complete_pair_of_valid_id
         ),
     ] {
         fs::write(&path, SAVED_TARGET).unwrap();
-        let (candidate, receiver) = capture(writes_output(&path, &final_body));
+        let (candidate, receiver) = capture(&fixture, writes_output(&path, &final_body));
         let operation = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
         assert!(result(receiver).await.is_none());
         fixture.assert_operation(&operation, "succeeded");
@@ -367,7 +869,7 @@ async fn real_pim_picker_is_excluded_during_capture_and_an_unobserved_round_trip
             environment.into(),
         )
     };
-    let (candidate, receiver) = capture(format!("Start-Sleep -Seconds 2; {EMIT}"));
+    let (candidate, receiver) = capture(&fixture, format!("Start-Sleep -Seconds 2; {EMIT}"));
     fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(select("other")
         .await
@@ -387,7 +889,7 @@ async fn real_pim_picker_is_excluded_during_capture_and_an_unobserved_round_trip
 #[tokio::test]
 async fn saved_source_round_trip_revokes_even_before_any_mismatch_is_read() {
     let fixture = Fixture::new();
-    let (candidate, receiver) = capture(EMIT);
+    let (candidate, receiver) = capture(&fixture, EMIT);
     fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     let mut receipt = result(receiver).await.unwrap();
     let mut entry = fixture.snapshot.entry.clone();
@@ -407,23 +909,26 @@ async fn saved_source_round_trip_revokes_even_before_any_mismatch_is_read() {
 #[tokio::test]
 async fn rejects_unpinned_or_foreign_target_before_launch_and_cancellation_drops_capture() {
     let fixture = Fixture::new();
-    let (mut candidate, receiver) = capture(EMIT);
+    let (mut candidate, receiver) = capture(&fixture, EMIT);
     candidate.producer_sha256 = "f".repeat(64);
     assert!(fixture
         .launch(candidate, Arc::new(|_| panic!("unexpected launch")))
         .is_err());
     assert!(result(receiver).await.is_none());
 
-    let (mut candidate, receiver) = capture(EMIT);
-    candidate.workflow_resource_id = candidate
-        .workflow_resource_id
-        .replace("rg-fixture", "other");
-    assert!(fixture
-        .launch(candidate, Arc::new(|_| panic!("unexpected launch")))
-        .is_err());
+    let (mut candidate, receiver) = capture(&fixture, EMIT);
+    replace_arm_response(&mut candidate, &WORKFLOW.replace("rg-fixture", "other"));
+    let (sink, events) = record_events();
+    let id = fixture.launch(candidate, sink).unwrap();
     assert!(result(receiver).await.is_none());
+    fixture.assert_operation(&id, "failed");
+    assert!(!events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.state == "running"));
 
-    let (candidate, receiver) = capture("Start-Sleep -Seconds 5; exit 0");
+    let (candidate, receiver) = capture(&fixture, "Start-Sleep -Seconds 5; exit 0");
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(fixture
         .operations
@@ -450,7 +955,7 @@ async fn edited_project_outputs_cannot_supply_a_missing_producer_observation() {
         ),
     )
     .unwrap();
-    let (candidate, receiver) = capture("exit 0");
+    let (candidate, receiver) = capture(&fixture, "exit 0");
     let id = fixture.launch(candidate, Arc::new(|_| {})).unwrap();
     assert!(result(receiver).await.is_none());
     fixture.assert_operation(&id, "succeeded");
@@ -715,12 +1220,11 @@ Import-Module ([IO.Path]::Combine($PSHOME, 'Microsoft.PowerShell.Commands.Manage
 "#,
             quote(&wrapper.display().to_string())
         );
-        let (mut candidate, receiver) = capture(command);
+        let (mut candidate, receiver) = capture(&fixture, command);
         candidate.producer_revision = revision;
         candidate.offline_powershell = Some(executable.clone());
         if scenario == "foreign-workflow" {
-            candidate.workflow_resource_id =
-                candidate.workflow_resource_id.replace("-example", "-other");
+            replace_arm_response(&mut candidate, &WORKFLOW.replace("-example", "-other"));
         }
         let (sink, emitted) = record_events();
         let database = fixture.database.clone();

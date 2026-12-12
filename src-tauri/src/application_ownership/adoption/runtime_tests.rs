@@ -1,0 +1,112 @@
+use super::*;
+use std::os::unix::fs::symlink;
+
+// Small inert byte fixture. Only validate identities, never execute it.
+#[test]
+#[ignore = "requires a private, non-shared Linux temp root"]
+fn reject_unapproved_displaced_replaced_and_overlapping_installations() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let scratch = root.path().join("scratch");
+    let moved = root.path().join("moved");
+    for dir in [&home, &scratch] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let fill = || {
+        for name in RUNTIME_FILES.into_iter().chain(["extra.dll"]) {
+            fs::write(home.join(name), name).unwrap();
+        }
+        fs::set_permissions(home.join("pwsh"), fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    fill();
+    let admission = || Admission {
+        executable: home.join("pwsh"),
+        distribution_sha256: "31bd699cc10ef77defed8651288cad2f433fd2144c590747f4667a03bbafc322"
+            .into(),
+        scratch: scratch.clone(),
+    };
+    assert!(Runtime::validate(Admission {
+        distribution_sha256: "0".repeat(64),
+        ..admission()
+    })
+    .is_none());
+    assert!(Runtime::validate(Admission {
+        executable: "pwsh".into(),
+        ..admission()
+    })
+    .is_none());
+    assert!(Runtime::validate(Admission {
+        scratch: home.clone(),
+        ..admission()
+    })
+    .is_none());
+    let runtime = Runtime::validate(admission()).unwrap();
+    assert!(runtime.workspace(root.path()).is_none());
+    assert!(runtime.workspace(&scratch.join("project")).is_none());
+    fs::rename(&home, &moved).unwrap();
+    assert!(runtime.check().is_none());
+    symlink(&moved, &home).unwrap();
+    assert!(Runtime::validate(admission()).is_none());
+    assert!(runtime.check().is_none());
+    fs::remove_file(&home).unwrap();
+    fs::create_dir(&home).unwrap();
+    fill();
+    assert!(runtime.check().is_none());
+    for name in ["pwsh", "System.Management.Automation.dll", "extra.dll"] {
+        let runtime = Runtime::validate(admission()).unwrap();
+        let file = home.join(name);
+        let replacement = root.path().join("new");
+        fs::copy(&file, &replacement).unwrap();
+        fs::rename(replacement, &file).unwrap();
+        assert!(runtime.check().is_none());
+    }
+    let runtime = Runtime::validate(admission()).unwrap();
+    fs::write(home.join("extra.dll"), "EXTRA.DLL").unwrap();
+    assert!(runtime.check().is_none());
+    assert!(Runtime::validate(admission()).is_none());
+    fill();
+    let runtime = Runtime::validate(admission()).unwrap();
+    fs::set_permissions(&scratch, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(runtime.check().is_none());
+    assert!(Runtime::validate(admission()).is_none());
+    fs::rename(&scratch, root.path().join("old")).unwrap();
+    fs::create_dir(&scratch).unwrap();
+    fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(runtime.check().is_none());
+}
+
+#[test]
+#[ignore = "requires the complete offline Linux 7.6.6 fixture and pinned PIM package"]
+fn reject_missing_runtime_package_drift_and_staged_substitution() {
+    let path = PathBuf::from(std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap());
+    let assets = ASSETS.map(|(name, _, _)| fs::read(path.join(name)).unwrap());
+    assert!(Provision::new(None, assets.clone()).is_none());
+    let runtime = fixture();
+    for i in 0..4 {
+        let mut bad = assets.clone();
+        bad[i][0] ^= 1;
+        assert!(Provision::new(Some(runtime.clone()), bad).is_none());
+    }
+    let (producer, _worker) = Provision::new(Some(runtime.clone()), assets)
+        .unwrap()
+        .issue()
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let dir = runtime.workspace(project.path()).unwrap();
+    for (name, bytes) in producer.files().chain([("worker.ps1", BOOTSTRAP)]) {
+        stage(dir.path(), name, bytes).unwrap();
+    }
+    assert!(runtime.launch(dir.path()).is_some());
+    for (name, bytes) in producer.files().chain([("worker.ps1", BOOTSTRAP)]) {
+        let mut bad = bytes.to_vec();
+        bad[0] ^= 1;
+        fs::remove_file(dir.path().join(name)).unwrap();
+        stage(dir.path(), name, &bad).unwrap();
+        assert!(runtime.launch(dir.path()).is_none());
+        fs::remove_file(dir.path().join(name)).unwrap();
+        stage(dir.path(), name, bytes).unwrap();
+    }
+    stage(dir.path(), "extra.dll", b"extra").unwrap();
+    assert!(runtime.launch(dir.path()).is_none());
+}

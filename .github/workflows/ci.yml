@@ -16,6 +16,11 @@ on:
           - windows-latest
           - ubuntu-24.04
           - macos-latest
+      qualify_gtk:
+        description: Exercise GTK modal lifetime on the GUI ownership draft (Ubuntu 24.04 only)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -78,6 +83,22 @@ jobs:
 
       - name: Test native code
         run: npm run test:native
+
+      - name: Qualify GTK modal lifetime under Xvfb
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.repository == 'nathanmcnulty/azd-gui' &&
+          github.ref == 'refs/heads/codex/gui-owned-application-read' &&
+          inputs.runner == 'ubuntu-24.04' && runner.os == 'Linux' &&
+          toJSON(inputs.qualify_gtk) == 'true'
+        timeout-minutes: 5
+        env:
+          REQUESTED_RUNNER: ${{ inputs.runner }}
+        run: |
+          # Actions string comparisons ignore case. Check the exact ref and label before installing.
+          [[ "$GITHUB_REF" == refs/heads/codex/gui-owned-application-read && "$REQUESTED_RUNNER" == ubuntu-24.04 ]] || exit 1
+          sudo apt-get install -y --no-install-recommends xvfb xauth strace libgtk-3-dev
+          bash tools/gtk-modal/run.sh
 
       - name: Test owned Graph process adapter offline
         if: runner.os == 'Windows'

@@ -47,9 +47,8 @@ The pinned azd-pim producer derives the expected URI as
 api://{workflowHost}/{applicationId}. The native verification needs a
 workflow DNS host independently bound to the saved deployment target.
 An unavailable host keeps verification unavailable, including when the
-Graph body contains a plausible URI. Confirmation checks the same host
-again before consuming the pending verification. The mock provides its
-reviewed host independently of the mock application response.
+Graph body contains a plausible URI. Confirmation consumes the pending verification once and checks the same
+host again. Any failed recheck requires another verification.
 See [the pinned azd-pim producer](https://github.com/nathanmcnulty/azd-pim/blob/97054a7c8bb67c4a4de52caccb68442c1e1ce769/scripts/AzdPim.Optional.psm1#L562-L587).
 
 An explicit null requestedAccessTokenVersion has effective version 1,
@@ -64,11 +63,242 @@ configured and observed delegated scopes. It sends one GET with a ten-second
 deadline and accepts at most 8 KiB of a successful response. The native verifier
 consumes that response and exposes only the documented safe evidence.
 
-Production verification remains unavailable. The existing MSAL worker offers
-no eligible application credential without acquisition or refresh. The saved
-project also lacks an independently verified workflow hostname. A synthetic
-MSAL/HTTP fixture exercises the Windows worker and the explicit local review
-while those prerequisites remain open.
+For a general-purpose binding that explicitly requests Application.Read.All,
+the worker retains the credential it already validated through the protected
+probe. The application lookup rechecks its current validity and uses it in
+that worker, without acquisition or refresh. It clears the retained result
+when the worker closes. The PIM-specific worker purposes cannot use this path.
+
+## Existing deployment review before azd
+
+For an enabled saved review, **Verify existing application** first invokes
+`select_project_application_deployment`. Its only request fields are
+`projectPath`, `environment` and the displayed `contextDigest`. The Linux x64
+host checks the registered path and selected environment in its database,
+then checks the digest against the revision captured at ticket reservation.
+A native GTK dialog on the main window asks for one full ARM
+deployment resource ID, with cancellation as the default.
+The picker has no default from reports, saved variables, the azd locator or
+renderer state. Names, URLs, queries and IDs outside the selected resource
+group are rejected. There is no search or latest-deployment fallback.
+
+Before displaying the picker, the host checks the exact registered template
+against its trusted bundled entry and immutable azd-pim revision. The manifest
+must opt into the typed GUI-only fields. The host requires exactly one saved
+`AZD_GUI_PIM_REVIEW_ENABLED=true` and the two distinct saved review IDs.
+It resolves the saved requirements and acquires the completed scoped Graph
+worker under the same registry lock used for local status, checking
+its approved scopes, tenant, account, verified principal and generation.
+It never signs in, refreshes credentials or asks for additional scopes.
+
+The ID is an untrusted locator. Authenticated ARM reads check the enabled
+subscription and tenant, exact succeeded deployment, workflow output, workflow
+resource ID, managed identity and projected callback host. The owned Graph
+read checks both application IDs and the registration properties against that
+host. The native confirmation displays the verified selection. Acceptance
+repeats the reads and checks the saved input snapshot, source and selection
+revision, worker and principal again. A single-use ticket expires after five
+minutes. A cancelled, replaced or stale attempt cannot install a selection.
+
+The command returns only `{"state":"cancelled"}` or
+`{"state":"selected","contextDigest":"…"}`. Errors, including a pending
+recovery, return a generic refusal. The panel reloads local status and requires
+the new digest, unchanged target and verified scoped sign-in before calling
+`verify_project_application_ownership`. Cancellation also reloads the spent
+context. Recording a decision still requires separate acknowledgement.
+The installed selection grants no checkpoint write or lifecycle action.
+The wizard receives no ticket, credential or deployment capability.
+The host validates the request and rechecks the saved binding, worker and
+review revision before reserving a ticket. A rejected request leaves the
+current review intact. Reservation spends the old review even if the user
+later cancels. The environment and operation guards cover both dialogs.
+Installation holds the review lock, Graph registry and ARM lease in that order.
+
+The GTK picker and selection confirmation share the remaining five-minute
+ticket lifetime. Worker revocation and ticket invalidation wake the host
+directly. The host also rechecks saved inputs once per second while waiting
+and again on response. Revocation, detected drift, request cancellation or
+expiry releases the guards and signals the GTK main thread to dismiss the
+dialog. Parent destruction, Escape and closing the window cancel the interaction.
+Only an
+explicit affirmative response received before expiry can proceed. Adoption
+and journal resolution use the same dialog lifetime rules with their own
+original review and inspection deadlines.
+
+The command is registered but production admission remains disabled.
+Platforms other than Linux x64 refuse before opening any dialog.
+The bundled pilot and reviewed PIM manifest still lack the ownership opt-in.
+Native picker behavior, the dialog, authenticated live reads and runtime
+provenance remain unqualified. Tests use a synthetic
+reviewed catalog entry, scripted picker and confirmation, synthetic ARM
+responses and the owned worker with offline authentication and HTTP adapters.
+
+The owned application read carries its worker reference, registry generation,
+tenant, canonical account and principal fingerprint through verification and
+review. Only the fingerprint enters the public operator binding. Replacement
+invalidates the result even for the same account. Every later verification
+and adoption read checks the admitted worker reference and generation while
+acquiring the worker from the registry, before dispatch.
+
+For the typed review profile only, the existing delegated
+`/me?$select=id` probe now requires HTTP 200 and at most 4,096 response
+bytes. A single nonempty user UUID must match the tenant-local MSAL
+identity. The managed worker emits only a purpose-specific SHA-256 digest
+of the tenant and user UUIDs for private comparison. The user ID stays in
+the worker. Native serialization omits the digest. Other probes retain their
+existing behavior.
+
+The offline host supplies an independent, short-lived test record for the
+same delegated user, public cloud, tenant and subscription. Its synthetic
+CLI runs a pinned four-request script in memory under an exclusive
+configuration. Each dispatch checks the original worker and generation,
+the user digest and the provider lease. The final checkpoint callback
+requires both authorities. A prior retained for recovery can still own its
+configuration, so a new session needs an independent configuration.
+
+Production has no issuer and refuses selection before the picker. No
+installed executable, account label, cached subscription or provider output
+can grant authority. Qualifying a real CLI distribution, isolated credential
+context and independent proof of the ARM caller remains separate work.
+Generic lifecycle reads are unchanged.
+
+### Production issuer review boundary
+
+The source baseline is GUI #248 at
+`0270ed0653f48466f8782feee8c27658b125dced`. The following is the boundary
+for a separate production review. This pilot approves no live issuer.
+
+1. Keep `application_ownership/review_profile.rs::catalog` independent of
+   project and renderer data. A production catalog change and a qualified
+   saved Graph sign-in path each require separate review. The test manifest
+   and fake authentication module have no deployment authority.
+2. In `command_runner/workflow_capture/arm.rs`, the non-test
+   `Lease::issue` and `Lease::guard` currently refuse. Only a trusted host
+   may supply independently verified immutable provider bytes, exclusive
+   credential configuration, expiry, AzureCloud, subscription, tenant and a
+   delegated ARM user matching the private scoped Graph subject. Bind the
+   exact worker and registry generation. Revalidate these through dispatch
+   and the final guarded action. Revoke on drift, contention or expiry.
+3. The non-test `PriorTarget::query` in `command_runner/workflow_capture.rs`
+   independently refuses. A qualified lease must own transport for only
+   the four existing bound requests, with bounded responses and currentness
+   checks before and after each. Never consult PATH, ambient credentials,
+   saved deployment locators or the generic lifecycle runner.
+4. Keep adoption separate. The non-test runtime admission in
+   `application_ownership/adoption/runtime.rs`, the pinned producer and
+   an explicit native adoption decision remain independent requirements.
+   No selection or review receipt authorizes a write.
+
+The ignored Linux x64 test
+`saved_pilot_selection_reaches_verifier_without_writes` uses only the
+test-only `arm::offline` issuer, synthetic dialog responses and the offline
+Graph worker. It checks cancellation, stale and revoked inputs and a held
+review against the database, WAL, saved environment and operation history.
+Run it with explicit ignored-test inclusion alongside the existing typed
+review and ARM lease tests. It provides no live tenant or platform qualification.
+
+## Explicit adoption transaction
+
+The lifecycle runner has no adoption decision or checkpoint capability.
+The reviewed deployment producer is restricted to the offline Windows
+fixture. Generic Graph hooks remain blocked. Neither an azd deployment
+locator nor a serialized UI review can start an adoption.
+
+The registered confirmation command returns only the public review fields.
+The host retains the complete receipt and its single-use random handle.
+Starting another verification or invalidating the selection discards them.
+The displayed receipt digest and review context can reject stale actions.
+They cannot reconstruct a receipt or authorize an adoption. The unregistered
+native transaction takes the stored receipt on the first matching attempt,
+including refusal or contention. It excludes GUI operations and environment edits and takes a
+nonblocking lock on the existing private `.azure` directory. The host keeps
+the lock through checkpoint readback. The PIM writer separately locks the
+project root. No lock file, operation history, requirements snapshot or
+lifecycle process is needed.
+
+The host rechecks the canonical registered target, saved selection, exact
+ARM evidence and Graph application before and after the native dialog.
+The original worker and generation must still be active. The dialog names
+the exact application, operator, workflow, managed identity, source,
+environment, checkpoint digest or absence, deadline and operation nonce.
+Only the affirmative action permits the private checkpoint call.
+
+The four raw producer files are pinned by length and SHA-256 to azd-pim
+`3764c84b1a228092f88cc4e4c7b86c2be80feae8`. The in-process contract takes
+an immutable decision, a read-only evidence callback and a one-shot Boolean
+recheck. The latter compares the whole decision, saved inputs and checkpoint
+and consumes authority under the Graph registry lock before staging.
+No decision travels via a child environment, renderer or editable script.
+Linux x64 qualification requires a canonical owned project, safe ancestors,
+private 0700 directories and an absent or single-link 0600 checkpoint.
+Normal checkpoint reads and serialized adoption output share an inclusive
+1 MiB limit (1,048,576 UTF-8 bytes). The producer rejects larger output
+before either callback or staging. Windows persistence is disabled.
+
+Only `ownershipRecorded` yields a scoped receipt after matching the producer
+receipt to the actual checkpoint bytes and application record. A refusal
+yields `declined`, a known pre-commit failure yields `failedBeforeCommit`,
+and ambiguous results yield `commitUncertain`. Ownership recording says
+nothing about deployment eligibility, permission grants, activation or delivery.
+
+### Checkpoint validation and recovery
+
+The host projects the only permitted update from the exact pre-dialog bytes.
+The PIM 1.1 schema requires the selected tenant and object-valued
+`contexts`, `conditionalAccessPolicies`, `appliedRoleRules` and
+`pendingRoleRules`. An existing application, ambiguous keys at any depth,
+or invalid optional sections block the attempt. For a new checkpoint the
+four sections start empty. The host verifies the exact application fields,
+identical seven-digit UTC `updatedAt` and `recordedAt` values, and preservation
+of unrelated data, including custom extensions. Key order and whitespace
+are immaterial. Existing numeric tokens retain their precision. The receipt
+must also match the SHA-256 of the actual file.
+
+After acceptance and fresh evidence, the host commits a pending operation
+to the GUI SQLite database (schema 7) before invoking the writer. Its key
+covers the canonical project path, environment, tenant and both application
+IDs. The row contains the operation nonce, the previous file digest or
+absence, and a digest of the projected state excluding the two generated
+timestamps. It contains no decision, checkpoint contents or authority.
+An unresolved row blocks review, confirmation and adoption across restarts
+using that database. Removing a project does not clear the row.
+
+Generic connection refresh skips saved application review workers. The
+native sign-in probe checks the saved selection after acquiring the worker
+transport. Each ARM request and the queued application read require current
+review authority, the same worker and compatible saved and checkpoint state.
+
+Switch-off inspection in the disabled review fixture requires a retained
+prior deployment, its current verified worker and the original selection
+revision. Only the switch may differ. A normal GUI save revokes the worker
+and advances the revision before calling azd. A requirements change may
+also revoke the worker. After a GUI switch-off or restart the pending marker
+therefore remains unresolved. Broader recovery would need a separately
+validated read-only authority. The marker alone cannot authorize a read.
+
+Recovery requires two separate native actions. The host uses the current
+admission to inspect a pending checkpoint under GUI exclusion and both
+directory locks. It retains private evidence for at most five minutes.
+After explicit native confirmation it reacquires the locks, checks the same
+admission, and repeats the inspection before a conditional journal update. Only the unchanged original or a complete
+matching projection permits resolution of that specific nonce. Unsafe,
+foreign or malformed files remain blocked. Recovery updates only the GUI
+journal. It never writes a checkpoint, returns an ownership receipt or
+retries the operation. The retained nonce invalidates stale reviews even
+after resolution. Another attempt needs a fresh review and native decision.
+Existing ownership blocks a second insertion.
+
+For a legacy oversized checkpoint, a separate read-only inspection admits
+1,048,577 through 6,295,552 bytes inclusive. Explicit resolution repeats
+inspection and checks the same binding, operation, original and projected
+digests, byte count and file SHA-256 before clearing only that pending
+marker. Larger files remain blocked. No recovery action raises the ordinary
+adoption limit or rewrites the checkpoint.
+
+The Linux offline fixture can run the single-use PowerShell worker with the
+pinned bytes and parent-owned callbacks. Production still requires a qualified
+runtime and native registration. The tests use `AZD_GUI_TEST_ADOPTION_PIN_DIR`
+and `AZD_GUI_TEST_ADOPTION_PWSH` only in the test build.
 
 ## Workflow hostname producer contract
 
@@ -105,7 +335,30 @@ reports and environment output files never enter that pipe. The capture checks
 the full resource ID, public cloud, tenant, subscription, resource group,
 registered project, environment generation and reviewed source contract.
 It issues a process-local receipt only after the matching operation succeeds
-and that terminal result is persisted. The capture permits writes to the pinned
+and that terminal result is persisted. For the pinned single-layer resource-group deployment, the readback contract takes the
+unique locator that the owned azd process emits to a private
+`AZD_DEPLOYMENT_ID_FILE`. Azd 1.40.0 emits it just before Bicep submission and
+omits it on its cached or canceled path. The native binder accepts exactly one
+locator for the selected subscription and resource group. It then checks the exact deployment ID,
+successful provisioning state and string workflow output in the bounded ARM
+response. The workflow must be in the admitted resource group. A successful
+readback is consumed once and binds to the full admitted operation context.
+Only the normalized deployment and workflow IDs move forward in capture.
+
+The binder reads through the original native-owned handle. The capture checks
+the selected tenant and enabled subscription with a live public Azure ARM read
+before a second GET to the exact resource-group deployment. The runner rejects
+identifiers that the Windows Azure CLI wrapper cannot pass safely. Both requests limit captured output,
+and the deployment query returns only the deployment ID, status and workflow
+output. Before starting the reviewed hook, the native reader obtains the
+existing workflow trigger's hostname from ARM's `listCallbackUrl` metadata
+action. The CLI projects `basePath` alone and disables file logging for that
+child. The native reader validates the unsigned HTTPS path and retains only
+the DNS hostname. The later hook
+observation must agree on both the workflow ID and hostname. This later capture cannot establish authority for the wizard's
+pre-lifecycle review. The private locator is issued too late for that purpose.
+
+The capture permits writes to the pinned
 producer's known deployment outputs. Every other saved value must match the
 admitted inputs. The application object and client IDs are also legacy selectors.
 Each nonempty admitted ID must remain the same. A missing ID may be filled by a
@@ -197,6 +450,26 @@ environment view keeps its existing redaction rules. Neither context nor
 review returns raw environment content. The target resource digest binds the
 saved resource-group scope.
 
+### Checking review sign-in locally
+
+For an enabled saved review, the context response adds only
+`reviewSignInVerified`, a boolean observation. Ordinary contexts omit it.
+The native host records completion after authentication, the existing
+selected probe and the final saved requirements check. The review sign-in
+returns no worker binding to the renderer. Rechecking the context reads
+local evidence for the exact installed worker, registered project, source,
+saved inputs and selection revision. It does not authenticate, refresh a
+credential, probe Graph or read ARM. Replacing or revoking the worker clears
+the observation. A changed or disabled target cannot reuse it.
+
+The panel reports the last local check. A generic connection refresh can
+trigger another local check but cannot establish a review sign-in or show
+that worker as a connected generic account. The observation grants no
+authority to verify, confirm, write or recover. Each operation retains its
+own native checks. The production catalog, saved-project sign-in entry point
+and adoption worker provisioning remain separate holds. The offline fixture
+exercises sign-in completion with a synthetic identity and transport.
+
 Verify and Confirm reread the exact native target and require the displayed
 context digest. It also binds the environment's modification time and a
 native revision that advances on GUI environment writes, including selecting
@@ -208,7 +481,7 @@ the ownership panel clears its evidence and reloads that saved target.
 The operator can inspect the current target before another verification.
 If the source changed, reopen the project to load its current contract.
 
-The verifier has an unavailable production transport in this slice. Synthetic
+The verifier requires a privately admitted existing deployment. Synthetic
 tests exercise the native registered caller and the project review view.
 An unverified IPC response is only a status and fixed reason, since an
 unavailable or foreign identity cannot supply the verified evidence binding.

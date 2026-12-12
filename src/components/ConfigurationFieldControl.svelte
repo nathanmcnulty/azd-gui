@@ -124,7 +124,7 @@
   {/if}
   {#if field.type !== "boolean" && sensitive}<small class="sensitive-note">This value is never saved in the app draft or logs.</small>{/if}
   {#if ["entraObject", "tenant", "subscription", "location", "resourceGroup"].includes(field.type)}
-    <small class="field-type-note">{field.type === "entraObject" ? "Enter a Microsoft Entra object ID." : field.type === "tenant" ? "Enter a tenant ID." : field.type === "subscription" ? "Enter a subscription ID." : field.type === "location" ? "Enter an Azure region name." : "Enter an Azure resource group name."}</small>
+    <small class="field-type-note">{field.type === "entraObject" && field.environmentVariable === "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID" ? "Enter the application (client) ID from the app registration." : field.type === "entraObject" ? "Enter a Microsoft Entra object ID." : field.type === "tenant" ? "Enter a tenant ID." : field.type === "subscription" ? "Enter a subscription ID." : field.type === "location" ? "Enter an Azure region name." : "Enter an Azure resource group name."}</small>
   {/if}
   {#if field.lookup === "securityGroup" && field.type === "entraObject" && !sensitive}
     {#if lookupTarget}
