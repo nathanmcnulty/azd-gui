@@ -406,14 +406,61 @@ struct Pending {
     issued: Instant,
 }
 
+struct VerificationAttempt {
+    id: Uuid,
+    target: Target,
+}
+
+struct AdmittedVerification {
+    attempt: VerificationAttempt,
+    identity: Identity,
+    endpoint_host: String,
+}
+
+impl VerificationAttempt {
+    fn admit(
+        self,
+        identity: Identity,
+        endpoint_host: Option<&str>,
+    ) -> Result<AdmittedVerification, Verification> {
+        if identity.tenant != self.target.tenant_id {
+            return Err(Verification::Foreign {
+                reason: "differentTenant",
+            });
+        }
+        if identity.operator.len() != 64
+            || !identity
+                .operator
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err(Verification::Unknown {
+                reason: Unknown::Incomplete,
+            });
+        }
+        let Some(endpoint_host) = endpoint_host.filter(|host| valid_endpoint_host(host)) else {
+            return Err(Verification::Unknown {
+                reason: Unknown::Unavailable,
+            });
+        };
+        Ok(AdmittedVerification {
+            attempt: self,
+            identity,
+            endpoint_host: endpoint_host.into(),
+        })
+    }
+}
+
 #[derive(Default)]
 struct ReviewState {
+    in_flight: Option<Uuid>,
     pending: Option<Pending>,
     revision: u64,
 }
 
 impl ReviewState {
     fn invalidate(&mut self) {
+        self.in_flight = None;
         self.pending = None;
         self.revision = self.revision.wrapping_add(1);
     }
@@ -511,49 +558,73 @@ impl Reviews {
         })
     }
 
-    fn verify(
+    fn begin_verification(
         &self,
         resolve: impl FnOnce(u64) -> AppResult<Target>,
-        transport: &impl Transport,
-    ) -> AppResult<Verification> {
+    ) -> AppResult<VerificationAttempt> {
         let mut state = self
             .0
             .lock()
             .map_err(|_| invalid("Application review is unavailable."))?;
         state.pending = None;
+        state.in_flight = None;
         let target = resolve(state.revision)?;
+        let id = Uuid::new_v4();
+        state.in_flight = Some(id);
+        Ok(VerificationAttempt { id, target })
+    }
+
+    fn verify(
+        &self,
+        resolve: impl Fn(u64) -> AppResult<Target>,
+        transport: &impl Transport,
+    ) -> AppResult<Verification> {
+        let attempt = self.begin_verification(&resolve)?;
         let identity = match transport.identity() {
             Ok(identity) => identity,
             Err(reason) => return Ok(Verification::Unknown { reason }),
         };
-        if identity.tenant != target.tenant_id {
-            return Ok(Verification::Foreign {
-                reason: "differentTenant",
-            });
-        }
-        if identity.operator.len() != 64
-            || !identity
-                .operator
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        {
-            return Ok(Verification::Unknown {
-                reason: Unknown::Incomplete,
-            });
-        }
-        let Some(endpoint_host) = transport
-            .reviewed_endpoint_host(&target)
-            .filter(|host| valid_endpoint_host(host))
-        else {
-            return Ok(Verification::Unknown {
-                reason: Unknown::Unavailable,
-            });
+        let endpoint_host = transport.reviewed_endpoint_host(&attempt.target);
+        let admitted = match attempt.admit(identity, endpoint_host) {
+            Ok(admitted) => admitted,
+            Err(verification) => return Ok(verification),
         };
-        let response =
-            match transport.read(target.tenant_id, application_request(target.object_id)?) {
-                Ok(response) => response,
-                Err(reason) => return Ok(Verification::Unknown { reason }),
-            };
+        let target = &admitted.attempt.target;
+        let response = transport.read(target.tenant_id, application_request(target.object_id)?);
+        self.finish_verification(resolve, admitted, response)
+    }
+
+    fn finish_verification(
+        &self,
+        resolve: impl FnOnce(u64) -> AppResult<Target>,
+        admitted: AdmittedVerification,
+        response: Result<ApplicationRead, Unknown>,
+    ) -> AppResult<Verification> {
+        let AdmittedVerification {
+            attempt,
+            identity,
+            endpoint_host,
+        } = admitted;
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| invalid("Application review is unavailable."))?;
+        if state.in_flight != Some(attempt.id) {
+            return Ok(Verification::Unknown {
+                reason: Unknown::Cancelled,
+            });
+        }
+        state.in_flight = None;
+        let target = resolve(state.revision)?;
+        if target != attempt.target {
+            return Ok(Verification::Unknown {
+                reason: Unknown::Cancelled,
+            });
+        }
+        let response = match response {
+            Ok(response) => response,
+            Err(reason) => return Ok(Verification::Unknown { reason }),
+        };
         if response.identity.tenant != identity.tenant {
             return Ok(Verification::Foreign {
                 reason: "differentTenant",
@@ -619,7 +690,7 @@ impl Reviews {
         state.pending = Some(Pending {
             target,
             identity,
-            endpoint_host: endpoint_host.into(),
+            endpoint_host,
             properties: properties.clone(),
             checked_at: checked_at.clone(),
             digest: verification_digest.clone(),
@@ -994,9 +1065,78 @@ pub(crate) mod tests {
         assert_eq!(transport.read_count.get(), 1);
     }
 
+    #[test]
+    fn stale_application_read_cannot_replace_a_newer_review_or_survive_an_edit() {
+        let fixture = Fixture::new();
+        let reviews = &fixture.state.application_reviews;
+        let transport = Scripted::matching();
+        let resolve = |_| Ok(fixture.target());
+        let prepare = || {
+            reviews
+                .begin_verification(resolve)
+                .unwrap()
+                .admit(transport.identity.clone().unwrap(), transport.reviewed_host)
+                .ok()
+                .unwrap()
+        };
+
+        let earlier = prepare();
+        let latest = prepare();
+        let result = reviews
+            .finish_verification(resolve, latest, transport.response.clone())
+            .unwrap();
+        let Verification::Verified {
+            verification_digest,
+            ..
+        } = result
+        else {
+            panic!("the current verification did not complete");
+        };
+        let result = reviews
+            .finish_verification(resolve, earlier, transport.response.clone())
+            .unwrap();
+        assert!(matches!(
+            result,
+            Verification::Unknown {
+                reason: Unknown::Cancelled
+            }
+        ));
+        let receipt = reviews
+            .confirm(resolve, &transport, &verification_digest)
+            .unwrap();
+        assert_eq!(receipt.kind, "ownershipReviewDecision");
+
+        let editing = prepare();
+        fixture.set_saved(TENANT, "44444444-4444-4444-8444-444444444444");
+        let result = reviews
+            .finish_verification(resolve, editing, transport.response.clone())
+            .unwrap();
+        assert!(matches!(
+            result,
+            Verification::Unknown {
+                reason: Unknown::Cancelled
+            }
+        ));
+        assert!(reviews.0.lock().unwrap().pending.is_none());
+
+        let revoked = prepare();
+        reviews.invalidate();
+        let result = reviews
+            .finish_verification(resolve, revoked, transport.response.clone())
+            .unwrap();
+        assert!(matches!(
+            result,
+            Verification::Unknown {
+                reason: Unknown::Cancelled
+            }
+        ));
+        assert!(reviews.0.lock().unwrap().pending.is_none());
+    }
+
     fn verify(reviews: &Reviews, target: Target, transport: &Scripted) -> String {
         let result =
-            serde_json::to_value(reviews.verify(|_| Ok(target), transport).unwrap()).unwrap();
+            serde_json::to_value(reviews.verify(|_| Ok(target.clone()), transport).unwrap())
+                .unwrap();
         assert_eq!(result["kind"], "verification");
         assert_eq!(result["state"], "verified");
         assert_eq!(result["binding"]["objectId"], OBJECT);
@@ -1738,7 +1878,9 @@ pub(crate) mod tests {
             }
         ));
         assert!(matches!(
-            reviews.verify(|_| Ok(target), &OfflineTransport).unwrap(),
+            reviews
+                .verify(|_| Ok(target.clone()), &OfflineTransport)
+                .unwrap(),
             Verification::Unknown {
                 reason: Unknown::ProviderUnavailable
             }
