@@ -271,6 +271,22 @@ describe("desktop experience", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it.each(["generic", "PIM"])("keeps disabled review hidden on the %s route", async (route) => {
+    const { snapshot } = await ownershipProjectFixture();
+    snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    if (route === "PIM") snapshot.entry.repository = "https://github.com/nathanmcnulty/azd-pim";
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    const load = vi.spyOn(applicationOwnership, "getProjectApplicationReviewContext").mockRejectedValue(new Error("disabled"));
+    const verify = vi.spyOn(applicationOwnership, "verifyProjectApplication");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    await waitFor(() => expect(load).toHaveBeenCalled());
+    expect(screen.queryByRole("region", { name: "Application ownership review" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Verify existing application" })).toBeNull();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
   it("reloads only the displayed ownership target when its Overview refresh finishes", async () => {
     const { path, snapshot } = await ownershipProjectFixture();
     const data = await bridge.bootstrap();

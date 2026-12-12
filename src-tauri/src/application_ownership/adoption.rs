@@ -275,7 +275,12 @@ impl Transaction<'_> {
 
     async fn evidence(&self) -> Option<Value> {
         if !self.current()
-            || self.prior.read().await.ok()? != self.review.endpoint_host
+            || self
+                .prior
+                .read(self.database, || self.current())
+                .await
+                .ok()?
+                != self.review.endpoint_host
             || !self.current()
         {
             return None;
@@ -283,7 +288,7 @@ impl Transaction<'_> {
         let target = &self.review.binding.target;
         let response = self
             .sessions
-            .read_selected_application(&self.prior.worker, target.object_id)
+            .read_selected_application(&self.prior.worker, target.object_id, || self.current())
             .await
             .ok()?;
         let session = match (&self.review.authority, &response.authority) {
@@ -480,8 +485,8 @@ pub(crate) enum Reconciliation {
 pub(crate) fn pending_operation(database: &Database, prior: &PriorDeployment) -> Option<Uuid> {
     let root = prior.project();
     let env = &prior.scope().0.environment;
-    let target = registered_target(database, root, env).ok()?;
-    if !prior.current(
+    let target = read_target(database, root, env, true).ok()?;
+    if !prior.recovery_current(
         database,
         root,
         env,
@@ -520,10 +525,10 @@ fn locked_pending(
     let env = &prior.scope().0.environment;
     let project = Project::acquire(root, env)?;
     project.directories[0].directory().try_lock().ok()?;
-    let target = registered_target(database, root, env).ok()?;
+    let target = read_target(database, root, env, true).ok()?;
     let pending = target.adoption.as_ref()?;
     if pending.operation != operation.to_string()
-        || !prior.current(
+        || !prior.recovery_current(
             database,
             root,
             env,
@@ -556,7 +561,7 @@ fn reconcile_checkpoint(
     } else {
         return None;
     };
-    if registered_target(database, root, env).ok()? != target
+    if read_target(database, root, env, true).ok()? != target
         || project.snapshot(root, env)? != bytes
         || !database
             .resolve_adoption(&target.adoption_binding(root), &pending.operation)
@@ -571,6 +576,7 @@ fn reconcile_checkpoint(
 // receipt. A projection alone cannot bind the exact bytes seen at inspection.
 #[derive(PartialEq, Eq)]
 pub(crate) struct Inspection {
+    context: String,
     result: Reconciliation,
     operation: Uuid,
     binding: String,
@@ -633,8 +639,8 @@ fn with_inspection<T>(
         return None;
     };
     if project.snapshot_bounded(root, env, MAX_RECOVERY_STATE)? != bytes
-        || registered_target(database, root, env).ok()? != target
-        || !prior.current(
+        || read_target(database, root, env, true).ok()? != target
+        || !prior.recovery_current(
             database,
             root,
             env,
@@ -645,10 +651,11 @@ fn with_inspection<T>(
         return None;
     }
     let active = state.application_reviews.0.lock().ok()?;
-    if !std::ptr::eq(active.prior.as_deref()?, prior) {
+    if !std::ptr::eq(active.inspection_prior()?.as_ref(), prior) {
         return None;
     }
     finish(Inspection {
+        context: target.context_digest(active.revision),
         result,
         operation,
         binding: target.adoption_binding(root),
@@ -671,7 +678,13 @@ pub(crate) fn inspect_pending_application(
     state: &crate::AppState,
     project_path: &str,
 ) -> Option<PendingInspection> {
-    let prior = state.application_reviews.0.lock().ok()?.prior.clone()?;
+    let prior = state
+        .application_reviews
+        .0
+        .lock()
+        .ok()?
+        .inspection_prior()?
+        .clone();
     if prior.project() != project_path {
         return None;
     }
@@ -694,15 +707,14 @@ impl PendingInspection {
         let proof = &self.proof;
         let (scope, _) = prior.scope();
         let target =
-            registered_target(&state.database, prior.project(), &scope.environment).ok()?;
+            read_target(&state.database, prior.project(), &scope.environment, true).ok()?;
         if self.issued.elapsed() >= REVIEW_LIFETIME
             || !state
                 .application_reviews
                 .0
                 .lock()
                 .ok()?
-                .prior
-                .as_ref()
+                .inspection_prior()
                 .is_some_and(|p| Arc::ptr_eq(p, prior))
             || pending_operation(&state.database, prior)? != proof.operation
         {
@@ -939,6 +951,19 @@ pub(crate) async fn adopt_existing_application(
         },
     )
     .await
+}
+
+pub(super) fn compatible(root: &str, target: &Target, host: Option<&str>) -> Option<()> {
+    let env = &target.environment;
+    let project = Project {
+        directories: Project::open(root, env)?,
+    };
+    let limit = if target.adoption.as_ref().is_some_and(|m| m.before.is_some()) {
+        MAX_RECOVERY_STATE
+    } else {
+        MAX_STATE
+    };
+    checkpoint::compatible(&project.snapshot_bounded(root, env, limit)?, target, host)
 }
 
 #[cfg(test)]

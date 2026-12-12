@@ -1,0 +1,71 @@
+{
+  "id": "offline-pim-application-review",
+  "title": "Existing PIM application review (offline draft)",
+  "summary": "Unregistered fixture for one application registration.",
+  "description": "Review only. No deployment or ownership changes.",
+  "repository": "https://github.com/nathanmcnulty/azd-pim",
+  "commit": "3764c84b1a228092f88cc4e4c7b86c2be80feae8",
+  "trusted": false,
+  "platforms": [],
+  "tags": [],
+  "manifest": {
+    "schemaVersion": "1.1",
+    "prerequisites": [],
+    "connections": [
+      {
+        "id": "graphPowerShell",
+        "name": "Application registration review",
+        "required": true,
+        "condition": {
+          "field": "reviewExistingApplication",
+          "equals": true
+        },
+        "scopes": [
+          "Application.Read.All",
+          "User.Read"
+        ],
+        "reason": "Read the signed-in user's ID for the session probe and verify one application by object ID."
+      }
+    ],
+    "configuration": {
+      "groups": [
+        {
+          "id": "applicationReview",
+          "title": "Review an existing application",
+          "fields": [
+            {
+              "id": "reviewExistingApplication",
+              "environmentVariable": "AZD_GUI_PIM_REVIEW_ENABLED",
+              "label": "Request read-only application review",
+              "type": "boolean",
+              "default": false
+            },
+            {
+              "id": "reviewApplicationObjectId",
+              "environmentVariable": "AZD_GUI_PIM_REVIEW_APPLICATION_OBJECT_ID",
+              "label": "Application object ID",
+              "type": "entraObject",
+              "required": false,
+              "help": "Use the application registration object ID, not a service principal ID."
+            },
+            {
+              "id": "reviewApplicationClientId",
+              "environmentVariable": "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID",
+              "label": "Application (client) ID",
+              "type": "entraObject",
+              "required": false,
+              "help": "Enter the client ID of the same application registration."
+            }
+          ]
+        }
+      ]
+    },
+    "applicationOwnership": {
+      "kind": "verifier",
+      "provider": "entra-application-registration",
+      "objectIdField": "reviewApplicationObjectId",
+      "applicationIdField": "reviewApplicationClientId",
+      "enabledBy": "reviewExistingApplication"
+    }
+  }
+}

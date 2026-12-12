@@ -289,6 +289,8 @@ impl Drop for RequestRevocation<'_> {
 }
 
 pub struct GraphWorker {
+    // Native-only provenance. Generic refresh has no saved project selection.
+    saved_review: bool,
     created: Instant,
     session_id: String,
     pid: u32,
@@ -308,6 +310,32 @@ impl GraphWorker {
         binding: GraphBinding,
         module: Option<&std::path::Path>,
     ) -> AppResult<Arc<Self>> {
+        Self::spawn_scoped(binding, module, None).await
+    }
+
+    pub(crate) async fn spawn_selected(
+        binding: GraphBinding,
+        snapshot: &RequirementSnapshot,
+    ) -> AppResult<Arc<Self>> {
+        Self::spawn_scoped(binding, None, Some(snapshot)).await
+    }
+
+    fn saved_review(snapshot: &RequirementSnapshot) -> bool {
+        snapshot
+            .requirements
+            .controller_values
+            .contains_key(crate::application_ownership::review_profile::SWITCH)
+    }
+
+    async fn spawn_scoped(
+        binding: GraphBinding,
+        module: Option<&std::path::Path>,
+        snapshot: Option<&RequirementSnapshot>,
+    ) -> AppResult<Arc<Self>> {
+        if snapshot.is_some_and(|s| binding.requirements_digest != s.digest) {
+            return Err(invalid("Graph requirement digest changed."));
+        }
+        let saved_review = snapshot.is_some_and(Self::saved_review);
         binding.validate()?;
         let files = tempfile::tempdir()?;
         for (name, bytes) in GRAPH_ADAPTER_ASSETS {
@@ -369,6 +397,7 @@ impl GraphWorker {
         let (cancel, _) = watch::channel(false);
         let worker = Arc::new(Self {
             created: Instant::now(),
+            saved_review,
             session_id: Uuid::new_v4().to_string(),
             pid,
             binding,
@@ -388,13 +417,30 @@ impl GraphWorker {
         Ok(worker)
     }
 
+    #[cfg(test)]
+    pub(crate) async fn block_transport(&self) -> impl Drop + '_ {
+        self.transport.lock().await
+    }
+
     /// Call only after an exact native sign-in approval. Probes never authenticate.
     pub async fn authenticate(&self) -> AppResult<()> {
         self.request("authenticate", true).await.map(|_| ())
     }
 
     pub async fn probe(&self) -> AppResult<ContextEvidence> {
-        self.request("probe", false)
+        if self.saved_review {
+            return Err(invalid(
+                "Saved application reviews require a fresh native selection.",
+            ));
+        }
+        self.checked_probe(|| Ok(())).await
+    }
+
+    async fn checked_probe(
+        &self,
+        check: impl FnOnce() -> AppResult<()>,
+    ) -> AppResult<ContextEvidence> {
+        self.request_admitted("probe", false, TIMEOUT, None, check)
             .await?
             .evidence
             .ok_or_else(|| invalid("Fresh Graph read evidence absent."))
@@ -472,6 +518,18 @@ impl GraphWorker {
         timeout: Duration,
         parameters: Option<serde_json::Value>,
     ) -> AppResult<Reply> {
+        self.request_admitted(action, allow_interactive, timeout, parameters, || Ok(()))
+            .await
+    }
+
+    async fn request_admitted(
+        &self,
+        action: &str,
+        allow_interactive: bool,
+        timeout: Duration,
+        parameters: Option<serde_json::Value>,
+        check: impl FnOnce() -> AppResult<()>,
+    ) -> AppResult<Reply> {
         let mut guard = self.transport.lock().await;
         let mut transport = guard
             .take()
@@ -510,6 +568,9 @@ impl GraphWorker {
             } else {
                 LIMIT
             };
+            // The transport mutex may have been contended for the entire
+            // lifetime of the caller's authority. Check at the first write.
+            check()?;
             transport.input.write_all(&bytes).await?;
             transport.input.flush().await?;
             for _ in 0..if matches!(
@@ -1266,7 +1327,8 @@ impl GraphSessions {
             worker.binding.account.clone(),
             worker.binding.client_id.clone(),
         )?;
-        if binding != worker.binding
+        if worker.saved_review != GraphWorker::saved_review(requirements)
+            || binding != worker.binding
             || registry.requirements_digest.as_ref() != Some(&requirements.digest)
             || !binding
                 .scopes
@@ -1301,12 +1363,14 @@ impl GraphSessions {
         &self,
         selection: &ApplicationWorker,
         object_id: Uuid,
+        current: impl Fn() -> bool,
     ) -> AppResult<crate::application_ownership::ApplicationRead> {
         self.read_application(
             &selection.binding,
             &selection.operator,
             object_id,
             Some(selection),
+            current,
         )
         .await
     }
@@ -1319,7 +1383,7 @@ impl GraphSessions {
         operator: &str,
         object_id: Uuid,
     ) -> AppResult<crate::application_ownership::ApplicationRead> {
-        self.read_application(binding, operator, object_id, None)
+        self.read_application(binding, operator, object_id, None, || true)
             .await
     }
 
@@ -1329,6 +1393,7 @@ impl GraphSessions {
         operator: &str,
         object_id: Uuid,
         selection: Option<&ApplicationWorker>,
+        current: impl Fn() -> bool,
     ) -> AppResult<crate::application_ownership::ApplicationRead> {
         if object_id.is_nil()
             || operator.len() != 64
@@ -1382,7 +1447,7 @@ impl GraphSessions {
             ));
         }
         let response = worker
-            .request_parameters(
+            .request_admitted(
                 "applicationRead",
                 false,
                 TIMEOUT,
@@ -1391,6 +1456,12 @@ impl GraphSessions {
                     "operatorFingerprint": operator,
                     "objectId": object_id
                 })),
+                || {
+                    if !current() || selection.is_some_and(|s| !s.current(self)) {
+                        return Err(invalid("The application read is no longer admitted."));
+                    }
+                    self.ensure_current(generation, &worker)
+                },
             )
             .await;
         let reply = match response {
@@ -1429,18 +1500,64 @@ impl GraphSessions {
     }
 
     pub async fn verified_binding(&self) -> AppResult<Option<(GraphBinding, ContextEvidence)>> {
-        let worker = self
-            .current
-            .lock()
-            .map_err(|_| invalid("Graph sessions unavailable."))?
-            .worker
-            .clone();
-        let Some(worker) = worker else {
-            return Ok(None);
+        let (worker, ticket) = {
+            let registry = self
+                .current
+                .lock()
+                .map_err(|_| invalid("Graph sessions unavailable."))?;
+            let Some(worker) = registry.worker.as_ref().filter(|w| !w.saved_review) else {
+                return Ok(None);
+            };
+            (worker.clone(), registry.generation)
         };
-        let binding = worker.binding.clone();
-        let observation = self.probe(&binding).await?;
-        Ok(Some((binding, observation)))
+        let observation = self.probe_exact(ticket, &worker, None).await?;
+        Ok(Some((worker.binding.clone(), observation)))
+    }
+
+    pub(crate) async fn probe_selected(
+        &self,
+        ticket: Uuid,
+        worker: &Arc<GraphWorker>,
+        state: &crate::AppState,
+        selection: &crate::requirements::RequirementSelection,
+    ) -> AppResult<ContextEvidence> {
+        self.probe_exact(ticket, worker, Some((state, selection)))
+            .await
+    }
+
+    async fn probe_exact(
+        &self,
+        ticket: Uuid,
+        worker: &Arc<GraphWorker>,
+        selected: Option<(&crate::AppState, &crate::requirements::RequirementSelection)>,
+    ) -> AppResult<ContextEvidence> {
+        self.ensure_current(ticket, worker)?;
+        let result = worker
+            .checked_probe(|| {
+                self.ensure_current(ticket, worker)?;
+                if worker.saved_review {
+                    let (state, selection) =
+                        selected.ok_or_else(|| invalid("Saved project selection required."))?;
+                    // Resolve without invalidating a replacement that may now
+                    // belong to a different selection.
+                    let snapshot = crate::resolve_effective_requirements(
+                        state,
+                        selection.reviewed_contract_digest.clone(),
+                        selection.project_path.clone(),
+                        selection.environment.clone(),
+                        selection.environment_values.clone(),
+                        selection.target.clone(),
+                    )?;
+                    if snapshot.digest != worker.binding.requirements_digest {
+                        return Err(invalid("The saved application review changed."));
+                    }
+                }
+                self.ensure_current(ticket, worker)
+            })
+            .await;
+        let evidence = result.inspect_err(|_| self.invalidate_worker(worker))?;
+        self.ensure_current(ticket, worker)?;
+        Ok(evidence)
     }
 
     pub fn invalidate_worker(&self, worker: &Arc<GraphWorker>) {
@@ -1545,15 +1662,12 @@ impl GraphSessions {
                 registry.generation,
             )
         };
-        let observation = match worker.probe().await {
-            Ok(observation) => observation,
-            Err(error) => {
-                self.invalidate_worker(&worker);
-                return Err(error);
-            }
-        };
-        self.ensure_current(ticket, &worker)?;
-        Ok(observation)
+        if worker.saved_review {
+            return Err(invalid(
+                "Generic probing cannot refresh an application review.",
+            ));
+        }
+        self.probe_exact(ticket, &worker, None).await
     }
 }
 
@@ -1650,6 +1764,151 @@ mod tests {
             .await
             .expect("fake protected operation did not start");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline typed review with synthetic authentication, Graph and ARM, real pinned PIM"]
+    async fn typed_review_uses_only_saved_gui_ids() {
+        let fixture = Fixture::new();
+        std::fs::write(
+            fixture.root.path().join("application.json"),
+            crate::application_ownership::tests::application_body().to_string(),
+        )
+        .unwrap();
+        let start = async |binding: GraphBinding, snapshot: RequirementSnapshot| {
+            let worker = GraphWorker::spawn_scoped(
+                binding,
+                Some(&fixture.root.path().join("Fake.Graph.psm1")),
+                Some(&snapshot),
+            )
+            .await
+            .unwrap();
+            worker.authenticate().await.unwrap();
+            worker.checked_probe(|| Ok(())).await.unwrap();
+            let sessions = GraphSessions::default();
+            sessions.replace(worker).await.unwrap();
+            sessions
+        };
+        let reads = || {
+            fixture
+                .calls()
+                .iter()
+                .filter(|c| c["kind"] == "application-read")
+                .count()
+        };
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope(
+                (),
+                crate::application_ownership::tests::selection::typed::exercise_typed(start, reads),
+            )
+            .await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn dispatch_fixture(case: &str) {
+        let fixture = Fixture::new();
+        std::fs::write(
+            fixture.root.path().join("application.json"),
+            crate::application_ownership::tests::application_body().to_string(),
+        )
+        .unwrap();
+        let start = async |binding: GraphBinding, snapshot: RequirementSnapshot| {
+            let worker = GraphWorker::spawn_scoped(
+                binding,
+                Some(&fixture.root.path().join("Fake.Graph.psm1")),
+                Some(&snapshot),
+            )
+            .await
+            .unwrap();
+            worker.authenticate().await.unwrap();
+            worker.checked_probe(|| Ok(())).await.unwrap();
+            worker
+        };
+        let counts = || {
+            let calls = fixture.calls();
+            (
+                calls
+                    .iter()
+                    .filter(|v| v["kind"] == "protected-read-start")
+                    .count(),
+                calls
+                    .iter()
+                    .filter(|v| v["kind"] == "application-read")
+                    .count(),
+            )
+        };
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope(
+                (),
+                crate::application_ownership::tests::selection::typed::dispatch_case(
+                    case, start, counts,
+                ),
+            )
+            .await;
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline synthetic Graph and ARM"]
+    async fn dispatch_guard_refresh() {
+        dispatch_fixture("refresh").await;
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline synthetic Graph and ARM"]
+    async fn dispatch_guard_arm() {
+        for case in ["arm", "verify", "confirm"] {
+            dispatch_fixture(case).await;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline synthetic Graph and ARM"]
+    async fn dispatch_guard_transport() {
+        dispatch_fixture("transport").await;
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline normal GUI intent and synthetic azd writer"]
+    async fn dispatch_guard_gui_save() {
+        dispatch_fixture("save").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline synthetic Graph and ARM"]
+    async fn dispatch_guard_checkpoint_and_generation() {
+        for case in [
+            "checkpoint",
+            "replacement",
+            "queued-checkpoint",
+            "queued-ticket",
+            "probe",
+        ] {
+            dispatch_fixture(case).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline synthetic Graph"]
+    async fn dispatch_guard_ordinary_refresh() {
+        let fixture = Fixture::new();
+        let worker = fixture.application_worker(true).await;
+        worker.authenticate().await.unwrap();
+        let sessions = GraphSessions::default();
+        sessions.replace(worker.clone()).await.unwrap();
+        let (binding, _) = sessions.verified_binding().await.unwrap().unwrap();
+        assert_eq!(binding, worker.binding);
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|v| v["kind"] == "protected-read-start")
+                .count(),
+            1
+        );
+        worker.close().await;
     }
 
     const APPLICATION_TENANT: &str = "11111111-1111-4111-8111-111111111111";

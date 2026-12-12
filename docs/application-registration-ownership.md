@@ -192,6 +192,19 @@ timestamps. It contains no decision, checkpoint contents or authority.
 An unresolved row blocks review, confirmation and adoption across restarts
 using that database. Removing a project does not clear the row.
 
+Generic connection refresh skips saved application review workers. The
+native sign-in probe checks the saved selection after acquiring the worker
+transport. Each ARM request and the queued application read require current
+review authority, the same worker and compatible saved and checkpoint state.
+
+Switch-off inspection in the disabled review fixture requires a retained
+prior deployment, its current verified worker and the original selection
+revision. Only the switch may differ. A normal GUI save revokes the worker
+and advances the revision before calling azd. A requirements change may
+also revoke the worker. After a GUI switch-off or restart the pending marker
+therefore remains unresolved. Broader recovery would need a separately
+validated read-only authority. The marker alone cannot authorize a read.
+
 Recovery requires two separate native actions. The host uses the current
 admission to inspect a pending checkpoint under GUI exclusion and both
 directory locks. It retains private evidence for at most five minutes.
