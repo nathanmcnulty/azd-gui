@@ -722,3 +722,7 @@ pub(crate) async fn selection_lifetime(sessions: GraphSessions) {
     }
     state.graph_sessions.invalidate();
 }
+
+#[cfg(target_os = "linux")]
+#[path = "selection/typed.rs"]
+pub(crate) mod typed;

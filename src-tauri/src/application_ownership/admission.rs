@@ -43,6 +43,9 @@ impl PriorDeployment {
         self.target.scope()
     }
 
+    pub(super) fn review_profile(&self) -> bool {
+        self.target.review_profile()
+    }
     pub(super) fn matches(&self, read: &ApplicationRead) -> bool {
         matches!(&read.authority, AdoptionAuthority::OwnedGraph(session) if self.session.same_worker(session))
     }
@@ -58,6 +61,15 @@ impl PriorDeployment {
         let Some(tenant) = self.target.scope().0.tenant_id.as_deref().and_then(uuid) else {
             return false;
         };
+        if self.review_profile() {
+            let Ok(t) = registered_target(database, path, environment) else {
+                return false;
+            };
+            #[cfg(target_os = "linux")]
+            if adoption::compatible(path, &t, Some(&self.hostname)).is_none() {
+                return false;
+            }
+        }
         self.target
             .current(database, path, environment, object, client)
             && self
@@ -66,8 +78,31 @@ impl PriorDeployment {
                 .is_some()
     }
 
-    pub(super) async fn read(&self) -> AppResult<String> {
-        let actual = self.target.read(&self.id).await?;
+    #[cfg(target_os = "linux")]
+    pub(super) fn recovery_current(
+        &self,
+        database: &Database,
+        path: &str,
+        env: &str,
+        object: Uuid,
+        client: Option<Uuid>,
+    ) -> bool {
+        let Some(tenant) = self.target.scope().0.tenant_id.as_deref().and_then(uuid) else {
+            return false;
+        };
+        self.target
+            .recovery_current(database, path, env, object, client)
+            && self
+                .session
+                .while_current(tenant, &self.worker.operator, || ())
+                .is_some()
+    }
+    pub(super) async fn read(
+        &self,
+        database: &Database,
+        current: impl Fn() -> bool,
+    ) -> AppResult<String> {
+        let actual = self.target.read(database, &self.id, current).await?;
         if actual != self.hostname {
             return Err(changed());
         }
@@ -181,16 +216,10 @@ impl<'a> Selection<'a> {
             .project_selection_revision(path)?
             .ok_or_else(changed)?;
         let source = database.project_template_exact(path)?.ok_or_else(changed)?;
-        #[cfg(not(test))]
-        let entry = crate::catalog::entry_by_id(&source.entry.id)?;
-        #[cfg(test)]
-        let entry = super::tests::selector_contract().entry;
-        let reviewed = crate::models::ProjectTemplateSnapshot::new(entry)?;
+        review_profile::catalog(&source)?;
         if revision < 0
             || project.id.is_empty()
             || path.chars().any(char::is_control)
-            || !reviewed.entry.trusted
-            || reviewed.digest != source.digest
             || source.entry.commit.len() != 40
             || !source.entry.commit.bytes().all(|c| c.is_ascii_hexdigit())
             || Path::new(path).canonicalize()?.as_os_str() != Path::new(path).as_os_str()
@@ -203,17 +232,18 @@ impl<'a> Selection<'a> {
             .application_ownership
             .as_ref()
             .ok_or_else(changed)?;
-        if lookup(manifest, &declaration.object_id_field)?.environment_variable
-            != "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID"
-            || lookup(
-                manifest,
-                declaration
-                    .application_id_field
-                    .as_deref()
-                    .ok_or_else(changed)?,
-            )?
-            .environment_variable
-                != "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID"
+        if !review_profile::typed(manifest)
+            && (lookup(manifest, &declaration.object_id_field)?.environment_variable
+                != "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID"
+                || lookup(
+                    manifest,
+                    declaration
+                        .application_id_field
+                        .as_deref()
+                        .ok_or_else(changed)?,
+                )?
+                .environment_variable
+                    != "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID")
         {
             return Err(changed());
         }
@@ -241,7 +271,11 @@ impl<'a> Selection<'a> {
         {
             return Err(changed());
         }
-        let requirements = crate::requirements::resolve(&source, &controllers, environment, scope)?;
+        let requirements = if review_profile::typed(manifest) {
+            review_profile::resolve(database, path, environment, &source)?
+        } else {
+            crate::requirements::resolve(&source, &controllers, environment, scope)?
+        };
         let worker = sessions.application_worker(&requirements)?;
         let selection = Self {
             database,
@@ -277,14 +311,29 @@ impl<'a> Selection<'a> {
             return Err(changed());
         }
         self.check()?;
-        let host = self.saved.read(id).await?;
+        let current = || ticket.current() && self.check().is_ok() && ticket.current();
+        let host = self.saved.read(self.database, id, current).await?;
         self.check()?;
         if !ticket.current() {
             return Err(changed());
         }
+        #[cfg(target_os = "linux")]
+        if self.saved.review_profile() {
+            adoption::compatible(self.saved.project(), &self.target, Some(&host))
+                .ok_or_else(changed)?;
+        }
         let read = self
             .sessions
-            .read_selected_application(&self.worker, self.target.object_id)
+            .read_selected_application(&self.worker, self.target.object_id, || {
+                #[cfg(target_os = "linux")]
+                if self.saved.review_profile()
+                    && adoption::compatible(self.saved.project(), &self.target, Some(&host))
+                        .is_none()
+                {
+                    return false;
+                }
+                current()
+            })
             .await?;
         let app = read.application().map_err(|_| changed())?;
         if app.id != self.target.object_id

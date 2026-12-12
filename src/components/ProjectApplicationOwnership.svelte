@@ -9,6 +9,7 @@
   export let environment: string;
   export let sourceContractDigest: string;
   export let context: unknown;
+  export let requiresEnabledContext = false;
   export let inputsSaved = true;
 
   const explanations = {
@@ -39,7 +40,7 @@
   let result: Extract<ApplicationVerification, { state: "verified" }> | null = null;
   let receipt: ApplicationReviewReceipt | null = null;
   let status = "";
-  $: key = JSON.stringify([projectPath, environment, sourceContractDigest, context, inputsSaved]);
+  $: key = JSON.stringify([projectPath, environment, sourceContractDigest, context, inputsSaved, requiresEnabledContext]);
   $: if (key !== lastKey) reset(key);
 
   function reset(value: string) {
@@ -139,6 +140,7 @@
   onDestroy(() => { generation += 1; });
 </script>
 
+{#if !requiresEnabledContext || target}
 <section class="workspace-panel full" aria-label="Application ownership review">
   <h2>Review an existing application registration</h2>
   {#if target}
@@ -170,3 +172,4 @@
     <details><summary>Review receipt</summary><pre>{JSON.stringify(receipt, null, 2)}</pre></details>
   {/if}
 </section>
+{/if}
