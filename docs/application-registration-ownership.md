@@ -115,7 +115,7 @@ environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
 The four raw producer files are pinned by length and SHA-256 to azd-pim
-`f34ce3ea0c10b6c4efa3bdd007243088810f6eb4`. The in-process contract takes
+`3ceb57d820065713888e6bff78ab3d85fdc615eb`. The in-process contract takes
 an immutable decision, a read-only evidence callback and a one-shot Boolean
 recheck. The latter compares the whole decision, saved inputs and checkpoint
 and consumes authority under the Graph registry lock before staging.

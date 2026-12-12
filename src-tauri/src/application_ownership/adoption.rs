@@ -12,19 +12,19 @@ mod checkpoint;
 const STATE: &str = "azd-pim-state.json";
 const MAX_STATE: u64 = 1024 * 1024;
 
-// azd-pim f34ce3ea0c10b6c4efa3bdd007243088810f6eb4. Script, both imported
+// azd-pim 3ceb57d820065713888e6bff78ab3d85fdc615eb. Script, both imported
 // modules and compiled helper, in that order.
 // Pin raw bytes, never a path supplied by the project or the renderer.
 const ASSETS: [(&str, usize, &str); 4] = [
     (
         "Adopt-Application.Native.ps1",
-        7916,
-        "ec92ad871582051509090fb7dad6e74c64c61769d10293f31ac01d4c8b156359",
+        8215,
+        "0c53a8b3bf4e209eb275637a2eeebcfcd8732de052ec060562698a36cf95e7c8",
     ),
     (
         "AzdPim.Common.psm1",
-        22893,
-        "23048c3fc1ec8329663d7db56640ee19ec5c68946ea3438459233bda619f6cb2",
+        26954,
+        "5643d943493433d1ed2760e30c4c310abebaeaa9fa65febaaf4f9bd6dfb9592b",
     ),
     (
         "AzdPim.Optional.psm1",
@@ -33,8 +33,8 @@ const ASSETS: [(&str, usize, &str); 4] = [
     ),
     (
         "AzdPim.Checkpoint.cs",
-        7981,
-        "b5e97f4407d68e30a5630d15dc46b7fd474b16201a17027cc16f6a32f6def622",
+        9842,
+        "1ca6aefe10dc8dffdf976bb65bfa8474249aa323a4a7f71653b0e5ce9278fae9",
     ),
 ];
 
