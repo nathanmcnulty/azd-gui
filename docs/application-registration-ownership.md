@@ -102,6 +102,14 @@ checkpoint write or lifecycle action. The wizard receives no ticket, credential 
 deployment capability. A new selection invalidates the old review. The host
 holds the environment and operation guards across selection and confirmation.
 
+The GTK picker and selection confirmation share the remaining five-minute
+ticket lifetime. Dropping the request or reaching its deadline releases
+the guards and signals the GTK main thread to dismiss the dialog. Parent
+destruction, Escape and closing the window cancel the interaction. Only an
+explicit affirmative response received before expiry can proceed. Adoption
+and journal resolution use the same dialog lifetime rules with their own
+original review and inspection deadlines.
+
 Production remains disabled. There is no registered picker or renderer
 command for this action. The bundled pilot and reviewed PIM manifest still
 lack the ownership opt-in. Native picker behavior, the dialog, authenticated

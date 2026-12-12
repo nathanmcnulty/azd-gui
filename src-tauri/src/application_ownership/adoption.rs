@@ -684,10 +684,10 @@ pub(crate) fn inspect_pending_application(
 }
 
 impl PendingInspection {
-    fn resolve(
+    async fn resolve(
         self,
         state: &crate::AppState,
-        confirm: impl FnOnce(String) -> bool,
+        confirm: impl AsyncFnOnce(String) -> bool,
     ) -> Option<Reconciliation> {
         let prior = &self.prior;
         let proof = &self.proof;
@@ -695,16 +695,27 @@ impl PendingInspection {
         let target =
             registered_target(&state.database, prior.project(), &scope.environment).ok()?;
         if self.issued.elapsed() >= REVIEW_LIFETIME
-            || !state.application_reviews.0.lock().ok()?.prior.as_ref().is_some_and(|p| Arc::ptr_eq(p, prior))
+            || !state
+                .application_reviews
+                .0
+                .lock()
+                .ok()?
+                .prior
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(p, prior))
             || pending_operation(&state.database, prior)? != proof.operation
-            || !confirm(format!(
+        {
+            return None;
+        }
+        let message = format!(
                 "Resolve this pending application checkpoint?\n\nProject: {:?}\nEnvironment: {}\nTenant: {}\nApplication object: {}\nClient: {}\nOperation: {}\nResult: {}\nBytes: {}\nCheckpoint: {}\n\nOnly the GUI pending marker will be cleared. No checkpoint write, receipt or retry.",
                 prior.project(), scope.environment, target.tenant_id, target.object_id, target.expected_application_id?,
                 proof.operation, match proof.result {
                     Reconciliation::Unchanged => "Original state unchanged",
                     Reconciliation::MatchesProjection => "Matches the expected adoption update",
                 }, proof.bytes, proof.sha256,
-            )) {
+        );
+        if admission::modal::before_expiry(self.issued, confirm(message)).await != Some(true) {
             return None;
         }
         with_inspection(state, prior, proof.operation, |current| {
@@ -717,23 +728,23 @@ impl PendingInspection {
 }
 
 // Separate native action, deliberately unregistered.
-pub(crate) fn resolve_pending_application(
+#[cfg(not(test))]
+pub(crate) async fn resolve_pending_application(
     app: &tauri::AppHandle,
     state: &crate::AppState,
     inspection: PendingInspection,
 ) -> Option<Reconciliation> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    inspection.resolve(state, |message| {
-        app.dialog()
-            .message(message)
-            .title("Resolve pending application checkpoint")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Clear pending marker".into(),
-                "Cancel".into(),
-            ))
-            .blocking_show()
-    })
+    inspection
+        .resolve(state, async |message| {
+            admission::picker::confirm(
+                app,
+                "Resolve pending application checkpoint",
+                "Clear pending marker",
+                message,
+            )
+            .await
+        })
+        .await
 }
 
 impl Inspection {
@@ -756,7 +767,7 @@ async fn transact(
     review: &ReviewReceipt,
     producer: &Producer,
     transport: &impl Checkpoint,
-    confirm: impl FnOnce(String) -> bool,
+    confirm: impl AsyncFnOnce(String) -> bool,
 ) -> Outcome {
     let reviews = &state.application_reviews;
     let database = &state.database;
@@ -832,7 +843,7 @@ async fn transact(
         target.source_contract_digest, target.tenant_id, target.subscription_id, target.resource_group,
         prior.deployment(),review.endpoint_host,target.object_id,review.application_id
     );
-    if !confirm(message) {
+    if admission::modal::before_expiry(review.issued, confirm(message)).await != Some(true) {
         return Outcome::Declined;
     }
     let Some(evidence) = tx.evidence().await else {
@@ -864,7 +875,7 @@ async fn adopt_held(
     displayed_digest: &str,
     assets: [Vec<u8>; 4],
     transport: &impl Checkpoint,
-    confirm: impl FnOnce(String) -> bool,
+    confirm: impl AsyncFnOnce(String) -> bool,
 ) -> Outcome {
     let review = {
         let Ok(mut active) = state.application_reviews.0.lock() else {
@@ -904,6 +915,7 @@ async fn adopt_held(
 }
 
 // Deliberately unregistered. Never take a renderer decision, handle or transport.
+#[cfg(not(test))]
 pub(crate) async fn adopt_existing_application(
     app: &tauri::AppHandle,
     state: &crate::AppState,
@@ -912,23 +924,20 @@ pub(crate) async fn adopt_existing_application(
     assets: [Vec<u8>; 4],
     transport: &impl Checkpoint,
 ) -> Outcome {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     adopt_held(
         state,
         request,
         displayed_digest,
         assets,
         transport,
-        |message| {
-            app.dialog()
-                .message(message)
-                .title("Confirm local application adoption")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Record explicit ownership".into(),
-                    "Cancel".into(),
-                ))
-                .blocking_show()
+        async |message| {
+            admission::picker::confirm(
+                app,
+                "Confirm local application adoption",
+                "Record explicit ownership",
+                message,
+            )
+            .await
         },
     )
     .await

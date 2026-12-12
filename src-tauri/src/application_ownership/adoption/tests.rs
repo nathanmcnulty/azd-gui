@@ -368,7 +368,7 @@ pub(in crate::application_ownership) async fn exercise(
         &receipt,
         &producer,
         &transport,
-        |message| {
+        async |message| {
             prompted = true;
             before_prompt();
             assert!(state.operations.begin_preparation().is_err());
@@ -475,7 +475,7 @@ pub(in crate::application_ownership) async fn exercise(
             &receipt,
             &producer,
             &transport,
-            |_| panic!("replayed review")
+            async |_| panic!("replayed review")
         )
         .await,
         Outcome::FailedBeforeCommit
@@ -514,7 +514,8 @@ pub(in crate::application_ownership) async fn exercise(
                 operation,
                 &path,
                 checkpoint.as_deref().unwrap(),
-            );
+            )
+            .await;
         } else {
             assert!(inspect_oversized(state, &prior, operation).is_none());
             let expected = match scenario {
@@ -555,7 +556,7 @@ pub(in crate::application_ownership) async fn exercise(
     entered || matches!(scenario, "pending" | "resolved" | "mark-failed")
 }
 
-fn exercise_oversized(
+async fn exercise_oversized(
     state: &crate::AppState,
     prior: &PriorDeployment,
     operation: Uuid,
@@ -618,10 +619,11 @@ fn exercise_oversized(
     assert_eq!(
         inspect_pending_application(state, prior.project())
             .unwrap()
-            .resolve(state, |message| {
+            .resolve(state, async |message| {
                 assert!(message.contains(&proof.sha256));
                 true
-            }),
+            })
+            .await,
         Some(Reconciliation::MatchesProjection)
     );
     assert!(resolve_oversized(state, prior, &proof).is_none());
@@ -804,7 +806,7 @@ fn checkpoint_rejects_ambiguous_and_ineligible_input() {
     );
 }
 
-pub(in crate::application_ownership) fn host_recovery(
+pub(in crate::application_ownership) async fn host_recovery(
     state: &crate::AppState,
     project: &str,
     operation: Uuid,
@@ -813,27 +815,47 @@ pub(in crate::application_ownership) fn host_recovery(
     assert!(inspect_pending_application(state, "foreign").is_none());
     let inspect = || inspect_pending_application(state, project).unwrap();
     assert!(inspect()
-        .resolve(state, |message| {
+        .resolve(state, async |message| {
             assert!(message.contains(&operation.to_string()));
             unchanged();
             false
         })
+        .await
         .is_none());
+    let (late, response) = tokio::sync::oneshot::channel();
+    let mut abandoned =
+        Box::pin(inspect().resolve(state, async |_| response.await.unwrap_or(false)));
+    tokio::select! {
+        biased;
+        _ = &mut abandoned => panic!("resolved before confirmation"),
+        _ = tokio::task::yield_now() => {}
+    }
+    drop(abandoned);
+    assert!(late.send(true).is_err());
+    unchanged();
     let stale = inspect();
     let expired = PendingInspection {
         issued: Instant::now() - REVIEW_LIFETIME,
         ..inspect()
     };
-    assert!(expired.resolve(state, |_| panic!("expired")).is_none());
+    assert!(expired
+        .resolve(state, async |_| panic!("expired"))
+        .await
+        .is_none());
     unchanged();
     assert_eq!(
-        inspect().resolve(state, |_| {
-            unchanged();
-            true
-        }),
+        inspect()
+            .resolve(state, async |_| {
+                unchanged();
+                true
+            })
+            .await,
         Some(Reconciliation::Unchanged)
     );
-    assert!(stale.resolve(state, |_| panic!("stale")).is_none());
+    assert!(stale
+        .resolve(state, async |_| panic!("stale"))
+        .await
+        .is_none());
     assert!(inspect_pending_application(state, project).is_none());
 }
 
@@ -842,7 +864,7 @@ pub(in crate::application_ownership) async fn host_action(
     request: &ReviewRequest,
     digest: &str,
     database_path: &Path,
-    approve: bool,
+    approve: Option<bool>,
     prompt: impl FnOnce(),
 ) {
     let prior = state
@@ -866,29 +888,65 @@ pub(in crate::application_ownership) async fn host_action(
         ))
     };
     assert!(matches!(
-        adopt_held(state, request, "forged", inputs(), &transport, |_| panic!(
-            "forged"
-        ))
+        adopt_held(
+            state,
+            request,
+            "forged",
+            inputs(),
+            &transport,
+            async |_| panic!("forged")
+        )
         .await,
         Outcome::FailedBeforeCommit
     ));
-    let result = adopt_held(state, request, digest, inputs(), &transport, |message| {
-        assert!(message.contains("Graph operator:"));
-        prompt();
-        approve
-    })
-    .await;
-    assert!(matches!(
-        (approve, result),
-        (false, Outcome::Declined) | (true, Outcome::OwnershipRecorded { .. })
+    let (opened, ready) = tokio::sync::oneshot::channel();
+    let (late, response) = tokio::sync::oneshot::channel();
+    let mut action = Box::pin(adopt_held(
+        state,
+        request,
+        digest,
+        inputs(),
+        &transport,
+        async |message| {
+            assert!(message.contains("Graph operator:"));
+            prompt();
+            opened.send(()).unwrap();
+            response.await.unwrap_or(false)
+        },
     ));
+    tokio::select! {
+        biased;
+        _ = &mut action => panic!("adoption terminated before the decision"),
+        result = ready => result.unwrap(),
+    }
+    assert!(state.environment_writes.try_lock().is_err());
+    assert!(state.operations.begin_preparation().is_err());
+    assert!(Project::acquire(prior.project(), "dev").is_none());
+    if let Some(decision) = approve {
+        late.send(decision).unwrap();
+        assert!(matches!(
+            (decision, action.await),
+            (false, Outcome::Declined) | (true, Outcome::OwnershipRecorded { .. })
+        ));
+    } else {
+        drop(action);
+        assert!(late.send(true).is_err());
+    }
+    assert!(state.environment_writes.try_lock().is_ok());
+    assert!(state.operations.begin_preparation().is_ok());
+    assert!(Project::acquire(prior.project(), "dev").is_some());
     assert!(matches!(
-        adopt_held(state, request, digest, inputs(), &transport, |_| panic!(
-            "replay"
-        ))
+        adopt_held(
+            state,
+            request,
+            digest,
+            inputs(),
+            &transport,
+            async |_| panic!("replay")
+        )
         .await,
         Outcome::FailedBeforeCommit
     ));
-    assert_eq!(transport.calls.get(), usize::from(approve));
+    assert_eq!(transport.calls.get(), usize::from(approve == Some(true)));
     assert!(state.application_reviews.0.lock().unwrap().held.is_none());
 }

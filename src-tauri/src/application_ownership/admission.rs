@@ -6,6 +6,9 @@ use crate::{
     graph_session::{AdoptionSession, ApplicationWorker, GraphSessions},
 };
 
+#[path = "admission/modal.rs"]
+pub(super) mod modal;
+
 fn changed() -> AppError {
     invalid("The saved project, deployment or verified Graph session changed. Select again.")
 }
@@ -329,7 +332,7 @@ pub(super) async fn select(
             path,
             environment,
             async || choose(),
-            confirm,
+            async |message| confirm(message),
             replies
         )
         .await?,
@@ -344,7 +347,7 @@ async fn select_for_review(
     path: &str,
     environment: &str,
     choose: impl AsyncFnOnce() -> Option<String>,
-    confirm: impl FnOnce(String) -> bool,
+    confirm: impl AsyncFnOnce(String) -> bool,
     #[cfg(test)] replies: Replies,
 ) -> AppResult<SelectionResult> {
     let _writes = state.environment_writes.try_lock().map_err(|_| changed())?;
@@ -358,7 +361,7 @@ async fn select_for_review(
         #[cfg(test)]
         replies,
     )?;
-    let Some(input) = choose().await else {
+    let Some(Some(input)) = modal::before_expiry(ticket.issued, choose()).await else {
         return Ok(SelectionResult::Cancelled);
     };
     let id = selection.saved.deployment_id(&input)?;
@@ -381,7 +384,7 @@ async fn select_for_review(
         target.resource_group,
         target.object_id,
     );
-    if !confirm(message) {
+    if modal::before_expiry(ticket.issued, confirm(message)).await != Some(true) {
         return Ok(SelectionResult::Cancelled);
     }
     let (fresh, session) = selection.verify(&ticket, &id).await?;
@@ -408,7 +411,7 @@ pub(super) async fn choose_registered(
     state: &crate::AppState,
     path: &str,
     choose: impl AsyncFnOnce() -> Option<String>,
-    confirm: impl FnOnce(String) -> bool,
+    confirm: impl AsyncFnOnce(String) -> bool,
     #[cfg(test)] replies: Replies,
 ) -> AppResult<SelectionResult> {
     let project = state
@@ -432,7 +435,7 @@ pub(super) async fn choose_registered(
 
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "admission/picker.rs"]
-mod picker;
+pub(super) mod picker;
 
 // Unregistered until the manifest, runtime and ARM identity are qualified.
 #[cfg(all(target_os = "linux", not(test)))]
@@ -441,21 +444,12 @@ pub(crate) async fn select_existing_deployment(
     state: &crate::AppState,
     path: &str,
 ) -> AppResult<SelectionResult> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     choose_registered(
         state,
         path,
         async || picker::deployment_id(app).await,
-        |message| {
-            app.dialog()
-                .message(message)
-                .title("Select existing deployment")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Use for review".into(),
-                    "Cancel".into(),
-                ))
-                .blocking_show()
+        async |message| {
+            picker::confirm(app, "Select existing deployment", "Use for review", message).await
         },
     )
     .await
