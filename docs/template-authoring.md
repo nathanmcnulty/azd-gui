@@ -2,6 +2,60 @@
 
 Keep infrastructure, hooks, and optional-component behavior in the template. An `azd-gui.json` describes inputs and required tools; it does not supply executable commands or authorize deployment. The schema is [azd-gui.schema.json](../schemas/azd-gui.schema.json).
 
+## Public manifest schema
+
+The canonical latest URL is
+`https://raw.githubusercontent.com/nathanmcnulty/azd-gui/main/schemas/azd-gui.schema.json`.
+It follows the schema checked into azd-gui's public `main` branch.
+For reproducible validation, use the same path with a full azd-gui commit SHA
+in place of `main`. Both URL forms support anonymous HTTPS GET.
+
+For example, save this as `azd-gui.json` at the root of an external template
+and open it in VS Code with JSON schema downloads enabled:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/nathanmcnulty/azd-gui/b7caa050e995223e86af806fb8057d327df6c9ee/schemas/azd-gui.schema.json",
+  "schemaVersion": "1.0",
+  "prerequisites": [],
+  "connections": [],
+  "configuration": { "groups": [] }
+}
+```
+
+`schemaVersion` selects the manifest contract understood by the GUI. The commit
+in the URL selects the exact schema bytes an editor or validator uses. Choose
+a schema commit and GUI version that both support the manifest features you
+use. The latest schema should continue to accept manifests valid under the
+currently supported versions. Introduce incompatible changes under a new
+manifest version with an explicit migration and a documented immutable URL.
+Keep existing consumers on their working pin until their manifest and minimum
+GUI version are ready to migrate. The schema's internal `$id` identifies the
+schema to validators. Use the GitHub raw URLs for downloads.
+
+Existing templates using the canonical latest URL can keep that reference.
+Bundled sidecars can use checkout-relative schema paths for offline authoring.
+
+### Check the published bytes
+
+In a GUI checkout with dependencies installed, run:
+
+```sh
+git fetch --no-tags https://github.com/nathanmcnulty/azd-gui.git refs/heads/main
+node scripts/check-published-schema.mjs "$(git rev-parse FETCH_HEAD)"
+npm test -- src/lib/schema.test.ts
+```
+
+The manual CI workflow runs the publication check with a fresh snapshot of the
+public `main` base, including when dispatched from a proposed change. It
+compares both anonymous raw responses byte-for-byte to that revision and
+validates representative bundled manifests from that revision and a pinned
+external PIM template. The ordinary frontend tests validate the checked-out
+candidate schema and its fixtures. After merging a schema change, run the
+publication check again on `main`. If the raw alias is still cached after the
+bounded retries, or `main` moved during the check, fetch a fresh snapshot and
+rerun. Persistent mismatches fail validation.
+
 ## Optional feature requirements
 
 Prerequisites, connections, and registered permission checks can declare a boolean condition:
