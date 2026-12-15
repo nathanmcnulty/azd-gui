@@ -420,18 +420,21 @@ export interface ValidationSummary {
   planned: number;
 }
 
+/** The native reader uses decimal text above Number.MAX_SAFE_INTEGER. */
+export type ValidationDurationMs = number | string;
+
 export interface ValidationCheck {
   id?: string;
   phase: ValidationPhase;
   status: ValidationStatus;
   sideEffect: ValidationSideEffect;
-  durationMs: number;
+  durationMs: ValidationDurationMs;
 }
 
 export interface ValidationReport {
   startedAt: string;
   completedAt: string;
-  durationMs: number;
+  durationMs: ValidationDurationMs;
   mode: ValidationMode;
   outcome: ValidationOutcome;
   summary: ValidationSummary;

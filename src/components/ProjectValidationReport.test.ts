@@ -22,14 +22,14 @@ describe("project validation report", () => {
       report: {
         startedAt: "2026-09-12T12:00:00Z",
         completedAt: "2026-09-12T12:00:01Z",
-        durationMs: 1000,
+        durationMs: 4_320_000_030,
         mode: "verify",
         outcome: "passedWithWarnings",
         environmentBinding: "environmentMatch",
         bindingState: "legacyUnbound",
         nextActions: [],
         summary: { pass: 1, fail: 0, warning: 1, info: 0, skipped: 0, planned: 0 },
-        checks: [{ phase: "infrastructure", status: "pass", sideEffect: "readOnly", durationMs: 5 }, { phase: "identity", status: "warning", sideEffect: "readOnly", durationMs: 3 }]
+        checks: [{ phase: "infrastructure", status: "pass", sideEffect: "readOnly", durationMs: "9007199254740993" }, { phase: "identity", status: "warning", sideEffect: "readOnly", durationMs: 3 }]
       }
     });
 
@@ -37,6 +37,8 @@ describe("project validation report", () => {
 
     expect(await screen.findByText("Legacy record")).toBeInTheDocument();
     expect(screen.getByText("Check 1")).toBeInTheDocument();
+    expect(screen.getByText("4320000030 ms")).toBeInTheDocument();
+    expect(screen.getByText(/9007199254740993 ms$/)).toBeInTheDocument();
     expect(screen.getByText(/verification checks recorded/i)).toBeInTheDocument();
     expect(screen.queryByText(/Latest deployment/i)).not.toBeInTheDocument();
   });

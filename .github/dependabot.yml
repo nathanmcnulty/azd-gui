@@ -17,6 +17,10 @@ updates:
       npm:
         patterns:
           - "*"
+        # Review toolchain changes separately from application dependencies.
+        exclude-patterns:
+          - "@types/node"
+          - typescript
 
   - package-ecosystem: cargo
     directory: /src-tauri

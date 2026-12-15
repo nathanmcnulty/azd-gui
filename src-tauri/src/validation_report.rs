@@ -5,7 +5,7 @@ use crate::evidence::{
 use crate::timestamp::Timestamp;
 use once_cell::sync::Lazy;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::{fs, io::Read, path::Path};
 
@@ -14,6 +14,19 @@ const REPORT_FILE: &str = "deployment-validation.json";
 const MAX_REPORT_BYTES: u64 = 1024 * 1024;
 const MAX_CHECKS: usize = 500;
 const MAX_CHECK_ID_LENGTH: usize = 96;
+
+const MAX_SAFE_JS_INTEGER: u64 = (1 << 53) - 1;
+
+fn serialize_duration_ms<S: Serializer>(
+    duration_ms: &u64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if *duration_ms <= MAX_SAFE_JS_INTEGER {
+        serializer.serialize_u64(*duration_ms)
+    } else {
+        serializer.collect_str(duration_ms)
+    }
+}
 
 static CHECK_ID: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^[a-z][a-z0-9.-]+$").expect("valid check identifier pattern"));
@@ -51,7 +64,8 @@ impl ValidationReportRead {
 pub struct ValidationReport {
     pub started_at: String,
     pub completed_at: String,
-    pub duration_ms: u32,
+    #[serde(serialize_with = "serialize_duration_ms")]
+    pub duration_ms: u64,
     pub mode: ValidationMode,
     pub outcome: ValidationOutcome,
     pub summary: ValidationSummary,
@@ -139,7 +153,8 @@ pub struct ValidationCheck {
     pub phase: ValidationPhase,
     pub status: ValidationStatus,
     pub side_effect: ValidationSideEffect,
-    pub duration_ms: u32,
+    #[serde(serialize_with = "serialize_duration_ms")]
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,7 +164,7 @@ struct RawValidationReport {
     report_type: String,
     started_at: String,
     completed_at: String,
-    duration_ms: u32,
+    duration_ms: u64,
     template: RawTemplate,
     environment: Option<RawEnvironment>,
     mode: ValidationMode,
@@ -200,7 +215,7 @@ struct RawValidationCheck {
     expected: Option<Value>,
     actual: Option<Value>,
     metadata: Option<Map<String, Value>>,
-    duration_ms: u32,
+    duration_ms: u64,
     side_effect: ValidationSideEffect,
 }
 
@@ -624,6 +639,29 @@ mod tests {
             result.report.unwrap().environment_binding,
             super::EnvironmentBinding::Match
         );
+    }
+
+    #[test]
+    fn preserves_large_durations_in_the_renderer_response() {
+        let root = tempdir().unwrap();
+        for (duration, expected) in [
+            (0, json!(0)),
+            (4_320_000_030_u64, json!(4_320_000_030_u64)),
+            (9_007_199_254_740_991, json!(9_007_199_254_740_991_u64)),
+            (9_007_199_254_740_993, json!("9007199254740993")),
+            (i64::MAX as u64, json!("9223372036854775807")),
+        ] {
+            let mut value = report("dev");
+            value["durationMs"] = json!(duration);
+            value["checks"][0]["durationMs"] = json!(duration);
+            write_report(root.path(), value);
+
+            let result = read(root.path(), Some("dev"));
+            assert_eq!(result.state, ValidationReportState::Available, "{duration}");
+            let response = serde_json::to_value(result).unwrap();
+            assert_eq!(response["report"]["durationMs"], expected);
+            assert_eq!(response["report"]["checks"][0]["durationMs"], expected);
+        }
     }
 
     #[test]
