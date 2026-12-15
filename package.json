@@ -35,12 +35,12 @@
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/svelte": "^5.2.8",
-    "@types/node": "^22.20.7",
+    "@types/node": "^26.6.12",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "jsdom": "^31.2.0",
-    "svelte-check": "^4.7.9",
-    "typescript": "^6.0.3",
+    "svelte-check": "^4.8.0",
+    "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
   }
