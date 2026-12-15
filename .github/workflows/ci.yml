@@ -37,6 +37,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Assert PowerShell 7.6 minimum
         shell: pwsh
@@ -51,7 +53,7 @@ jobs:
         with:
           dotnet-version: '8.0.4xx'
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -71,6 +73,12 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Verify published manifest schema
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/nathanmcnulty/azd-gui.git refs/heads/main
+          node scripts/check-published-schema.mjs "$(git rev-parse FETCH_HEAD)"
 
       - name: Validate frontend
         run: npm run ci

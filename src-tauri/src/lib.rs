@@ -3354,6 +3354,7 @@ pub fn run() {
             application_ownership::select_project_application_deployment,
             application_ownership::verify_project_application_ownership,
             application_ownership::confirm_project_application_review,
+            application_ownership::inspect_project_application_ownership_receipt,
             cancel_operation,
             open_external_terminal,
             get_external_terminal_handoff,
