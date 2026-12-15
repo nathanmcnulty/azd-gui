@@ -2,7 +2,9 @@
   import { onDestroy } from "svelte";
   import {
     getProjectApplicationReviewContext, verifyProjectApplication, confirmProjectApplicationReview,
-    type ApplicationTarget, type ApplicationReviewContext, type ApplicationVerification, type ApplicationReviewReceipt
+    inspectProjectApplicationOwnershipReceipt,
+    type ApplicationTarget, type ApplicationReviewContext, type ApplicationVerification, type ApplicationReviewReceipt,
+    type HistoricalApplicationOwnershipReceipt
   } from "../lib/application-ownership";
 
   export let projectPath: string;
@@ -39,6 +41,13 @@
   let result: Extract<ApplicationVerification, { state: "verified" }> | null = null;
   let receipt: ApplicationReviewReceipt | null = null;
   let status = "";
+  let historical: HistoricalApplicationOwnershipReceipt | null = null;
+  let receiptStatus = "";
+  const ownershipSources = {
+    created: "Created",
+    verifiedLegacyMigration: "Verified legacy migration",
+    explicitlyAdopted: "Explicit adoption"
+  };
   $: key = JSON.stringify([projectPath, environment, sourceContractDigest, context, inputsSaved]);
   $: if (key !== lastKey) reset(key);
 
@@ -60,6 +69,8 @@
     accepted = false;
     result = null;
     receipt = null;
+    historical = null;
+    receiptStatus = "";
   }
 
   async function loadContext(message?: string) {
@@ -136,6 +147,50 @@
       if (current === generation) busy = false;
     }
   }
+  async function inspectReceipt(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || !target || !inputsSaved || busy) return;
+    historical = null;
+    if (file.size > 16 * 1024) {
+      receiptStatus = "The ownership receipt exceeds 16 KiB.";
+      return;
+    }
+    const displayed = target;
+    const current = ++generation;
+    busy = true;
+    receiptStatus = "Checking the ownership receipt.";
+    try {
+      const document = await file.text();
+      if (current !== generation) return;
+      const next = await inspectProjectApplicationOwnershipReceipt(
+        { projectPath, environment, contextDigest: displayed.contextDigest }, document
+      );
+      if (current !== generation) return;
+      if (!matchesTarget(next.binding, displayed)) throw new Error("Stale receipt response");
+      historical = next;
+      receiptStatus = "Historical receipt loaded. It does not grant ownership.";
+    } catch {
+      if (current === generation) receiptStatus = "The receipt is invalid or belongs to a different saved target.";
+    } finally {
+      if (current === generation) busy = false;
+    }
+  }
+
+  function exportReceipt() {
+    if (!historical || busy) return;
+    const blob = new Blob([JSON.stringify(historical, null, 2) + "\n"], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = "application-ownership-receipt.json";
+    document.body.append(download);
+    download.click();
+    download.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   onDestroy(() => { generation += 1; });
 </script>
 
@@ -168,5 +223,20 @@
   {/if}
   {#if receipt}
     <details><summary>Review receipt</summary><pre>{JSON.stringify(receipt, null, 2)}</pre></details>
+  {/if}
+  {#if target}
+    <details>
+      <summary>Historical ownership receipt</summary>
+      <label>Open a receipt <input type="file" accept=".json,application/json" disabled={!inputsSaved || busy} on:change={inspectReceipt} /></label>
+      {#if receiptStatus}<p role="status">{receiptStatus}</p>{/if}
+      {#if historical}
+        <dl class="summary-list columns">
+          <div><dt>Application ID</dt><dd>{historical.applicationId}</dd></div>
+          <div><dt>Recorded ownership source</dt><dd>{ownershipSources[historical.ownershipSource]}</dd></div>
+          <div><dt>Recorded at</dt><dd><time datetime={historical.recordedAt}>{historical.recordedAt}</time></dd></div>
+        </dl>
+        <button class="secondary" disabled={busy} on:click={exportReceipt}>Export historical receipt</button>
+      {/if}
+    </details>
   {/if}
 </section>

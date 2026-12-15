@@ -55,6 +55,24 @@ export interface ApplicationReviewReceipt {
   receiptDigest: string;
 }
 
+export interface HistoricalApplicationOwnershipReceipt {
+  kind: "ownershipReceipt";
+  binding: ApplicationReviewReceipt["binding"];
+  applicationId: string;
+  ownershipSource: "created" | "verifiedLegacyMigration" | "explicitlyAdopted";
+  verifiedAt: string;
+  recordedAt: string;
+  verificationDigest: string;
+  receiptDigest: string;
+}
+
+export async function inspectProjectApplicationOwnershipReceipt(
+  request: ApplicationReviewRequest, document: string
+): Promise<HistoricalApplicationOwnershipReceipt> {
+  if (!isTauri()) throw new Error("Native receipt inspection is unavailable.");
+  return invoke("inspect_project_application_ownership_receipt", { request, document });
+}
+
 export async function getProjectApplicationReviewContext(
   projectPath: string, environment: string
 ): Promise<ApplicationReviewContext> {
