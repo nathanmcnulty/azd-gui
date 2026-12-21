@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
 
-#[cfg(test)]
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
@@ -129,7 +128,82 @@ const DEFERRED_MANIFEST_LENGTH: u64 = 359;
 const DEFERRED_MANIFEST_SHA256: &str =
     "57b35b4d94ac77657d912b427da7613710fe2d68083304371bed542340ed66a9";
 
+// A future native issuer can acquire a private project from the installed raw
+// source. This type carries only source provenance, never deployment authority.
+// It is deliberately unavailable through Tauri commands or catalog inputs.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct ProvisionProject(tempfile::TempDir);
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl ProvisionProject {
+    pub(super) fn from_installed_resources(resource_dir: &Path) -> AppResult<Self> {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return Err(AppError::Invalid(
+                "The pinned PIM checkpoint worker requires Linux x64.".into(),
+            ));
+        }
+
+        let source = resource_dir.join("application-adoption/workflow-source");
+        let root = Root::open(&source).map_err(|_| invalid())?;
+        verify_inventory(&source, false)?;
+        let mut files = Vec::with_capacity(ASSETS.len() + PROVISION_ASSETS.len());
+        for &(path, length, digest) in ASSETS.iter().chain(PROVISION_ASSETS) {
+            files.push((path, verify_file(&root, path, length, digest)?));
+        }
+
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("azd-gui-workflow-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let project = builder.tempdir()?;
+        for (path, bytes) in files {
+            let bytes = if path == "azure.yaml" {
+                let original = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+                let projected = project_manifest(original)?;
+                projected.into_bytes()
+            } else {
+                bytes
+            };
+            let destination = project.path().join(path);
+            std::fs::create_dir_all(destination.parent().ok_or_else(invalid)?)?;
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(destination)?
+                .write_all(&bytes)?;
+        }
+        verify_pristine_provision_project(project.path())?;
+        Ok(Self(project))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn project_manifest(original: &str) -> AppResult<String> {
+    let projected = manifest::defer_postprovision(original).ok_or_else(invalid)?;
+    if projected.len() as u64 != DEFERRED_MANIFEST_LENGTH
+        || hex::encode(Sha256::digest(projected.as_bytes())) != DEFERRED_MANIFEST_SHA256
+    {
+        return Err(invalid());
+    }
+    Ok(projected)
+}
+
 pub(super) fn verify_provision_project(project: &Path) -> AppResult<()> {
+    verify_project(project, true)
+}
+
+pub(super) fn verify_pristine_provision_project(project: &Path) -> AppResult<()> {
+    verify_project(project, false)
+}
+
+fn verify_project(project: &Path, allow_operation_outputs: bool) -> AppResult<()> {
     let root = Root::open(project).map_err(|_| invalid())?;
     verify_file(
         &root,
@@ -142,6 +216,11 @@ pub(super) fn verify_provision_project(project: &Path) -> AppResult<()> {
             verify_file(&root, path, length, digest)?;
         }
     }
+    // Outputs are never a source pin or imported into the registered project.
+    verify_inventory(project, allow_operation_outputs)
+}
+
+fn verify_inventory(project: &Path, allow_operation_outputs: bool) -> AppResult<()> {
     let expected = ASSETS
         .iter()
         .chain(PROVISION_ASSETS)
@@ -153,7 +232,10 @@ pub(super) fn verify_provision_project(project: &Path) -> AppResult<()> {
             let path = entry.path();
             let relative = path.strip_prefix(project).map_err(|_| invalid())?;
             let kind = entry.file_type().map_err(|_| invalid())?;
-            if kind.is_dir() && matches!(relative.to_str(), Some(".azure" | "reports")) {
+            if allow_operation_outputs
+                && kind.is_dir()
+                && matches!(relative.to_str(), Some(".azure" | "reports"))
+            {
                 continue;
             }
             if kind.is_dir() && expected.clone().any(|p| p.starts_with(relative)) {
@@ -185,6 +267,99 @@ fn checks_real_provisioning_view_and_rejects_source_drift() {
     std::fs::remove_file(config).unwrap();
     std::fs::write(temp.path().join("scripts/Pre-Provision.ps1"), b"changed").unwrap();
     assert!(verify_provision_project(temp.path()).is_err());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires pinned installer resources and local stock azd"]
+fn stages_installed_source_privately_and_stock_azd_does_not_dispatch_the_producer() {
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+
+    let resources = PathBuf::from(std::env::var_os("AZD_GUI_WORKFLOW_RESOURCE_FIXTURE").unwrap());
+    let original = resources.join("application-adoption/workflow-source");
+    let original_manifest = fs::read_to_string(original.join("azure.yaml")).unwrap();
+    let project = ProvisionProject::from_installed_resources(&resources).unwrap();
+    let staged = project.path().to_owned();
+    assert_eq!(
+        fs::metadata(&staged).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(!staged.starts_with(&resources));
+    assert!(!staged.join(".azure").exists());
+    assert!(!staged.join("reports").exists());
+    assert_eq!(
+        fs::read_to_string(staged.join("azure.yaml")).unwrap(),
+        manifest::defer_postprovision(&original_manifest).unwrap()
+    );
+    for &(path, _, _) in ASSETS.iter().chain(PROVISION_ASSETS) {
+        if path != "azure.yaml" {
+            assert_eq!(
+                fs::read(staged.join(path)).unwrap(),
+                fs::read(original.join(path)).unwrap()
+            );
+        }
+    }
+
+    let env = staged.join(".azure/dev");
+    fs::create_dir_all(&env).unwrap();
+    fs::write(env.join(".env"), "AZURE_ENV_NAME=dev\n").unwrap();
+    assert!(verify_pristine_provision_project(&staged).is_err());
+    verify_provision_project(&staged).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let azd = PathBuf::from(std::env::var_os("AZD_GUI_WORKFLOW_TEST_AZD").unwrap());
+    let output = Command::new(azd)
+        .current_dir(&staged)
+        .env_clear()
+        .env("AZD_CONFIG_DIR", config.path())
+        .env("AZURE_DEV_COLLECT_TELEMETRY", "no")
+        .args([
+            "hooks",
+            "run",
+            "postprovision",
+            "--environment",
+            "dev",
+            "--no-prompt",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stock azd rejected deferred dispatch: {output:?}"
+    );
+    assert!(!staged.join("reports").exists());
+    assert_eq!(
+        fs::read_to_string(original.join("azure.yaml")).unwrap(),
+        original_manifest
+    );
+
+    drop(project);
+    assert!(!staged.exists());
+
+    let altered = tempfile::tempdir().unwrap();
+    let altered_source = altered.path().join("application-adoption/workflow-source");
+    for &(path, _, _) in ASSETS.iter().chain(PROVISION_ASSETS) {
+        let destination = altered_source.join(path);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(original.join(path), destination).unwrap();
+    }
+    let extra = altered_source.join("infra/bicepconfig.json");
+    fs::write(&extra, b"{}").unwrap();
+    assert!(ProvisionProject::from_installed_resources(altered.path()).is_err());
+    fs::remove_file(extra).unwrap();
+    let replaced = altered_source.join(ENTRYPOINT);
+    fs::remove_file(&replaced).unwrap();
+    std::os::unix::fs::symlink(original.join(ENTRYPOINT), &replaced).unwrap();
+    assert!(ProvisionProject::from_installed_resources(altered.path()).is_err());
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[test]
+fn refuses_workflow_stage_on_unqualified_checkpoint_platforms() {
+    let resources = tempfile::tempdir().unwrap();
+    match ProvisionProject::from_installed_resources(resources.path()) {
+        Err(AppError::Invalid(message)) => assert!(message.contains("requires Linux x64")),
+        _ => panic!("unexpected platform admission"),
+    }
 }
 
 fn verify_file(root: &Root, path: &str, length: u64, digest: &str) -> AppResult<Vec<u8>> {

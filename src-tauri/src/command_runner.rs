@@ -1070,7 +1070,7 @@ fn spawn_native_operation(
                 _ = &mut cancel_receiver => None,
                 result = capture_raw_with_spawn(spec, operation_timeout(&kind), 0, |command| {
                     operations.spawn_reviewed_if_reserved(&operation_id, || {
-                        workflow_capture::require_deferred_manifest(Path::new(&persistence.project_path))?;
+                        capture.checked_deployment_project(persistence)?;
                         Ok(command.spawn())
                     })?.transpose()
                 }) => Some(result),

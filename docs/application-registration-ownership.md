@@ -323,6 +323,32 @@ manifest in the separate `workflow-provision` view. The production verifier
 checks the projected bytes and pinned local dependencies. The workflow source
 flag supplies files for qualification while live admission remains gated.
 
+The native coordinator can prepare its own private provisioning directory from
+the installer resource `application-adoption/workflow-source`. It verifies
+the complete pinned inventory, copies the checked bytes, and derives the
+deferred manifest in the new directory. It imports no `.azure` directory,
+report, or unlisted project file from the installation. The coordinator owns
+that directory through child completion. It refuses even `.azure` and
+`reports` directories before starting azd and rechecks the source before
+preparing postprovision. Staged outputs supply no saved input or receipt.
+Saved inputs and operation history remain
+bound to the separately registered project. A reviewed deployment cannot
+substitute that project directory for the native stage.
+
+This stage is Linux x64 only. The pinned `AzdPim.Checkpoint.cs` rejects other
+platforms, and the existing measured checkpoint worker depends on Linux file
+descriptors and process containment. Windows tests qualify the read-only Graph
+worker and offline dispatch controls. Native checkpoint execution on another
+platform requires a separately reviewed producer and worker implementation.
+Neither installer staging nor the offline coordinator authorizes a live
+deployment or invokes the pinned apply hook. Stock azd qualification only
+dispatches postprovision in the staged view. The preserved preprovision hook
+would resolve an Azure CLI operator and Graph context and can prompt for
+enforced approval. Issuing a real operation still requires a typed projection
+of the selected azd inputs, such as location and revocation settings, and a
+reviewed owned authentication and approval path for both hooks. The current
+pristine-stage check leaves that input projection unregistered.
+
 ## Workflow hostname producer contract
 
 The pinned azd-pim ARM deployment outputs

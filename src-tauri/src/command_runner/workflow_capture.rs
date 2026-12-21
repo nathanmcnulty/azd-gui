@@ -2,6 +2,7 @@
 //! Generic azd output and saved artifacts never enter this channel.
 #[cfg(not(test))]
 use super::capture_raw;
+use super::workflow_producer::ProvisionProject;
 use super::{read_bounded_output, CommandSpec, Executable, OperationPersistence};
 use crate::{
     application_ownership::valid_endpoint_host,
@@ -114,6 +115,9 @@ pub(super) struct Capture {
     producer_revision: &'static str,
     producer_sha256: String,
     script: String,
+    // Own the isolated deployment source through process completion. The
+    // registered project remains the authority for saved inputs and history.
+    provision_project: Option<ProvisionProject>,
     readback: DeploymentReadback,
     completion: oneshot::Sender<Receipt>,
     #[cfg(all(test, windows))]
@@ -1043,26 +1047,42 @@ fn saved_environment(
 #[cfg(test)]
 const HOOK_FREE_FIXTURE: &[u8] = b"name: synthetic-workflow-capture\n";
 
-pub(super) fn require_deferred_manifest(project: &Path) -> AppResult<()> {
-    #[cfg(test)]
-    {
-        use crate::component_provenance::{bounded_bytes, Root};
-        let root = Root::open(project).map_err(|_| invalid())?;
-        let file = root.file("azure.yaml").map_err(|_| invalid())?;
-        use super::workflow_producer::manifest::{defer_postprovision, validation_fixture};
-        let projected = defer_postprovision(&validation_fixture()).ok_or_else(invalid)?;
-        let limit = HOOK_FREE_FIXTURE.len().max(projected.len()) as u64;
-        let observed = bounded_bytes(file, limit).map_err(|_| invalid())?;
-        if observed == HOOK_FREE_FIXTURE || observed == projected.as_bytes() {
-            return Ok(());
-        }
-        Err(invalid())
+#[cfg(test)]
+fn require_deferred_fixture(project: &Path) -> AppResult<()> {
+    use crate::component_provenance::{bounded_bytes, Root};
+    let root = Root::open(project).map_err(|_| invalid())?;
+    let file = root.file("azure.yaml").map_err(|_| invalid())?;
+    use super::workflow_producer::manifest::{defer_postprovision, validation_fixture};
+    let projected = defer_postprovision(&validation_fixture()).ok_or_else(invalid)?;
+    let limit = HOOK_FREE_FIXTURE.len().max(projected.len()) as u64;
+    let observed = bounded_bytes(file, limit).map_err(|_| invalid())?;
+    if observed == HOOK_FREE_FIXTURE || observed == projected.as_bytes() {
+        return Ok(());
     }
-    #[cfg(not(test))]
-    super::workflow_producer::verify_provision_project(project)
+    Err(invalid())
 }
 
 impl Capture {
+    pub(super) fn checked_deployment_project<'a>(
+        &'a self,
+        _persistence: &'a OperationPersistence,
+    ) -> AppResult<&'a Path> {
+        match self.provision_project.as_ref() {
+            Some(project) => {
+                super::workflow_producer::verify_pristine_provision_project(project.path())?;
+                Ok(project.path())
+            }
+            #[cfg(test)]
+            None => {
+                let path = Path::new(&_persistence.project_path);
+                require_deferred_fixture(path)?;
+                Ok(path)
+            }
+            #[cfg(not(test))]
+            None => Err(invalid()),
+        }
+    }
+
     fn admitted_context<'a>(
         &self,
         kind: &str,
@@ -1096,6 +1116,7 @@ impl Capture {
     ) -> AppResult<SavedEnvironment> {
         let persistence = persistence.ok_or_else(invalid)?;
         let context = self.admitted_context(kind, persistence)?;
+        let project = self.checked_deployment_project(persistence)?;
         if kind != "provision"
             || azd.args
                 != [
@@ -1104,11 +1125,10 @@ impl Capture {
                     "--environment",
                     context.environment.as_str(),
                 ]
-            || azd.cwd.as_deref() != Some(Path::new(&persistence.project_path))
+            || azd.cwd.as_deref() != Some(project)
         {
             return Err(invalid());
         }
-        require_deferred_manifest(Path::new(&persistence.project_path))?;
         let admitted = saved_environment(&persistence.database, &persistence.project_path, context)
             .filter(|saved| saved.review.is_none())
             .ok_or_else(invalid)?;
@@ -1129,7 +1149,11 @@ impl Capture {
         persistence: &OperationPersistence,
         before: SavedEnvironment,
     ) -> AppResult<(CommandSpec, PreparedCapture)> {
-        require_deferred_manifest(Path::new(&persistence.project_path))?;
+        if let Some(project) = &self.provision_project {
+            super::workflow_producer::verify_provision_project(project.path())?;
+        } else {
+            self.checked_deployment_project(persistence)?;
+        }
         let (spec, prepared) = self.prepare(kind, Some(persistence))?;
         // The deployment may change registered ARM outputs. It must not
         // change application selectors, including an intentionally absent ID.

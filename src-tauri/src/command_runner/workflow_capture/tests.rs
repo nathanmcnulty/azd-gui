@@ -138,6 +138,113 @@ impl Fixture {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+#[ignore = "requires the staged pinned PIM installer resources and PowerShell"]
+async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_drift() {
+    use crate::command_runner::workflow_producer::{ProvisionProject, REVISION};
+    use std::os::unix::fs::PermissionsExt;
+
+    let resources = PathBuf::from(std::env::var_os("AZD_GUI_WORKFLOW_RESOURCE_FIXTURE").unwrap());
+    for scenario in ["success", "drift", "foreign-dotenv", "registered-cwd"] {
+        let stage = ProvisionProject::from_installed_resources(&resources).unwrap();
+        let project = stage.path().to_path_buf();
+        let fixture = Fixture::with_revision(REVISION);
+        let marker = fixture._root.path().join("dispatched");
+        let saved_before = fs::read(fixture.saved()).unwrap();
+        let (mut candidate, receiver) = capture(&fixture, EMIT);
+        candidate.producer_revision = REVISION;
+        candidate.provision_project = Some(stage);
+
+        let shim_dir = tempfile::tempdir().unwrap();
+        let shim = shim_dir.path().join("azd");
+        let locator = json!({"deploymentId": DEPLOYMENT, "layer": ""});
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nset -eu\n[ \"$1:$2:$3:$4\" = 'provision:--no-prompt:--environment:dev' ]\n\
+                 test -f infra/main.bicep\n\
+                 printf 'once' > \"$FIXTURE_MARKER\"\n\
+                 printf '%s\\n' '{locator}' > \"$AZD_DEPLOYMENT_ID_FILE\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        let input = project.join("infra/main.bicep");
+        let foreign = project.join(".azure/dev/.env");
+        let (events, _) = record_events();
+        let invocation = spawn_native_operation(
+            Arc::new(move |event| {
+                if event.state == "queued" {
+                    match scenario {
+                        "drift" => fs::write(&input, "source changed after reservation").unwrap(),
+                        "foreign-dotenv" => {
+                            fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+                            fs::write(&foreign, "AZURE_ENV_NAME=foreign\n").unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+                events(event);
+            }),
+            fixture.operations.clone(),
+            "provision".into(),
+            OperationLaunch::ReviewedDeployment {
+                azd: CommandSpec::new(
+                    Executable::Azd,
+                    ["provision", "--no-prompt", "--environment", "dev"],
+                )
+                .cwd(if scenario == "registered-cwd" {
+                    Path::new(&fixture.project.path)
+                } else {
+                    &project
+                })
+                .env("PATH", shim_dir.path().to_str().unwrap())
+                .env("FIXTURE_MARKER", marker.to_str().unwrap()),
+                capture: Box::new(candidate),
+            },
+            Some(fixture.persistence()),
+        );
+        if scenario == "registered-cwd" {
+            assert!(invocation.is_err());
+            assert!(result(receiver).await.is_none());
+            assert!(!project.exists());
+            assert!(!marker.exists());
+            assert!(fixture
+                .database
+                .operation_history(&fixture.project.path)
+                .unwrap()
+                .is_empty());
+            continue;
+        }
+        let operation = invocation.unwrap();
+        let receipt = result(receiver).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while project.exists() || !fixture.operations.is_idle().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(fixture.saved()).unwrap(), saved_before);
+        assert!(!project.exists());
+        if scenario != "success" {
+            assert!(receipt.is_none());
+            assert!(!marker.exists());
+            fixture.assert_operation(&operation, "failed");
+        } else {
+            assert_eq!(fs::read_to_string(marker).unwrap(), "once");
+            let mut receipt = receipt.unwrap();
+            assert_eq!(receipt.deployment_id, DEPLOYMENT.to_ascii_lowercase());
+            assert_eq!(
+                receipt.current_hostname(&fixture.database),
+                Some("example.logic.azure.com")
+            );
+            fixture.assert_operation(&operation, "succeeded");
+        }
+    }
+}
+
 fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::Receiver<Receipt>) {
     let script = script.into();
     let output: Observation = serde_json::from_str(OUTPUT).unwrap();
@@ -161,6 +268,7 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
             producer_revision: REVISION,
             producer_sha256: hex::encode(Sha256::digest(script.as_bytes())),
             script,
+            provision_project: None,
             readback,
             completion,
             #[cfg(windows)]
