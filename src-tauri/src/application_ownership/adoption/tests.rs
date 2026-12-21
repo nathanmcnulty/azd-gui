@@ -463,7 +463,7 @@ pub(in crate::application_ownership) async fn exercise(
         ) => {}
         (
             "success" | "existing" | "size-below" | "size-limit",
-            Outcome::OwnershipRecorded { receipt },
+            Outcome::OwnershipRecorded { receipt, .. },
         ) => {
             assert_eq!(receipt.state_sha256, hash(&fs::read(&path).unwrap()));
             assert_eq!(receipt.ownership_source, "explicitAdoption");
@@ -1002,7 +1002,13 @@ pub(in crate::application_ownership) async fn host_action(
             assert_eq!(current, target);
             assert!(!path.exists());
         }
-        (Some(true), Some(Outcome::OwnershipRecorded { receipt })) => {
+        (
+            Some(true),
+            Some(Outcome::OwnershipRecorded {
+                receipt,
+                historical_receipt,
+            }),
+        ) => {
             assert_eq!(target.object_id, receipt.application_object_id);
             assert_eq!(
                 target.expected_application_id,
@@ -1012,6 +1018,16 @@ pub(in crate::application_ownership) async fn host_action(
             assert_ne!(target.adoption, current.adoption);
             assert_eq!(hash(&fs::read(&path).unwrap()), receipt.state_sha256);
             assert_eq!(receipt.ownership_source, "explicitAdoption");
+            let stored = state
+                .database
+                .latest_application_ownership_receipt(&current.adoption_binding(root))
+                .unwrap()
+                .unwrap();
+            HistoricalOwnershipReceipt::inspect(&stored, &current).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&stored).unwrap(),
+                serde_json::to_value(historical_receipt).unwrap()
+            );
             eprintln!("host issued one provisioned worker, verified checkpoint digest and resolved matching journal marker");
         }
         _ => panic!("unexpected host outcome"),
@@ -1025,4 +1041,55 @@ pub(in crate::application_ownership) async fn host_action(
         usize::from(approve == Some(true))
     );
     assert!(state.application_reviews.0.lock().unwrap().held.is_none());
+}
+
+#[test]
+fn adoption_receipt_completion_is_atomic_and_survives_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("adoption-receipts.sqlite");
+    let db = Database::open(&path).unwrap();
+    assert!(db
+        .begin_adoption("target", None, "nonce", "absent", "projection")
+        .unwrap());
+    assert!(!db
+        .complete_adoption("target", "foreign", "receipt")
+        .unwrap());
+    assert!(db
+        .latest_application_ownership_receipt("target")
+        .unwrap()
+        .is_none());
+    assert!(db.complete_adoption("target", "nonce", "receipt").unwrap());
+    assert!(db
+        .begin_adoption("foreign", None, "nonce", "absent", "projection")
+        .unwrap());
+    assert!(db
+        .complete_adoption("foreign", "nonce", "replacement")
+        .is_err());
+    drop(db);
+
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.latest_application_ownership_receipt("target")
+            .unwrap()
+            .as_deref(),
+        Some("receipt")
+    );
+    assert!(db
+        .adoption_status("target")
+        .unwrap()
+        .unwrap()
+        .before
+        .is_none());
+    assert!(db
+        .latest_application_ownership_receipt("foreign")
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        db.adoption_status("foreign")
+            .unwrap()
+            .unwrap()
+            .before
+            .as_deref(),
+        Some("absent")
+    );
 }

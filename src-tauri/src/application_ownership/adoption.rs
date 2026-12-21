@@ -200,7 +200,11 @@ pub(crate) enum Outcome {
     Declined,
     FailedBeforeCommit,
     CommitUncertain,
-    OwnershipRecorded { receipt: OwnershipReceipt },
+    OwnershipRecorded {
+        receipt: OwnershipReceipt,
+        #[serde(rename = "historicalReceipt")]
+        historical_receipt: Box<HistoricalOwnershipReceipt>,
+    },
 }
 
 #[derive(Serialize)]
@@ -436,7 +440,26 @@ impl Transaction<'_> {
                     decision,
                     receipt.state_sha256
                 ]));
-                Outcome::OwnershipRecorded {
+                let Some(recorded_at) = crate::timestamp::from_system_time(SystemTime::now())
+                else {
+                    return Outcome::CommitUncertain;
+                };
+                let Ok(historical) =
+                    HistoricalOwnershipReceipt::from_adoption(self.review, recorded_at)
+                else {
+                    return Outcome::CommitUncertain;
+                };
+                let Ok(document) = serde_json::to_string(&historical) else {
+                    return Outcome::CommitUncertain;
+                };
+                if !matches!(
+                    self.database
+                        .complete_adoption(&binding, &operation, &document),
+                    Ok(true)
+                ) {
+                    return Outcome::CommitUncertain;
+                }
+                return Outcome::OwnershipRecorded {
                     receipt: OwnershipReceipt {
                         operation_id: nonce,
                         scope_digest,
@@ -445,7 +468,8 @@ impl Transaction<'_> {
                         ownership_source: "explicitAdoption",
                         state_sha256: receipt.state_sha256,
                     },
-                }
+                    historical_receipt: Box::new(historical),
+                };
             }
             _ => return Outcome::CommitUncertain,
         };
@@ -478,7 +502,8 @@ fn state_hash(bytes: &[u8]) -> String {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Reconciliation {
     Unchanged,
     MatchesProjection,
@@ -702,6 +727,16 @@ pub(crate) fn inspect_pending_application(
 }
 
 impl PendingInspection {
+    #[cfg(not(test))]
+    pub(super) fn matches(&self, project_path: &str, environment: &str) -> bool {
+        self.prior.project() == project_path && self.prior.scope().0.environment == environment
+    }
+
+    #[cfg(not(test))]
+    pub(super) fn summary(&self) -> Value {
+        json!({"result": self.proof.result, "bytes": self.proof.bytes, "checkpointSha256": self.proof.sha256})
+    }
+
     async fn resolve(
         self,
         state: &crate::AppState,
@@ -744,7 +779,7 @@ impl PendingInspection {
     }
 }
 
-// Separate native action, deliberately unregistered.
+// The native action accepts only an inspection retained by the host.
 #[cfg(not(test))]
 pub(crate) async fn resolve_pending_application(
     app: &tauri::AppHandle,

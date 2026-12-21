@@ -11,7 +11,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{path::Path, sync::Mutex};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 fn column_exists(connection: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -80,6 +80,14 @@ fn migrate(connection: &mut Connection) -> AppResult<()> {
             projected_sha256 TEXT,
             CHECK ((before_sha256 IS NULL) = (projected_sha256 IS NULL))
         );
+        CREATE TABLE IF NOT EXISTS application_ownership_receipts (
+            record_id INTEGER PRIMARY KEY,
+            operation TEXT UNIQUE NOT NULL,
+            binding TEXT NOT NULL,
+            document TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS application_ownership_receipts_binding
+            ON application_ownership_receipts (binding, record_id);
         CREATE TABLE IF NOT EXISTS wizard_drafts (
             project_key TEXT PRIMARY KEY,
             values_json TEXT NOT NULL,
@@ -232,6 +240,48 @@ impl Database {
                 projected: row.get(2)?,
             }),
         ).optional()?)
+    }
+
+    pub(crate) fn latest_application_ownership_receipt(
+        &self,
+        binding: &str,
+    ) -> AppResult<Option<String>> {
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT document FROM application_ownership_receipts
+             WHERE binding=?1 ORDER BY record_id DESC LIMIT 1",
+                [binding],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn complete_adoption(
+        &self,
+        binding: &str,
+        operation: &str,
+        document: &str,
+    ) -> AppResult<bool> {
+        let mut connection = self.lock()?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        let tx = connection.transaction()?;
+        let resolved = tx.execute(
+            "UPDATE application_adoptions SET before_sha256=NULL, projected_sha256=NULL
+             WHERE binding=?1 AND operation=?2 AND before_sha256 IS NOT NULL",
+            params![binding, operation],
+        )?;
+        if resolved != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO application_ownership_receipts (operation, binding, document)
+             VALUES (?1, ?2, ?3)",
+            params![operation, binding, document],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     #[cfg(target_os = "linux")]

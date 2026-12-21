@@ -89,7 +89,9 @@ must opt into the typed GUI-only fields. The host requires exactly one saved
 It resolves the saved requirements and acquires the completed scoped Graph
 worker under the same registry lock used for local status, checking
 its approved scopes, tenant, account, verified principal and generation.
-It never signs in, refreshes credentials or asks for additional scopes.
+The picker reuses the verified Graph credential. The owned worker may silently
+acquire the separately consented ARM `user_impersonation` credential for the
+same account. Only the sign-in action opens the browser for authentication.
 
 The ID is an untrusted locator. Authenticated ARM reads check the enabled
 subscription and tenant, exact succeeded deployment, workflow output, workflow
@@ -166,8 +168,9 @@ The registered confirmation command returns only the public review fields.
 The host retains the complete receipt and its single-use random handle.
 Starting another verification or invalidating the selection discards them.
 The displayed receipt digest and review context can reject stale actions.
-They cannot reconstruct a receipt or authorize an adoption. The unregistered
-native transaction takes the stored receipt on the first matching attempt,
+They cannot reconstruct a receipt or authorize an adoption. The registered
+adoption command hands the stored receipt to its private native transaction
+on the first matching attempt,
 including refusal or contention. It excludes GUI operations and environment edits and takes a
 nonblocking lock on the existing private `.azure` directory. The host keeps
 the lock through checkpoint readback. The PIM writer separately locks the
@@ -299,6 +302,26 @@ v2 access tokens and have the exact registered identifier URI derived from the
 verified workflow host and target client ID. Recording ownership is a local
 checkpoint change. Registration, consent and resource cleanup belong to the
 separately approved qualification scope.
+
+After a verified checkpoint commit, the GUI stores the sanitized historical
+receipt in the same SQLite transaction that resolves the pending journal
+marker. Reopening the project allows the operator to load and export the
+recorded receipt for the exact saved target. A receipt from an earlier target
+must pass the same binding checks as an imported document. An uncertain
+checkpoint remains fenced for separate inspection and resolution. Inspect
+the pending checkpoint from the saved project. If the prior deployment lease
+has expired or the app restarted, use the scoped sign-in and native picker to
+establish it again. The resolution action displays a separate native dialog
+and repeats the file and binding checks before clearing the GUI journal marker.
+
+The staging tool also accepts `--workflow-source`. It collects the raw source
+for the revocation-only workflow path, including the nine pinned producer
+files, native checkpoint helper, preprovision validation, and complete local
+Bicep entry point, parameters and module tree. The installer source retains
+the original manifest in `workflow-source` and places the exact projected
+manifest in the separate `workflow-provision` view. The production verifier
+checks the projected bytes and pinned local dependencies. The workflow source
+flag supplies files for qualification while live admission remains gated.
 
 ## Workflow hostname producer contract
 

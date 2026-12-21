@@ -10,6 +10,10 @@ vi.mock("../lib/application-ownership", () => ({
   selectProjectApplicationDeployment: vi.fn(),
   verifyProjectApplication: vi.fn(),
   confirmProjectApplicationReview: vi.fn(),
+  hasPendingApplicationCheckpoint: vi.fn(),
+  inspectPendingApplicationCheckpoint: vi.fn(),
+  resolvePendingApplicationCheckpoint: vi.fn(),
+  getProjectApplicationOwnershipReceipt: vi.fn(),
   inspectProjectApplicationOwnershipReceipt: vi.fn()
 }));
 
@@ -32,7 +36,10 @@ const receipt = {
 } as const;
 const verifyButton = () => screen.getByRole("button", { name: "Verify existing application" });
 const decisionButton = () => screen.queryByRole("button", { name: "Record review decision" });
-beforeEach(() => { vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValue(target); });
+beforeEach(() => {
+  vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValue(target);
+  vi.mocked(service.hasPendingApplicationCheckpoint).mockResolvedValue(false);
+});
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); });
 
 async function ready() {
@@ -211,6 +218,38 @@ it("renders a historical receipt without making an ownership or review decision"
     if (previousRevoke) Object.defineProperty(URL, "revokeObjectURL", previousRevoke);
     else Reflect.deleteProperty(URL, "revokeObjectURL");
   }
+});
+
+it("loads the immutable recorded receipt using a fresh saved context", async () => {
+  const updated = { ...target, contextDigest: "d".repeat(64) };
+  vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValueOnce(target).mockResolvedValueOnce(updated);
+  vi.mocked(service.getProjectApplicationOwnershipReceipt).mockResolvedValue(historical);
+  render(ProjectApplicationOwnership, { props });
+  await ready();
+  await fireEvent.click(screen.getByRole("button", { name: "Load recorded receipt" }));
+  expect(await screen.findByText("Verified legacy migration")).toBeInTheDocument();
+  expect(service.getProjectApplicationOwnershipReceipt).toHaveBeenCalledExactlyOnceWith({
+    ...request, contextDigest: updated.contextDigest
+  });
+  expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+});
+
+it("requires inspection and a separate action to resolve a pending checkpoint", async () => {
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("pending"));
+  vi.mocked(service.hasPendingApplicationCheckpoint).mockResolvedValueOnce(true);
+  vi.mocked(service.inspectPendingApplicationCheckpoint).mockResolvedValue({
+    result: "matchesProjection", bytes: 512, checkpointSha256: "a".repeat(64)
+  });
+  vi.mocked(service.resolvePendingApplicationCheckpoint).mockResolvedValue("matchesProjection");
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  const inspect = await screen.findByRole("button", { name: "Inspect pending checkpoint" });
+  expect(screen.queryByRole("button", { name: "Resolve pending marker" })).toBeNull();
+  await fireEvent.click(inspect);
+  const resolve = await screen.findByRole("button", { name: "Resolve pending marker" });
+  expect(service.resolvePendingApplicationCheckpoint).not.toHaveBeenCalled();
+  await fireEvent.click(resolve);
+  expect(await screen.findByText("The pending marker was cleared after native confirmation.")).toBeInTheDocument();
+  expect(service.resolvePendingApplicationCheckpoint).toHaveBeenCalledExactlyOnceWith(props.projectPath, props.environment);
 });
 
 it("discards a historical receipt from a prior target", async () => {

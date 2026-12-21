@@ -605,6 +605,8 @@ impl VerificationAttempt {
 struct ReviewState {
     // Never consulted by selection, verification, confirmation or adoption.
     recovery: Option<Arc<PriorDeployment>>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+    pending_inspection: Option<adoption::PendingInspection>,
     // Clearing or replacing this slot wakes the pending native dialog.
     selecting: Option<(Uuid, tokio::sync::oneshot::Sender<()>)>,
     reviewed: Option<Uuid>,
@@ -621,6 +623,10 @@ impl ReviewState {
         self.prior.as_ref().or(self.recovery.as_ref())
     }
     fn invalidate(&mut self) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+        {
+            self.pending_inspection = None;
+        }
         self.selecting = None;
         self.reviewed = None;
         self.held = None;
@@ -707,7 +713,6 @@ fn adoption_binding(
 }
 
 impl Target {
-    #[cfg(target_os = "linux")]
     fn adoption_binding(&self, root: &str) -> String {
         adoption_binding(
             root,
@@ -1212,6 +1217,22 @@ fn valid_receipt_digest(value: &str) -> bool {
 }
 
 impl HistoricalOwnershipReceipt {
+    #[cfg(target_os = "linux")]
+    fn from_adoption(review: &ReviewReceipt, recorded_at: String) -> AppResult<Self> {
+        let mut receipt = Self {
+            kind: "ownershipReceipt".into(),
+            binding: serde_json::from_value(serde_json::to_value(&review.binding)?)?,
+            application_id: review.application_id,
+            ownership_source: OwnershipSource::ExplicitlyAdopted,
+            verified_at: review.verified_at.clone(),
+            recorded_at,
+            verification_digest: review.verification_digest.clone(),
+            receipt_digest: String::new(),
+        };
+        receipt.receipt_digest = receipt.expected_digest(&review.binding.target);
+        Self::inspect(&serde_json::to_string(&receipt)?, &review.binding.target)
+    }
+
     // Documents are historical evidence. This path never creates, persists or
     // authorizes ownership, even if a caller can compute a matching digest.
     fn inspect(document: &str, target: &Target) -> AppResult<Self> {
@@ -1266,6 +1287,26 @@ impl HistoricalOwnershipReceipt {
             self.verification_digest
         ]))
     }
+}
+
+#[tauri::command]
+pub(crate) async fn get_project_application_ownership_receipt(
+    state: tauri::State<'_, crate::AppState>,
+    request: ReviewRequest,
+) -> AppResult<Option<HistoricalOwnershipReceipt>> {
+    let _lock = state.environment_writes.lock().await;
+    let review = state
+        .application_reviews
+        .0
+        .lock()
+        .map_err(|_| invalid("Application review is unavailable."))?;
+    let target = request.resolve(&state.database, review.revision)?;
+    let binding = target.adoption_binding(&request.project_path);
+    state
+        .database
+        .latest_application_ownership_receipt(&binding)?
+        .map(|document| HistoricalOwnershipReceipt::inspect(&document, &target))
+        .transpose()
 }
 
 #[tauri::command]
@@ -1400,6 +1441,100 @@ pub(crate) async fn adopt_project_application_ownership(
         Err(invalid(
             "The reviewed application adoption runtime is unavailable.",
         ))
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn has_pending_application_checkpoint(
+    state: tauri::State<'_, crate::AppState>,
+    project_path: String,
+    environment: String,
+) -> bool {
+    let _lock = state.environment_writes.lock().await;
+    cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && read_target(&state.database, &project_path, &environment, true).is_ok()
+}
+
+#[tauri::command]
+pub(crate) async fn inspect_pending_application_checkpoint(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    project_path: String,
+    environment: String,
+) -> AppResult<Value> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+    {
+        let unavailable = || invalid("The pending checkpoint cannot be verified for this target.");
+        let needs_selection = {
+            let mut reviews = state
+                .application_reviews
+                .0
+                .lock()
+                .map_err(|_| unavailable())?;
+            reviews.pending_inspection = None;
+            !reviews.inspection_prior().is_some_and(|prior| {
+                prior.project() == project_path
+                    && prior.scope().0.environment == environment
+                    && adoption::pending_operation(&state.database, prior).is_some()
+            })
+        };
+        if needs_selection
+            && !admission::select_recovery(&app, state.inner(), &project_path, &environment).await?
+        {
+            return Ok(Value::Null);
+        }
+        let inspection = adoption::inspect_pending_application(&state, &project_path)
+            .filter(|inspection| inspection.matches(&project_path, &environment))
+            .ok_or_else(unavailable)?;
+        let summary = inspection.summary();
+        state
+            .application_reviews
+            .0
+            .lock()
+            .map_err(|_| unavailable())?
+            .pending_inspection = Some(inspection);
+        Ok(summary)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", not(test))))]
+    {
+        let _ = (app, state, project_path, environment);
+        Err(invalid("Pending checkpoint inspection is unavailable."))
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn resolve_pending_application_checkpoint(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    project_path: String,
+    environment: String,
+) -> AppResult<Value> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+    {
+        let unavailable = || invalid("Inspect the pending checkpoint again.");
+        let inspection = {
+            let mut reviews = state
+                .application_reviews
+                .0
+                .lock()
+                .map_err(|_| unavailable())?;
+            if !reviews
+                .pending_inspection
+                .as_ref()
+                .is_some_and(|inspection| inspection.matches(&project_path, &environment))
+            {
+                return Err(unavailable());
+            }
+            reviews.pending_inspection.take().ok_or_else(unavailable)?
+        };
+        Ok(serde_json::to_value(
+            adoption::resolve_pending_application(&app, &state, inspection).await,
+        )?)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", not(test))))]
+    {
+        let _ = (app, state, project_path, environment);
+        Err(invalid("Pending checkpoint resolution is unavailable."))
     }
 }
 

@@ -29,7 +29,7 @@ text = Path(source).read_text()
 revision = re.search(r'const REVISION: &str = "([0-9a-f]{40})"', text).group(1)
 entrypoint = re.search(r'const ENTRYPOINT: &str = "([^"]+)"', text).group(1)
 subprocess.run(["git", "-C", pim, "merge-base", "--is-ancestor", revision, main], check=True)
-assets = re.findall(r'\(\s*("[^"\n]+"|ENTRYPOINT),\s*(\d+),\s*"([0-9a-f]{64})",\s*\)', text)
+assets = re.findall(r'\(\s*("[^"\n]+"|ENTRYPOINT),\s*(\d+),\s*"([0-9a-f]{64})",\s*\)', text.split("pub(super) const PROVISION_ASSETS:", 1)[0])
 assert len(assets) == 9
 for name, length, digest in assets:
     path = entrypoint if name == "ENTRYPOINT" else name.strip('"')

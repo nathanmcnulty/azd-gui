@@ -227,6 +227,7 @@ impl<'a> Selection<'a> {
         path: &str,
         environment: &str,
         displayed: Option<(&str, u64)>,
+        recovery: bool,
         #[cfg(test)] replies: Replies,
     ) -> AppResult<Self> {
         // Exact registration precedes every filesystem lookup. The independent
@@ -252,6 +253,9 @@ impl<'a> Selection<'a> {
             return Err(changed());
         }
         let target = registered_target(database, path, environment)?;
+        if recovery && target.clone().reviewable().is_ok() {
+            return Err(changed());
+        }
         let manifest = source.entry.manifest.as_ref().ok_or_else(changed)?;
         let declaration = manifest
             .application_ownership
@@ -293,11 +297,14 @@ impl<'a> Selection<'a> {
         } else {
             crate::requirements::resolve(&source, &controllers, environment, scope)?
         };
-        let worker = if let Some((digest, revision)) = displayed {
-            if !review_profile::typed(manifest)
-                || target.clone().reviewable()?.context_digest(revision) != digest
-            {
+        let worker = if recovery || displayed.is_some() {
+            if !review_profile::typed(manifest) {
                 return Err(changed());
+            }
+            if let Some((digest, revision)) = displayed {
+                if target.clone().reviewable()?.context_digest(revision) != digest {
+                    return Err(changed());
+                }
             }
             sessions.completed_review_worker(&requirements)?
         } else {
@@ -461,7 +468,7 @@ pub(super) async fn select(
         select_for_review(
             state,
             sessions,
-            (path, environment, None),
+            (path, environment, None, false),
             async || choose(),
             async |message| confirm(message),
             replies
@@ -475,7 +482,7 @@ pub(super) async fn select(
 async fn select_for_review(
     state: &crate::AppState,
     sessions: &GraphSessions,
-    (path, environment, digest): (&str, &str, Option<&str>),
+    (path, environment, digest, recovery): (&str, &str, Option<&str>, bool),
     choose: impl AsyncFnOnce() -> Option<String>,
     confirm: impl AsyncFnOnce(String) -> bool,
     #[cfg(test)] replies: Replies,
@@ -491,6 +498,7 @@ async fn select_for_review(
         path,
         environment,
         digest.map(|value| (value, revision)),
+        recovery,
         #[cfg(test)]
         replies,
     )?;
@@ -562,6 +570,7 @@ pub(super) async fn choose_registered(
             &project.path,
             project.environment.as_deref().ok_or_else(changed)?,
             None,
+            false,
         ),
         choose,
         confirm,
@@ -591,6 +600,7 @@ pub(super) async fn select_pilot(
             &request.project_path,
             &request.environment,
             Some(&request.context_digest),
+            false,
         ),
         choose,
         confirm,
@@ -605,6 +615,32 @@ pub(super) async fn select_pilot(
         SelectionResult::Cancelled => Ok(json!({"state":"cancelled"})),
         SelectionResult::RecoveryRequired => Err(changed()),
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+pub(super) async fn select_recovery(
+    app: &tauri::AppHandle,
+    state: &crate::AppState,
+    path: &str,
+    environment: &str,
+) -> AppResult<bool> {
+    Ok(matches!(
+        select_for_review(
+            state,
+            &state.graph_sessions,
+            (path, environment, None, true),
+            async || picker::deployment_id(app).await,
+            async |message| picker::confirm(
+                app,
+                "Select deployment for checkpoint inspection",
+                "Use for inspection",
+                message
+            )
+            .await,
+        )
+        .await?,
+        SelectionResult::RecoveryRequired
+    ))
 }
 
 #[cfg(test)]

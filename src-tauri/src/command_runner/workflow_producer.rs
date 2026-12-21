@@ -4,11 +4,14 @@ use crate::{
     error::{AppError, AppResult},
 };
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::Path};
+#[cfg(test)]
+use std::io::Write;
+use std::path::Path;
 
+#[cfg(test)]
 pub(super) mod manifest;
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(all(test, windows)), allow(dead_code))]
 pub(super) const REVISION: &str = "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
@@ -63,11 +66,143 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
 ];
 
+// Exact local inputs for the revocation-only Bicep project and preserved validation hooks.
+pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
+    (
+        "scripts/Pre-Provision.ps1",
+        4427,
+        "f2b7a29cd2ca5e18ceb673a6f34f8a8c7b204642e7d2e29713b8f87e1ecf93b1",
+    ),
+    (
+        "scripts/Pre-Down.ps1",
+        2607,
+        "69e289088b195a96408b33b6b83af23a1e88655bb79f34747f8311edb8ef19c4",
+    ),
+    (
+        "infra/main.bicep",
+        4788,
+        "af4f2e596c0be51d79f4681db5b3df2e6fbc3570cff23f3a4da8d73c995d6993",
+    ),
+    (
+        "infra/main.parameters.json",
+        1195,
+        "d38c37b9facdb97c7098748a6cf672d338cdf9fad2d3eb97202f6f3cae5db968",
+    ),
+    (
+        "infra/modules/polling-function.bicep",
+        1824,
+        "c4e3d93486df62fc529a81ddd99a9e8720423220b29c5a79806cebd8f8e87673",
+    ),
+    (
+        "infra/modules/revocation-logic-app.bicep",
+        5018,
+        "77d53fe618d0ea840554748d05bd7cce1ea2514fca3906c077fe318fe70d2ab6",
+    ),
+    (
+        "infra/modules/sentinel-notifications.bicep",
+        5368,
+        "83f3e31f4f2b9159eb1b6f412ff035dea9da810a5ce983bb6cae64bf1dd091d5",
+    ),
+    (
+        "infra/vendor/Azd.AzureMonitorNotifications/logic-app-action-group.bicep",
+        1235,
+        "90b3dc9bc40c87b88052a021b390db8e7fc960dd7776a3f686ae2ee000b880f9",
+    ),
+    (
+        "infra/vendor/Azd.AzureMonitorNotifications/scheduled-query-alert.bicep",
+        2382,
+        "fbb1ba6a7caf1085cce8d1a0ae69a98270b2f587aab9370f23fee145ac46968e",
+    ),
+    (
+        "infra/vendor/Azd.FlexScheduledPoller/flex-scheduled-poller-host.bicep",
+        6962,
+        "1440b6e809c4642e3cf9af4cf3f50377a2cadfd9713e7c9e6e2e155a2d1bc70b",
+    ),
+    (
+        "scripts/AzdPim.Checkpoint.cs",
+        9842,
+        "1ca6aefe10dc8dffdf976bb65bfa8474249aa323a4a7f71653b0e5ce9278fae9",
+    ),
+];
+
+const DEFERRED_MANIFEST_LENGTH: u64 = 359;
+const DEFERRED_MANIFEST_SHA256: &str =
+    "57b35b4d94ac77657d912b427da7613710fe2d68083304371bed542340ed66a9";
+
+pub(super) fn verify_provision_project(project: &Path) -> AppResult<()> {
+    let root = Root::open(project).map_err(|_| invalid())?;
+    verify_file(
+        &root,
+        "azure.yaml",
+        DEFERRED_MANIFEST_LENGTH,
+        DEFERRED_MANIFEST_SHA256,
+    )?;
+    for &(path, length, digest) in ASSETS.iter().chain(PROVISION_ASSETS) {
+        if path != "azure.yaml" {
+            verify_file(&root, path, length, digest)?;
+        }
+    }
+    let expected = ASSETS
+        .iter()
+        .chain(PROVISION_ASSETS)
+        .map(|(name, _, _)| Path::new(name));
+    let mut directories = vec![project.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).map_err(|_| invalid())? {
+            let entry = entry.map_err(|_| invalid())?;
+            let path = entry.path();
+            let relative = path.strip_prefix(project).map_err(|_| invalid())?;
+            let kind = entry.file_type().map_err(|_| invalid())?;
+            if kind.is_dir() && matches!(relative.to_str(), Some(".azure" | "reports")) {
+                continue;
+            }
+            if kind.is_dir() && expected.clone().any(|p| p.starts_with(relative)) {
+                directories.push(path);
+            } else if !kind.is_file() || !expected.clone().any(|p| p == relative) {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the staged pinned PIM sources"]
+fn checks_real_provisioning_view_and_rejects_source_drift() {
+    let packaged =
+        std::path::PathBuf::from(std::env::var_os("AZD_GUI_WORKFLOW_PROVISION_FIXTURE").unwrap());
+    verify_provision_project(&packaged).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    for &(path, _, _) in ASSETS.iter().chain(PROVISION_ASSETS) {
+        let destination = temp.path().join(path);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::copy(packaged.join(path), destination).unwrap();
+    }
+    verify_provision_project(temp.path()).unwrap();
+    let config = temp.path().join("infra/bicepconfig.json");
+    std::fs::write(&config, b"{}").unwrap();
+    assert!(verify_provision_project(temp.path()).is_err());
+    std::fs::remove_file(config).unwrap();
+    std::fs::write(temp.path().join("scripts/Pre-Provision.ps1"), b"changed").unwrap();
+    assert!(verify_provision_project(temp.path()).is_err());
+}
+
+fn verify_file(root: &Root, path: &str, length: u64, digest: &str) -> AppResult<Vec<u8>> {
+    let bytes =
+        bounded_bytes(root.file(path).map_err(|_| invalid())?, length).map_err(|_| invalid())?;
+    if bytes.len() as u64 != length || hex::encode(Sha256::digest(&bytes)) != digest {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
 pub(super) struct VerifiedPackage {
     manifest: String,
     pub(super) entrypoint: Vec<u8>,
 }
 
+#[cfg(test)]
 impl VerifiedPackage {
     /// Install only into a caller-owned, isolated stage. Never overwrite the
     /// reviewed source manifest or a previously prepared provisioning view.
@@ -87,17 +222,14 @@ fn invalid() -> AppError {
 }
 
 /// Verify every source file before issuing a provisioning view.
+#[cfg(test)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn verify_source(root: &Path) -> AppResult<VerifiedPackage> {
     let root = Root::open(root).map_err(|_| invalid())?;
     let mut entrypoint = None;
     let mut manifest = None;
     for &(path, length, digest) in ASSETS {
-        let bytes = bounded_bytes(root.file(path).map_err(|_| invalid())?, length)
-            .map_err(|_| invalid())?;
-        if bytes.len() as u64 != length || hex::encode(Sha256::digest(&bytes)) != digest {
-            return Err(invalid());
-        }
+        let bytes = verify_file(&root, path, length, digest)?;
         match path {
             ENTRYPOINT => entrypoint = Some(bytes),
             "azure.yaml" => manifest = Some(String::from_utf8(bytes).map_err(|_| invalid())?),

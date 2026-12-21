@@ -14,6 +14,8 @@ import subprocess
 
 SOURCE = Path(__file__).resolve().parents[1] / "src-tauri" / "src" / "application_ownership"
 TAURI = SOURCE.parents[1]
+WORKFLOW = SOURCE.parent / "command_runner" / "workflow_producer.rs"
+
 
 
 def pin_value(path, name):
@@ -61,6 +63,48 @@ def installer_config(package):
     return {"bundle": {"resources": resources}}
 
 
+def pinned_blobs(git, revision, pins):
+    blobs = {}
+    for name, length, expected in pins:
+        data = subprocess.check_output(git + ["show", f"{revision}:{name}"])
+        if name in blobs or len(data) != int(length) or hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"PIM producer pin mismatch: {name}")
+        blobs[name] = data
+    return blobs
+
+
+def workflow_blobs(git, revision, checkpoint):
+    if pin_value(WORKFLOW, "REVISION") != revision:
+        raise ValueError("Workflow and checkpoint producers have different revisions")
+    registry = WORKFLOW.read_text()
+    entrypoint = re.search(r'const ENTRYPOINT: &str = "([^"]+)";', registry)
+    if not entrypoint:
+        raise ValueError("Missing workflow producer entrypoint")
+    registry = registry.replace("\n        ENTRYPOINT,", f'\n        "{entrypoint[1]}",')
+    parts = registry.split("pub(super) const PROVISION_ASSETS:", maxsplit=1)
+    match_pins = r'"([^"\n]+)",\s*(\d+),\s*"([0-9a-f]{64})"'
+    producer = re.findall(match_pins, parts[0])
+    provision = re.findall(match_pins, parts[1])
+    if len(producer) != 9 or len(provision) != 11:
+        raise ValueError("Incomplete workflow producer or provisioning registry")
+    blobs = pinned_blobs(git, revision, (*producer, *provision))
+    if blobs["scripts/AzdPim.Checkpoint.cs"] != checkpoint["scripts/AzdPim.Checkpoint.cs"]:
+        raise ValueError("Workflow and checkpoint helper bytes differ")
+    return blobs
+
+
+def deferred_workflow_manifest(original):
+    hook = (
+        b"  postprovision:\n    shell: pwsh\n    run: ./scripts/Post-Provision.ps1\n"
+        b"    interactive: true\n    continueOnError: false\n"
+    )
+    projected = original.replace(hook, b"", 1)
+    expected = pin_value(WORKFLOW, "DEFERRED_MANIFEST_SHA256")
+    if original.count(hook) != 1 or hashlib.sha256(projected).hexdigest() != expected:
+        raise ValueError("Deferred project manifest does not match the reviewed projection")
+    return projected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pim_checkout", type=Path)
@@ -68,6 +112,7 @@ def main():
     parser.add_argument("powershell_distribution", type=Path)
     parser.add_argument("installer_resource_directory", type=Path)
     parser.add_argument("--tauri-config", action="store_true", help="write a Linux installer config beside the staged resources")
+    parser.add_argument("--workflow-source", action="store_true", help="stage the reviewed revocation-only workflow and provisioning sources")
     args = parser.parse_args()
     revision = pin_value(SOURCE / "review_profile.rs", "PRODUCTION_REVISION")
     expected_runtime = pin_value(SOURCE / "adoption" / "runtime.rs", "DISTRIBUTION_SHA256")
@@ -83,12 +128,8 @@ def main():
     pins = re.findall(r'"([^"\n]+\.(?:cs|ps1|psm1))",\s*(\d+),\s*"([0-9a-f]{64})"', (SOURCE / "adoption.rs").read_text())
     if len(pins) != 4:
         raise ValueError("Expected four pinned checkpoint producer files")
-    assets = []
-    for name, length, expected in pins:
-        data = subprocess.check_output(git + ["show", f"{revision}:scripts/{name}"])
-        if len(data) != int(length) or hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError(f"PIM producer pin mismatch: {name}")
-        assets.append((name, data))
+    assets = pinned_blobs(git, revision, [(f"scripts/{name}", length, expected) for name, length, expected in pins])
+    workflow = workflow_blobs(git, revision, assets) if args.workflow_source else {}
 
     package = args.installer_resource_directory.resolve(strict=True) / "application-adoption"
     if package.is_relative_to(runtime):
@@ -101,8 +142,17 @@ def main():
             raise ValueError("Staged PowerShell distribution changed")
         producer = package / "producer"
         producer.mkdir(mode=0o700)
-        for name, data in assets:
-            (producer / name).write_bytes(data)
+        for name, data in assets.items():
+            (producer / Path(name).name).write_bytes(data)
+        for name, data in workflow.items():
+            file = package / "workflow-source" / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            with file.open("xb") as stream:
+                stream.write(data)
+        if workflow:
+            provision = package / "workflow-provision"
+            shutil.copytree(package / "workflow-source", provision)
+            (provision / "azure.yaml").write_bytes(deferred_workflow_manifest(workflow["azure.yaml"]))
         if args.tauri_config:
             config = package.parent / "application-adoption.tauri.json"
             payload = json.dumps(installer_config(package), indent=2) + "\n"

@@ -2,9 +2,11 @@
   import { onDestroy } from "svelte";
   import {
     getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication, confirmProjectApplicationReview,
-    adoptProjectApplicationOwnership, inspectProjectApplicationOwnershipReceipt, signInForApplicationReview,
+    adoptProjectApplicationOwnership, getProjectApplicationOwnershipReceipt,
+    inspectProjectApplicationOwnershipReceipt, signInForApplicationReview,
+    hasPendingApplicationCheckpoint, inspectPendingApplicationCheckpoint, resolvePendingApplicationCheckpoint,
     type ApplicationTarget, type ApplicationReviewContext, type ApplicationVerification, type ApplicationReviewReceipt,
-    type HistoricalApplicationOwnershipReceipt
+    type HistoricalApplicationOwnershipReceipt, type ApplicationCheckpointInspection
   } from "../lib/application-ownership";
 
   export let projectPath: string;
@@ -47,6 +49,8 @@
   let status = "";
   let historical: HistoricalApplicationOwnershipReceipt | null = null;
   let receiptStatus = "";
+  let recoveryPending = false;
+  let inspection: ApplicationCheckpointInspection | null = null;
   const ownershipSources = {
     created: "Created",
     verifiedLegacyMigration: "Verified legacy migration",
@@ -75,6 +79,8 @@
     receipt = null;
     historical = null;
     receiptStatus = "";
+    recoveryPending = false;
+    inspection = null;
   }
 
   async function loadContext(message?: string) {
@@ -93,14 +99,20 @@
       target = saved;
       status = message ?? "Verify the saved application ID to review its properties.";
     } catch {
-      if (current === generation) status = "The saved application target is unavailable. Save the tenant, subscription, resource group and stable IDs, then reload.";
+      if (current !== generation) return;
+      const pending = requiresEnabledContext && await hasPendingApplicationCheckpoint(projectPath, environment).catch(() => false);
+      if (current !== generation) return;
+      recoveryPending = pending;
+      status = pending
+        ? "Inspect the pending application checkpoint to continue. Sign in for review to renew the session if needed."
+        : "The saved application target is unavailable. Save the tenant, subscription, resource group and stable IDs, then reload.";
     } finally {
       if (current === generation) busy = false;
     }
   }
 
   async function signIn() {
-    if (!target || !inputsSaved || busy || !reviewAccount.trim() || !reviewClient.trim()) return;
+    if ((!target && !recoveryPending) || !inputsSaved || busy || !reviewAccount.trim() || !reviewClient.trim()) return;
     const current = ++generation;
     busy = true;
     clearEvidence();
@@ -115,7 +127,7 @@
   }
 
   async function verify() {
-    if (!target || !inputsSaved || busy || (requiresEnabledContext && target.reviewSignInVerified !== true)) return;
+    if (!target || !inputsSaved || busy || recoveryPending || (requiresEnabledContext && target.reviewSignInVerified !== true)) return;
     let displayed = target;
     const current = ++generation;
     busy = true;
@@ -199,8 +211,10 @@
       if (current !== generation) return;
       receipt = null;
       if (next.outcome === "ownershipRecorded") {
+        historical = next.historicalReceipt;
         status = "Explicit ownership was recorded in the local PIM checkpoint.";
       } else if (next.outcome === "commitUncertain") {
+        recoveryPending = true;
         status = "The checkpoint outcome is uncertain. Inspect the saved checkpoint before any new adoption attempt.";
       } else if (next.outcome === "declined") {
         status = "The native adoption decision was declined. Verify again to start a new review.";
@@ -212,6 +226,62 @@
         receipt = null;
         status = "The reviewed adoption runtime or session is unavailable. Verify the target again.";
       }
+    } finally {
+      if (current === generation) busy = false;
+    }
+  }
+
+  async function inspectCheckpoint() {
+    if (!recoveryPending || busy || !inputsSaved) return;
+    const current = ++generation;
+    busy = true;
+    inspection = null;
+    try {
+      const next = await inspectPendingApplicationCheckpoint(projectPath, environment);
+      if (current !== generation) return;
+      inspection = next;
+      status = next ? "The pending checkpoint was inspected." : "Checkpoint inspection was cancelled.";
+    } catch {
+      if (current === generation) status = "The pending checkpoint could not be verified. Check the saved target and review sign-in.";
+    } finally {
+      if (current === generation) busy = false;
+    }
+  }
+
+  async function resolveCheckpoint() {
+    if (!inspection || busy || !inputsSaved) return;
+    const current = ++generation;
+    busy = true;
+    inspection = null;
+    try {
+      const result = await resolvePendingApplicationCheckpoint(projectPath, environment);
+      if (current !== generation) return;
+      if (result) await loadContext("The pending marker was cleared after native confirmation.");
+      else status = "The marker remains pending. Inspect the checkpoint again to resolve it.";
+    } catch {
+      if (current === generation) status = "The pending marker could not be resolved. Inspect the checkpoint again.";
+    } finally {
+      if (current === generation) busy = false;
+    }
+  }
+
+  async function loadRecordedReceipt() {
+    if (!target || !inputsSaved || busy) return;
+    const displayed = target;
+    const current = ++generation;
+    busy = true;
+    historical = null;
+    try {
+      const saved = await getProjectApplicationReviewContext(projectPath, environment);
+      if (current !== generation) return;
+      if (!matchesTarget(saved, displayed)) throw new Error("Stale receipt target");
+      const next = await getProjectApplicationOwnershipReceipt({ projectPath, environment, contextDigest: saved.contextDigest });
+      if (current !== generation) return;
+      if (next && !matchesTarget(next.binding, saved)) throw new Error("Stale receipt response");
+      historical = next;
+      receiptStatus = next ? "Recorded ownership receipt loaded." : "There is no recorded receipt for this target.";
+    } catch {
+      if (current === generation) receiptStatus = "The recorded receipt is unavailable for this saved target.";
     } finally {
       if (current === generation) busy = false;
     }
@@ -264,7 +334,7 @@
   onDestroy(() => { generation += 1; });
 </script>
 
-{#if !requiresEnabledContext || target}
+{#if !requiresEnabledContext || target || recoveryPending}
 <section class="workspace-panel full" aria-label="Application ownership review">
   <h2>Review an existing application registration</h2>
   {#if target}
@@ -276,16 +346,16 @@
       <div><dt>Expected application ID</dt><dd>{target.expectedApplicationId ?? "Read by object ID"}</dd></div>
     </dl>
   {/if}
-  {#if requiresEnabledContext && target}
+  {#if requiresEnabledContext && (target || recoveryPending)}
     <p aria-label="Review sign-in">
-      {target.reviewSignInVerified === true
+      {target?.reviewSignInVerified === true
         ? "The last local check found a verified Graph sign-in for this application review."
         : "The last local check found no verified Graph sign-in for this application review."}
     </p>
-    {#if target.reviewSignInVerified && !result && !receipt}
+    {#if target?.reviewSignInVerified && !recoveryPending && !result && !receipt}
       <p>Verification opens a native window to select an existing ARM deployment. Reviewing it leaves ownership unchanged.</p>
     {/if}
-    {#if !target.reviewSignInVerified}
+    {#if !target?.reviewSignInVerified}
       <label>Delegated operator account <input type="email" bind:value={reviewAccount} disabled={busy} /></label>
       <label>Approved sign-in client ID <input bind:value={reviewClient} disabled={busy} /></label>
       <button class="secondary" disabled={busy || !inputsSaved || !reviewAccount.trim() || !reviewClient.trim()} on:click={signIn}>Sign in for application review</button>
@@ -295,7 +365,14 @@
     {/if}
   {/if}
   <p role="status">{status}</p>
-  <button class="secondary" disabled={!target || !inputsSaved || busy || (requiresEnabledContext && target.reviewSignInVerified !== true)} on:click={verify}>Verify existing application</button>
+  <button class="secondary" disabled={!target || !inputsSaved || busy || recoveryPending || (requiresEnabledContext && target.reviewSignInVerified !== true)} on:click={verify}>Verify existing application</button>
+  {#if recoveryPending}
+    <button class="secondary" disabled={busy || !inputsSaved} on:click={inspectCheckpoint}>Inspect pending checkpoint</button>
+    {#if inspection}
+      <p>{inspection.result === "unchanged" ? "Original state unchanged" : "Checkpoint matches the expected adoption update"}</p>
+      <button class="secondary" disabled={busy || !inputsSaved} on:click={resolveCheckpoint}>Resolve pending marker</button>
+    {/if}
+  {/if}
   {#if !target && inputsSaved && environment && !busy}
     <button class="secondary" on:click={() => loadContext()}>Reload saved application target</button>
   {/if}
@@ -319,6 +396,7 @@
   {#if target}
     <details>
       <summary>Historical ownership receipt</summary>
+      <button class="secondary" disabled={!inputsSaved || busy} on:click={loadRecordedReceipt}>Load recorded receipt</button>
       <label>Open a receipt <input type="file" accept=".json,application/json" disabled={!inputsSaved || busy} on:change={inspectReceipt} /></label>
       {#if receiptStatus}<p role="status">{receiptStatus}</p>{/if}
       {#if historical}

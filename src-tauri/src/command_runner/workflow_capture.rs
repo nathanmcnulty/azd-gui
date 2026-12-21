@@ -1038,13 +1038,12 @@ fn saved_environment(
     })
 }
 
-// An ordinary azd project can dispatch postprovision itself. This
-// coordinator accepts only exact synthetic manifests, including the view
-// with the pinned project hook deferred and unrelated validation retained.
+// Ordinary azd dispatches postprovision. The coordinator requires the exact
+// private manifest with that project hook deferred before either stage.
 #[cfg(test)]
 const HOOK_FREE_FIXTURE: &[u8] = b"name: synthetic-workflow-capture\n";
 
-pub(super) fn require_deferred_fixture(project: &Path) -> AppResult<()> {
+pub(super) fn require_deferred_manifest(project: &Path) -> AppResult<()> {
     #[cfg(test)]
     {
         use crate::component_provenance::{bounded_bytes, Root};
@@ -1057,10 +1056,10 @@ pub(super) fn require_deferred_fixture(project: &Path) -> AppResult<()> {
         if observed == HOOK_FREE_FIXTURE || observed == projected.as_bytes() {
             return Ok(());
         }
+        Err(invalid())
     }
     #[cfg(not(test))]
-    let _ = project;
-    Err(invalid())
+    super::workflow_producer::verify_provision_project(project)
 }
 
 impl Capture {
@@ -1109,7 +1108,7 @@ impl Capture {
         {
             return Err(invalid());
         }
-        require_deferred_fixture(Path::new(&persistence.project_path))?;
+        require_deferred_manifest(Path::new(&persistence.project_path))?;
         let admitted = saved_environment(&persistence.database, &persistence.project_path, context)
             .filter(|saved| saved.review.is_none())
             .ok_or_else(invalid)?;
@@ -1130,7 +1129,7 @@ impl Capture {
         persistence: &OperationPersistence,
         before: SavedEnvironment,
     ) -> AppResult<(CommandSpec, PreparedCapture)> {
-        require_deferred_fixture(Path::new(&persistence.project_path))?;
+        require_deferred_manifest(Path::new(&persistence.project_path))?;
         let (spec, prepared) = self.prepare(kind, Some(persistence))?;
         // The deployment may change registered ARM outputs. It must not
         // change application selectors, including an intentionally absent ID.
