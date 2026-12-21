@@ -1103,7 +1103,7 @@ fn require_deferred_fixture(project: &Path) -> AppResult<()> {
 fn require_owned_hook_authentication(revision: &str) -> AppResult<()> {
     let reason = match revision {
         super::workflow_producer::REVISION => {
-            "Pinned PIM lifecycle hooks require Azure CLI and may replace the Microsoft Graph session. An owned same-user hook is not available."
+            "The pinned PIM producer offers an owned same-user hook, but the GUI has no enrolled worker for it."
         }
         _ => "No owned same-user lifecycle hook is registered for this PIM producer.",
     };

@@ -190,8 +190,10 @@ the exact application, operator, workflow, managed identity, source,
 environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
-The four raw producer files are pinned by length and SHA-256 to azd-pim
-`6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50` ([PIM PR #45](https://github.com/nathanmcnulty/azd-pim/pull/45)).
+The four staged checkpoint files are pinned by length and SHA-256 to azd-pim
+`681073e4ac4204c43bd6de2ef662fd2c6328ce9d` ([PIM PR #47](https://github.com/nathanmcnulty/azd-pim/pull/47)).
+The staged producer revision is independent of the existing saved-review
+catalog binding and the embedded core pilot.
 GUI qualification uses the four exact files from the merged PIM main tree.
 An exact main ancestor and matching file hashes are prerequisites for
 production admission. The synthetic runtime and coordinator remain offline. The synthetic
@@ -442,31 +444,19 @@ source cannot restore a prior receipt. A later operation that could have
 affected resources, including a pending or failed operation, supersedes it.
 Graph application properties supply no hostname evidence.
 
-The offline registry pins the root of azd-pim revision
-`6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50` for the synthetic ownership fixture
-with enforced session revocation and no notifications. It records the raw
-hashes of the hook declaration, entry point, post-provision modules, and
-vendored Graph authentication manifest and module. The polling package,
-externally resolved Microsoft.Graph.Authentication module (minimum 2.30), Azure
-CLI, and azd are outside this qualification.
+The offline registry pins 21 raw provisioning source files from azd-pim
+`681073e4ac4204c43bd6de2ef662fd2c6328ce9d`. Its projected provisioning view
+changes only the manifest to defer the project postprovision hook. The package
+includes `AzdPim.OwnedLifecycle.psm1` for the explicit in-process transport.
 
-The native capture coordinator keeps both launch paths closed for this pin.
-Preserved preprovision and the deferred native postprovision resolve an operator
-with `az account show`. Both allow the vendored authenticator to replace the
-Microsoft Graph SDK context with an interactive `CurrentUser` session. The
-revocation module separately obtains an ARM token from Azure CLI. The existing
-owned read planner succeeds inside the Graph worker without any of these
-mechanisms, for plan mode without revocation. Its reader cannot authorize the
-pinned lifecycle hooks.
-
-A reviewed PIM revision needs explicit owned transport inputs on both lifecycle
-steps. Keep the Graph and ARM credentials in the verified worker, expose only
-typed operations for the approved hook, and bind tenant, client, home account,
-and tenant-local subject across both audiences. Approval must cover the exact
-revocation privileges and deployment target before any write. Dedicated
-authentication, supported worker enrollment, and live admission remain held.
-The offline parity fixture runs the exact installed hook bytes with synthetic
-azd, CLI and Graph SDK boundaries and compares them with the pinned owned reader.
+The native capture coordinator keeps both launch paths closed. The PIM
+producer supports explicit owned Graph and ARM transport inputs, while the GUI
+still needs a qualified worker and issuer to provide them. The worker must
+hold both delegated credentials, verify the same tenant, client, home account
+and tenant-local subject, and consume approval for the exact plan and
+deployment. The ordinary PIM CLI hooks retain their own CLI and Graph SDK
+authentication. The GUI's existing owned read planner remains limited to
+plan mode without revocation. Offline parity tests use synthetic boundaries.
 
 The Windows offline qualification verifies all pinned bytes before running
 the actual entry point with a synthetic nested hook. It uses the same executable
