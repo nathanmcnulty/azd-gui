@@ -872,6 +872,7 @@ impl GraphWorker {
                 evidence: Some(progress.evidence),
                 pim_plan: None,
                 application_read: None,
+                arm_read: None,
                 error_code: None,
             },
             action,

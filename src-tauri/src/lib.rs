@@ -3634,18 +3634,14 @@ mod interactive_lifecycle_tests {
         validate_registered_project_approval, Database, ExecutionApprovalRequest, ExecutionTarget,
         ProjectSummary, ProjectTemplateSnapshot,
     };
-    use crate::execution_approval::ExecutionApprovals;
+    use crate::{application_ownership::review_profile, execution_approval::ExecutionApprovals};
     use tempfile::tempdir;
 
     #[test]
     fn shipping_application_review_profile_admits_no_generic_lifecycle_actions() {
-        let entry =
-            crate::catalog::entry_by_id(application_ownership::review_profile::PRODUCTION_PROFILE)
-                .unwrap();
+        let entry = catalog::entry_by_id(review_profile::PRODUCTION_PROFILE).unwrap();
         let snapshot = ProjectTemplateSnapshot::new(entry).unwrap();
-        assert!(application_ownership::review_profile::requires_review(
-            &snapshot
-        ));
+        assert!(review_profile::requires_review(&snapshot));
         for action in ["preview", "provision", "deploy", "up", "down"] {
             assert!(ensure_project_lifecycle_route(action, &snapshot).is_err());
         }
