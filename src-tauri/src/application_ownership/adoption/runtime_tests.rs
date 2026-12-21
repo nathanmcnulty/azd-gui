@@ -24,7 +24,8 @@ fn enrolls_verified_installer_resources_and_removes_owned_scratch() {
     let provision =
         Provision::from_reviewed_package(runtime.clone(), &installation.join("producer")).unwrap();
     let (producer, worker) = provision.issue().unwrap();
-    let dir = runtime.workspace(&installation).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let dir = runtime.workspace(project.path()).unwrap();
     for (name, bytes) in producer.files().chain([("worker.ps1", BOOTSTRAP)]) {
         stage(dir.path(), name, bytes).unwrap();
     }
