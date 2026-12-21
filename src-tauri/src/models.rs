@@ -473,7 +473,7 @@ impl<'de> Deserialize<'de> for ConfigurationField {
         }
         if let Some(message) = value.get("validationMessage") {
             if value.get("type").and_then(serde_json::Value::as_str) != Some("acknowledgement")
-                || !message.as_str().is_some_and(|message| !message.is_empty())
+                || message.as_str().is_none_or(|message| message.is_empty())
             {
                 return Err(serde::de::Error::custom(
                     "Only acknowledgement fields may declare a nonempty validationMessage.",
