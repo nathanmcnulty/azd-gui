@@ -8,7 +8,10 @@ pub(crate) const SWITCH: &str = "AZD_GUI_PIM_REVIEW_ENABLED";
 const OBJECT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_OBJECT_ID";
 const CLIENT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID";
 const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
-const REVISION: &str = "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50";
+// Synthetic saved-review contract identity. The independent checkpoint and
+// deployment packages have their own shipping byte pins. Do not use a
+// shipping PIM revision here to classify ordinary manifests as downgrades.
+const REVISION: &str = "3764c84b1a228092f88cc4e4c7b86c2be80feae8";
 
 fn denied() -> AppError {
     invalid("The registered application review is disabled or its saved binding changed.")

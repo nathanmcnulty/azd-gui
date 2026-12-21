@@ -227,7 +227,10 @@ The four raw producer files are pinned by length and SHA-256 to azd-pim
 `6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50` ([PIM PR #45](https://github.com/nathanmcnulty/azd-pim/pull/45)).
 GUI qualification uses the four exact files from the merged PIM main tree.
 An exact main ancestor and matching file hashes are prerequisites for
-production admission. The synthetic runtime and coordinator remain offline. The in-process contract takes
+production admission. The synthetic runtime and coordinator remain offline. The synthetic
+saved-review fixture retains its separate contract revision so ordinary PIM
+projects on the shipping producer revision keep normal lifecycle dispatch.
+The in-process contract takes
 an immutable decision, a read-only evidence callback and a one-shot Boolean
 recheck. The latter compares the whole decision, saved inputs and checkpoint
 and consumes authority under the Graph registry lock before staging.
