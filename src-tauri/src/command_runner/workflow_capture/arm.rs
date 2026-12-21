@@ -4,7 +4,7 @@ use super::{invalid, AppResult, OperationEvidenceContext};
 use crate::graph_session::ApplicationWorker;
 
 #[cfg(not(test))]
-pub(super) struct Lease(crate::graph_session::PriorArmSession);
+pub(super) struct Lease(std::sync::Arc<crate::graph_session::PriorArmSession>);
 
 #[cfg(not(test))]
 impl Lease {

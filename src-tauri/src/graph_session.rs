@@ -314,7 +314,7 @@ pub struct GraphWorker {
     observed: Mutex<Option<ContextEvidence>>,
     request_state: AtomicU8,
     #[cfg(any(not(test), target_os = "linux"))]
-    arm_lease: Mutex<Option<Uuid>>,
+    arm_lease: Mutex<Weak<PriorArmSession>>,
 }
 
 impl GraphWorker {
@@ -429,7 +429,7 @@ impl GraphWorker {
             observed: Mutex::new(None),
             request_state: AtomicU8::new(0),
             #[cfg(any(not(test), target_os = "linux"))]
-            arm_lease: Mutex::new(None),
+            arm_lease: Mutex::new(Weak::new()),
         });
         worker.request("initialize", false).await?;
         Ok(worker)
@@ -1046,38 +1046,40 @@ impl ApplicationWorker {
 pub(crate) struct PriorArmSession {
     selection: ApplicationWorker,
     worker: Arc<GraphWorker>,
-    id: Uuid,
     subject: String,
 }
 
 #[cfg(any(not(test), target_os = "linux"))]
 impl PriorArmSession {
-    pub(crate) fn enroll(selection: &ApplicationWorker, tenant: &str) -> Option<Self> {
+    pub(crate) fn enroll(selection: &ApplicationWorker, tenant: &str) -> Option<Arc<Self>> {
         let worker = selection.worker.upgrade()?;
         let evidence = worker.process_evidence().ok()?;
         let subject = evidence.context.review_subject?.0;
-        let id = Uuid::new_v4();
         selection.while_arm_user(tenant, &selection.binding.account, &subject, || {
             let mut active = worker.arm_lease.try_lock().ok()?;
-            if active.is_some() {
-                return None;
+            if let Some(lease) = active.upgrade() {
+                // A retired selection can retain the one worker lease for
+                // checkpoint recovery. Re-selection uses that same lease.
+                return (lease.selection.generation == selection.generation
+                    && lease.selection.registry.ptr_eq(&selection.registry)
+                    && lease.subject == subject)
+                    .then_some(lease);
             }
-            *active = Some(id);
-            Some(())
-        })??;
-        Some(Self {
-            selection: selection.clone(),
-            worker,
-            subject,
-            id,
-        })
+            let lease = Arc::new(Self {
+                selection: selection.clone(),
+                worker: worker.clone(),
+                subject: subject.clone(),
+            });
+            *active = Arc::downgrade(&lease);
+            Some(lease)
+        })?
     }
 
     // The adoption caller may already hold the Graph registry. Only hold
     // the lease here. Revocation marks the owned worker cancelled.
     pub(crate) fn guard<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
         let slot = self.worker.arm_lease.try_lock().ok()?;
-        if *slot != Some(self.id)
+        if !std::ptr::eq(slot.as_ptr(), self)
             || *self.worker.cancel.borrow()
             || self.worker.created.elapsed() >= SESSION_LIFETIME
         {
@@ -1122,17 +1124,6 @@ impl PriorArmSession {
             .arm_read
             .map(String::into_bytes)
             .ok_or_else(|| invalid("Owned ARM read absent."))
-    }
-}
-
-#[cfg(any(not(test), target_os = "linux"))]
-impl Drop for PriorArmSession {
-    fn drop(&mut self) {
-        if let Ok(mut slot) = self.worker.arm_lease.lock() {
-            if *slot == Some(self.id) {
-                *slot = None;
-            }
-        }
     }
 }
 
@@ -2056,7 +2047,8 @@ mod tests {
             let candidate = sessions.completed_review_worker(&snapshot).unwrap();
             assert!(PriorArmSession::enroll(&candidate, "foreign-tenant").is_none());
             let lease = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
-            assert!(PriorArmSession::enroll(&candidate, &binding.tenant_id).is_none());
+            let retained = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
+            assert!(Arc::ptr_eq(&lease, &retained));
             fixture.control(mode, 0);
             std::fs::write(
                 fixture.root.path().join("arm.json"),
@@ -2090,8 +2082,8 @@ mod tests {
                 assert_eq!(reads.len(), 1);
                 assert_eq!(reads[0]["method"], "POST");
                 assert_eq!(reads[0]["path"], "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/fixture/triggers/manual/listCallbackUrl");
-                drop(lease);
                 let next = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
+                assert!(Arc::ptr_eq(&retained, &next));
                 worker.cancel();
                 assert!(next.guard(|| ()).is_none());
                 assert!(next.read(parameters, || true).await.is_err());
