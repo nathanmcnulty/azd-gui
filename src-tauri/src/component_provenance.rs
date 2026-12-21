@@ -166,6 +166,11 @@ pub(crate) struct Root(File);
 
 #[cfg(unix)]
 impl Root {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn directory(&self) -> &File {
+        &self.0
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self, ReadError> {
         use std::os::{
             fd::{AsRawFd, FromRawFd},

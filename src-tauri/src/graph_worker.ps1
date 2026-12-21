@@ -72,6 +72,7 @@ try {
         $request = $null
         $plan = $null
         $applicationRead = $null
+        $armRead = $null
         try {
             if ($line.Length -gt 65536) { throw 'Oversized request.' }
             $request = $line | ConvertFrom-Json -Depth 16
@@ -104,6 +105,16 @@ try {
                     throw 'Invalid application read parameters.'
                 }
                 $applicationRead = $owned.ReadApplicationJson($parameters.tenantId, $parameters.operatorFingerprint, $parameters.objectId) | ConvertFrom-Json -Depth 4
+            }
+            elseif ($request.action -ceq 'priorArmRead') {
+                if (-not $connected -or $request.allowInteractive -ne $false) { throw 'Existing verified session required.' }
+                $parameters = $request.parameters
+                $keys = @('subscription', 'group', 'deployment', 'workflow', 'operation')
+                if (@($parameters.PSObject.Properties).Count -ne $keys.Count) { throw 'Invalid ARM read parameters.' }
+                foreach ($key in $keys) {
+                    if ($parameters.PSObject.Properties[$key].Value -isnot [string]) { throw 'Invalid ARM read parameters.' }
+                }
+                $armRead = $owned.ReadPriorArmJson($parameters.subscription, $parameters.group, $parameters.deployment, $parameters.workflow, $parameters.operation)
             }
             elseif ($request.action -eq 'pimRoles') {
                 if (-not $connected -or $binding.purpose -cne 'pimPlan') { throw 'No owned PIM session.' }
@@ -153,6 +164,7 @@ try {
             $reply = [ordered]@{ sequence=$sequence; sessionId=$session; requirementsDigest=$binding.requirementsDigest; processId=$PID; action=[string]$request.action; ok=$true; evidence=$evidence }
             if ($null -ne $plan) { $reply.pimPlan = $plan }
             if ($null -ne $applicationRead) { $reply.applicationRead = $applicationRead }
+            if ($null -ne $armRead) { $reply.armRead = $armRead }
             [Console]::Out.WriteLine('AZD_GRAPH_RPC:' + ($reply | ConvertTo-Json -Depth 100 -Compress))
             [Console]::Out.Flush()
         }
@@ -174,7 +186,7 @@ try {
                 $exception = $exception.InnerException
             }
             $reply = [ordered]@{ sequence=$sequence; sessionId=$session; requirementsDigest=if($binding){$binding.requirementsDigest}else{''}; processId=$PID; action=if($request){[string]$request.action}else{''}; ok=$false; evidence=$null }
-            $reply.errorCode = $code
+            $reply.errorCode = if ($request -and $request.action -ceq 'priorArmRead') { 'ArmReviewUnavailable' } else { $code }
             [Console]::Out.WriteLine('AZD_GRAPH_RPC:' + ($reply | ConvertTo-Json -Depth 12 -Compress))
             [Console]::Out.Flush()
             exit 1

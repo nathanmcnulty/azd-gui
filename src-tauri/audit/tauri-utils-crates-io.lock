@@ -1,7 +1,0 @@
-version = 4
-
-[[package]]
-name = "tauri-utils"
-version = "2.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b3bb2217a2c5632f25a375c305f5a1f9b3beaa7b0614a21e79f297b6b3cbc92"

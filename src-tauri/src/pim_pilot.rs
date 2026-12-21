@@ -70,6 +70,16 @@ impl Input {
             .project_by_path(&self.project_path)?
             .ok_or_else(|| AppError::Invalid("Select a registered PIM project.".into()))?;
         let snapshot = state.database.project_template_exact(&project.path)?;
+        if project.template_id.as_deref()
+            == Some(crate::application_ownership::review_profile::PRODUCTION_PROFILE)
+            || snapshot
+                .as_ref()
+                .is_some_and(crate::application_ownership::review_profile::requires_review)
+        {
+            return Err(AppError::Invalid(
+                "The ownership profile does not authorize PIM policy application.".into(),
+            ));
+        }
         if project.template_id.as_deref() != Some("pim-pilot")
             && !snapshot.is_some_and(|s| {
                 s.entry

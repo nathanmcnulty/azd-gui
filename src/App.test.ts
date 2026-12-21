@@ -1,3 +1,4 @@
+import bundledCatalog from "../catalog/azd-gui.catalog.json";
 import applicationOwnershipFixture from "./lib/fixtures/application-registration-ownership.json";
 import * as applicationOwnership from "./lib/application-ownership";
 import pimProviderFixture from "./lib/fixtures/pim-provider-acknowledgement.json";
@@ -269,6 +270,46 @@ describe("desktop experience", () => {
     expect(verify).toHaveBeenCalledWith({ projectPath: path, environment, contextDigest });
     expect(await within(panel).findByText("A verified application read is unavailable.")).toBeInTheDocument();
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(["generic", "PIM"])("keeps review sign-in scoped to the %s saved workspace", async (route) => {
+    const { path, snapshot } = await ownershipProjectFixture();
+    snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    if (route === "PIM") snapshot.entry.repository = "https://github.com/nathanmcnulty/azd-pim";
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    const { binding } = applicationOwnershipFixture;
+    const environment = route === "PIM" ? "lab" : binding.environment;
+    const saved = { ...binding, environment, sourceContractDigest: snapshot.digest, resourceGroup: "rg-fixture", contextDigest: "c".repeat(64) };
+    const load = vi.spyOn(applicationOwnership, "getProjectApplicationReviewContext").mockResolvedValue({ ...saved, reviewSignInVerified: true });
+    const login = vi.spyOn(bridge, "requestGraphSession");
+    const verify = vi.spyOn(applicationOwnership, "verifyProjectApplication");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    const panel = await screen.findByRole("region", { name: "Application ownership review" });
+    expect(within(panel).getByLabelText("Review sign-in")).toHaveTextContent("found a verified Graph sign-in");
+    expect(load).toHaveBeenCalledWith(path, environment);
+    load.mockResolvedValue({ ...saved, reviewSignInVerified: false });
+    await fireEvent.click(within(panel).getByRole("button", { name: "Recheck review sign-in locally" }));
+    await waitFor(() => expect(screen.getByLabelText("Review sign-in")).toHaveTextContent("no verified Graph sign-in"));
+    expect(login).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it.each(["generic", "PIM"])("keeps disabled review hidden on the %s route", async (route) => {
+    const { snapshot } = await ownershipProjectFixture();
+    snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    if (route === "PIM") snapshot.entry.repository = "https://github.com/nathanmcnulty/azd-pim";
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    const load = vi.spyOn(applicationOwnership, "getProjectApplicationReviewContext").mockRejectedValue(new Error("disabled"));
+    const verify = vi.spyOn(applicationOwnership, "verifyProjectApplication");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    await waitFor(() => expect(load).toHaveBeenCalled());
+    expect(screen.queryByRole("region", { name: "Application ownership review" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Verify existing application" })).toBeNull();
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it("reloads only the displayed ownership target when its Overview refresh finishes", async () => {
@@ -1827,6 +1868,9 @@ describe("desktop experience", () => {
 
   it("adds, reviews, and removes an external catalog without replacing bundled entries", async () => {
     render(App);
+    await fireEvent.click(screen.getByRole("button", { name: "Catalog" }));
+    const configureButtons = { name: /configure deployment/i };
+    const bundledCards = (await screen.findAllByRole("button", configureButtons)).length;
     await fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
     const addSource = screen.getByRole("button", { name: /add HTTPS or GitHub source/i });
     addSource.focus();
@@ -1853,10 +1897,10 @@ describe("desktop experience", () => {
       expect(screen.queryByRole("dialog", { name: /add catalog source/i })).not.toBeInTheDocument();
     });
     const externalSource = screen.getByText("External catalog preview").closest<HTMLElement>(".setting-row")!;
-    expect(within(externalSource).getByText(/5 pinned templates/i)).toBeInTheDocument();
-    expect(screen.getByText("Bundled catalog").closest<HTMLElement>(".setting-row")).toHaveTextContent(
-      "5 pinned templates"
-    );
+    const expectedTemplateCount = `${bundledCatalog.entries.length} pinned templates`;
+    expect(externalSource).toHaveTextContent(expectedTemplateCount);
+    expect(screen.getByText("Bundled catalog").closest<HTMLElement>(".setting-row"))
+      .toHaveTextContent(expectedTemplateCount);
 
     await fireEvent.click(within(externalSource).getByRole("button", { name: /review latest/i }));
     const refreshDialog = screen.getByRole("dialog", { name: /add catalog source/i });
@@ -1869,7 +1913,7 @@ describe("desktop experience", () => {
     await fireEvent.click(within(externalSource).getByRole("button", { name: /confirm remove/i }));
     await waitFor(() => expect(screen.queryByText("External catalog preview")).not.toBeInTheDocument());
     await fireEvent.click(screen.getByRole("button", { name: "Catalog" }));
-    expect(screen.getAllByRole("button", { name: /configure deployment/i })).toHaveLength(4);
+    expect(screen.getAllByRole("button", configureButtons)).toHaveLength(bundledCards);
   });
   it("selects a dashboard security group and clears it after an Azure target change", async () => {
     const refresh = vi.spyOn(bridge, "refreshConnections");

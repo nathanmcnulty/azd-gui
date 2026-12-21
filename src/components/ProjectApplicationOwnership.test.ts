@@ -7,8 +7,13 @@ import fixture from "../lib/fixtures/application-registration-ownership.json";
 
 vi.mock("../lib/application-ownership", () => ({
   getProjectApplicationReviewContext: vi.fn(),
+  selectProjectApplicationDeployment: vi.fn(),
   verifyProjectApplication: vi.fn(),
   confirmProjectApplicationReview: vi.fn(),
+  hasPendingApplicationCheckpoint: vi.fn(),
+  inspectPendingApplicationCheckpoint: vi.fn(),
+  resolvePendingApplicationCheckpoint: vi.fn(),
+  getProjectApplicationOwnershipReceipt: vi.fn(),
   inspectProjectApplicationOwnershipReceipt: vi.fn()
 }));
 
@@ -31,7 +36,10 @@ const receipt = {
 } as const;
 const verifyButton = () => screen.getByRole("button", { name: "Verify existing application" });
 const decisionButton = () => screen.queryByRole("button", { name: "Record review decision" });
-beforeEach(() => { vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValue(target); });
+beforeEach(() => {
+  vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValue(target);
+  vi.mocked(service.hasPendingApplicationCheckpoint).mockResolvedValue(false);
+});
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); });
 
 async function ready() {
@@ -212,6 +220,38 @@ it("renders a historical receipt without making an ownership or review decision"
   }
 });
 
+it("loads the immutable recorded receipt using a fresh saved context", async () => {
+  const updated = { ...target, contextDigest: "d".repeat(64) };
+  vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValueOnce(target).mockResolvedValueOnce(updated);
+  vi.mocked(service.getProjectApplicationOwnershipReceipt).mockResolvedValue(historical);
+  render(ProjectApplicationOwnership, { props });
+  await ready();
+  await fireEvent.click(screen.getByRole("button", { name: "Load recorded receipt" }));
+  expect(await screen.findByText("Verified legacy migration")).toBeInTheDocument();
+  expect(service.getProjectApplicationOwnershipReceipt).toHaveBeenCalledExactlyOnceWith({
+    ...request, contextDigest: updated.contextDigest
+  });
+  expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+});
+
+it("requires inspection and a separate action to resolve a pending checkpoint", async () => {
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("pending"));
+  vi.mocked(service.hasPendingApplicationCheckpoint).mockResolvedValueOnce(true);
+  vi.mocked(service.inspectPendingApplicationCheckpoint).mockResolvedValue({
+    result: "matchesProjection", bytes: 512, checkpointSha256: "a".repeat(64)
+  });
+  vi.mocked(service.resolvePendingApplicationCheckpoint).mockResolvedValue("matchesProjection");
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  const inspect = await screen.findByRole("button", { name: "Inspect pending checkpoint" });
+  expect(screen.queryByRole("button", { name: "Resolve pending marker" })).toBeNull();
+  await fireEvent.click(inspect);
+  const resolve = await screen.findByRole("button", { name: "Resolve pending marker" });
+  expect(service.resolvePendingApplicationCheckpoint).not.toHaveBeenCalled();
+  await fireEvent.click(resolve);
+  expect(await screen.findByText("The pending marker was cleared after native confirmation.")).toBeInTheDocument();
+  expect(service.resolvePendingApplicationCheckpoint).toHaveBeenCalledExactlyOnceWith(props.projectPath, props.environment);
+});
+
 it("discards a historical receipt from a prior target", async () => {
   let finish!: (result: typeof historical) => void;
   vi.mocked(service.inspectProjectApplicationOwnershipReceipt).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -223,4 +263,85 @@ it("discards a historical receipt from a prior target", async () => {
   await act(() => finish(historical));
   expect(screen.queryByText("Verified legacy migration")).not.toBeInTheDocument();
   expect(decisionButton()).toBeNull();
+});
+it("exposes no review or reload action without an enabled native context", async () => {
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("disabled"));
+  const gated = { ...props, requiresEnabledContext: true };
+  const view = render(ProjectApplicationOwnership, { props: gated });
+  await waitFor(() => expect(service.getProjectApplicationReviewContext).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("region", { name: "Application ownership review" })).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  await view.rerender({ ...gated, context: "enabled" });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValueOnce(new Error("disabled"));
+  await view.rerender({ ...gated, context: "disabled" });
+  await waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+  expect(screen.queryByText(binding.objectId)).toBeNull();
+  expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+});
+
+it("uses only a fresh local sign-in observation for a saved review", async () => {
+  const generic = [{ id: "graphPowerShell", state: "connected", grantedScopes: ["private-scope"], account: "private-user" }];
+  const saved = { ...props, requiresEnabledContext: true, context: generic, sessionRevision: 1 };
+  const load = vi.mocked(service.getProjectApplicationReviewContext);
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: false });
+  const view = render(ProjectApplicationOwnership, { props: saved });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  const observation = () => screen.getByLabelText("Review sign-in");
+  expect(observation()).toHaveTextContent("no verified Graph sign-in");
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: true });
+  await fireEvent.click(screen.getByRole("button", { name: "Recheck review sign-in locally" }));
+  await waitFor(() => expect(observation()).toHaveTextContent("found a verified Graph sign-in"));
+  expect(screen.queryByText(/private-user|private-scope/)).toBeNull();
+
+  // Even a byte-identical connection list must discard an older response.
+  let finish!: (saved: service.ApplicationReviewContext) => void;
+  load.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await view.rerender({ ...saved, sessionRevision: 2 });
+  expect(screen.queryByLabelText("Review sign-in")).toBeNull();
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: false });
+  await view.rerender({ ...saved, sessionRevision: 3 });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  await act(() => finish({ ...target, reviewSignInVerified: true }));
+  expect(observation()).toHaveTextContent("no verified Graph sign-in");
+  await view.rerender({ ...saved, inputsSaved: false });
+  expect(screen.queryByLabelText("Review sign-in")).toBeNull();
+  expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+  expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+});
+
+it("never promotes a generic connection or a legacy context into review sign-in evidence", async () => {
+  const load = vi.mocked(service.getProjectApplicationReviewContext);
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: true });
+  const view = render(ProjectApplicationOwnership, { props });
+  await ready();
+  expect(screen.queryByLabelText("Review sign-in")).toBeNull();
+  await view.rerender({ ...props, sessionRevision: 1 });
+  expect(load).toHaveBeenCalledOnce();
+  await view.rerender({ ...props, requiresEnabledContext: true, context: { state: "connected" } });
+  await waitFor(() => expect(verifyButton()).toBeDisabled());
+  expect(screen.getByLabelText("Review sign-in")).toHaveTextContent("no verified Graph sign-in");
+});
+
+it.each(["selected", "cancelled", "stale", "revoked"])("handles %s native deployment selection before verification", async mode => {
+  const contextDigest = "d".repeat(64);
+  const load = vi.mocked(service.getProjectApplicationReviewContext);
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: true })
+    .mockResolvedValueOnce({ ...target, contextDigest, reviewSignInVerified: mode !== "revoked" });
+  const select = vi.mocked(service.selectProjectApplicationDeployment);
+  select.mockResolvedValueOnce(mode === "cancelled" ? { state: "cancelled" }
+    : { state: "selected", contextDigest: mode === "stale" ? target.contextDigest : contextDigest });
+  vi.mocked(service.verifyProjectApplication).mockResolvedValueOnce(verified);
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  await ready();
+  await fireEvent.click(verifyButton());
+  expect(select).toHaveBeenCalledWith(request);
+  if (mode === "selected") {
+    await screen.findByText(/Application properties verified/);
+    expect(service.verifyProjectApplication).toHaveBeenCalledWith({ ...request, contextDigest });
+  } else {
+    await screen.findByText(mode === "cancelled" ? /selection cancelled/ : /saved review changed/);
+    expect(service.verifyProjectApplication).not.toHaveBeenCalled();
+  }
+  expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
 });

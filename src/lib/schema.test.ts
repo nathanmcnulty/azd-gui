@@ -66,6 +66,15 @@ describe("catalog contracts", () => {
   const validateManifest = ajv.compile(json("schemas/azd-gui.schema.json"));
   const validateCatalog = ajv.compile(json("schemas/azd-gui.catalog.schema.json"));
 
+  it("accepts the unregistered review fixture and rejects another controller", () => {
+    const entry = json("src-tauri/tests/fixtures/pim-review.fixture.json");
+    expect(entry.trusted).toBe(false);
+    expect(entry.platforms).toEqual([]);
+    expect(validateManifest(entry.manifest), JSON.stringify(validateManifest.errors)).toBe(true);
+    entry.manifest.applicationOwnership.enabledBy = "enableSessionRevocation";
+    expect(validateManifest(entry.manifest)).toBe(false);
+  });
+
   it("allows only versioned, typed synthetic option declarations", () => {
     const fixture = json("src/lib/fixtures/synthetic-options-v1.2.json");
     expect(validateManifest(fixture), JSON.stringify(validateManifest.errors)).toBe(true);

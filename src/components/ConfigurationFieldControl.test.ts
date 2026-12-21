@@ -50,3 +50,12 @@ it("cannot visually accept an acknowledgement without a tenant and controlling c
   expect(checkbox).not.toBeChecked();
   expect(checkbox).toHaveAccessibleDescription("Select an available tenant and controlling scope before acknowledging.");
 });
+
+it("distinguishes the PIM review client ID from an object ID", () => {
+  render(ConfigurationFieldControl, { field: {
+    id: "reviewApplicationClientId", type: "entraObject", label: "Client ID",
+    environmentVariable: "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID"
+  } });
+  expect(screen.getByText("Enter the application (client) ID from the app registration.")).toBeVisible();
+  expect(screen.queryByText("Enter a Microsoft Entra object ID.")).toBeNull();
+});
