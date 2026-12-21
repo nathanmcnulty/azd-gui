@@ -1387,7 +1387,7 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
         fixture.assert_operation(&id, expected_state);
         if let Some(receipt) = receipt {
             assert_eq!(receipt.operation_id, id);
-            assert_eq!(receipt.deployment_id, DEPLOYMENT);
+            assert_eq!(receipt.deployment_id, DEPLOYMENT.to_ascii_lowercase());
         }
         let locator = fs::read_to_string(child_path).unwrap();
         let directory = Path::new(locator.trim()).parent().unwrap();
