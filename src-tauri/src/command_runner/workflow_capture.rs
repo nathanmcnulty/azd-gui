@@ -1052,7 +1052,9 @@ impl Capture {
         before: SavedEnvironment,
     ) -> AppResult<(CommandSpec, PreparedCapture)> {
         let (spec, prepared) = self.prepare(kind, Some(persistence))?;
-        if !before.inputs.matches_final(&prepared.admitted.inputs) {
+        // The deployment may change registered ARM outputs. It must not
+        // change application selectors, including an intentionally absent ID.
+        if before.inputs != prepared.admitted.inputs {
             return Err(invalid());
         }
         Ok((spec, prepared))

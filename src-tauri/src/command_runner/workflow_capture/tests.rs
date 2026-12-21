@@ -1280,6 +1280,7 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
 
     for scenario in [
         "success",
+        "unassigned",
         "no-locator",
         "failed",
         "replaced",
@@ -1288,10 +1289,27 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
     ] {
         let fixture = Fixture::new();
         let project = Path::new(&fixture.project.path);
+        let accepts = matches!(scenario, "success" | "unassigned");
+        let write_ids = if scenario == "unassigned" {
+            fs::write(
+                fixture.saved(),
+                format!("{SAVED_TARGET}{WORKFLOW_ID}={WORKFLOW}\n"),
+            )
+            .unwrap();
+            format!(
+                "[IO.File]::AppendAllText('{}', '{}'); ",
+                fixture.saved().to_str().unwrap().replace('\'', "''"),
+                format_args!(
+                    "{APPLICATION_OBJECT_ID}={APP_OBJECT}\n{APPLICATION_CLIENT_ID}={APP_CLIENT}\n"
+                )
+            )
+        } else {
+            String::new()
+        };
         let path = |name| project.join(name).to_str().unwrap().replace('\'', "''");
         let script = format!(
             "if ([IO.File]::ReadAllText('{}') -cne $env:AZD_GUI_OPERATION_ID) {{ exit 7 }}; \
-             [IO.File]::AppendAllText('{}', 'once'); {EMIT}",
+             [IO.File]::AppendAllText('{}', 'once'); {write_ids}{EMIT}",
             path("deployment-operation"),
             path("hook-ran")
         );
@@ -1302,7 +1320,7 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
         let locator = json!({"deploymentId": DEPLOYMENT, "layer": ""});
         let write_locator = format!("printf '%s\\n' '{locator}' > \"$AZD_DEPLOYMENT_ID_FILE\"");
         let action = match scenario {
-            "success" => write_locator,
+            "success" | "unassigned" => write_locator,
             "no-locator" => ":".into(),
             "failed" => format!("{write_locator}; exit 9"),
             "replaced" => format!(
@@ -1359,9 +1377,9 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
             assert!(fixture.operations.cancel(&id).await);
         }
         let receipt = result(receiver).await;
-        assert_eq!(receipt.is_some(), scenario == "success", "{scenario}");
+        assert_eq!(receipt.is_some(), accepts, "{scenario}");
         let expected_state = match scenario {
-            "success" => "succeeded",
+            "success" | "unassigned" => "succeeded",
             "cancelled" => "cancelled",
             _ => "failed",
         };
@@ -1381,7 +1399,7 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
         .unwrap();
         assert_eq!(
             fs::read_to_string(project.join("hook-ran")).ok().as_deref(),
-            (scenario == "success").then_some("once")
+            accepts.then_some("once")
         );
         assert!(!project.join("unowned").exists());
         let events = serde_json::to_string(&*emitted.lock().unwrap()).unwrap();
