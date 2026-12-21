@@ -1449,10 +1449,10 @@ pub(crate) async fn has_pending_application_checkpoint(
     state: tauri::State<'_, crate::AppState>,
     project_path: String,
     environment: String,
-) -> bool {
+) -> AppResult<bool> {
     let _lock = state.environment_writes.lock().await;
-    cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        && read_target(&state.database, &project_path, &environment, true).is_ok()
+    Ok(cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && read_target(&state.database, &project_path, &environment, true).is_ok())
 }
 
 #[tauri::command]
