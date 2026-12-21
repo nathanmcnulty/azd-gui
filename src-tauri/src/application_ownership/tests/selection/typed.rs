@@ -840,6 +840,39 @@ pub(crate) async fn dispatch_case(
                 admission::rejected_install(prior, target, || w.replies.change("config"));
                 assert_eq!(counts(), observed);
                 assert_eq!(w.durable(), before);
+
+                // Exercise the lease itself, independently of the wizard's
+                // outer currentness check. Revoke after dispatching the last
+                // request and before its response can cross the boundary.
+                w.replies = admission::Replies::admitted();
+                w.queue("ok");
+                let project = state.database.project_by_path(path).unwrap().unwrap();
+                let source = state
+                    .database
+                    .project_template_exact(path)
+                    .unwrap()
+                    .unwrap();
+                let context = crate::operation_evidence_context(&project, &source, "dev");
+                let worker = sessions
+                    .application_worker(&requirements(&w).unwrap())
+                    .unwrap();
+                let prior = crate::command_runner::PriorTarget::capture(
+                    &state.database,
+                    path,
+                    context,
+                    &worker,
+                    w.replies.clone(),
+                )
+                .unwrap();
+                let mut read = std::pin::pin!(prior.read(&state.database, &w.id, || true));
+                for remaining in (0..4).rev() {
+                    suspended(read.as_mut()).await;
+                    assert_eq!(w.replies.lock().unwrap().len(), remaining);
+                }
+                sessions.dispose().await;
+                assert!(read.await.is_err());
+                assert_eq!(counts(), observed);
+                assert_eq!(w.durable(), before);
             }
         }
         "refresh" => {

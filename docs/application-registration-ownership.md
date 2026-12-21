@@ -224,7 +224,7 @@ environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
 The four raw producer files are pinned by length and SHA-256 to azd-pim
-`da867a33435cdc24d9641715ff8ca30a0d7b0154` ([PIM PR #45](https://github.com/nathanmcnulty/azd-pim/pull/45)).
+`241583368ded4a1a6c9c590a367305b6ba50d2ec` ([PIM PR #45](https://github.com/nathanmcnulty/azd-pim/pull/45)).
 This is an offline pin. Production admission requires a reviewed shipping
 revision that is an ancestor of the authoritatively fetched PIM main and an
 exact match for all four raw files. If PIM squashes the PR, verify and pin the
