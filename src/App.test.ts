@@ -1895,7 +1895,7 @@ describe("desktop experience", () => {
     });
     const externalSource = screen.getByText("External catalog preview").closest<HTMLElement>(".setting-row")!;
     const expectedTemplateCount = `${bundledCatalog.entries.length} pinned templates`;
-    expect(within(externalSource).getByText(expectedTemplateCount)).toBeInTheDocument();
+    expect(externalSource).toHaveTextContent(expectedTemplateCount);
     expect(screen.getByText("Bundled catalog").closest<HTMLElement>(".setting-row"))
       .toHaveTextContent(expectedTemplateCount);
 
