@@ -163,6 +163,7 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
             script,
             readback,
             completion,
+            #[cfg(windows)]
             offline_powershell: None,
         },
         receiver,
@@ -243,6 +244,7 @@ fn only_azd_receives_a_fresh_locator_and_the_operation_cleans_it_up() {
     assert!(!second_path.exists());
 }
 
+#[cfg(windows)]
 #[test]
 fn windows_locator_has_a_protected_user_acl_and_blocks_path_replacement() {
     let fixture = Fixture::new();
@@ -607,6 +609,7 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
     );
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn windows_cli_unsafe_name_is_rejected_before_starting_any_read() {
     let fixture = Fixture::new();
@@ -1078,6 +1081,7 @@ async fn offline_producer_pin_preserves_ordinary_azd_dispatch() {
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 #[ignore = "requires offline raw Git assets and a reviewed Windows PowerShell executable"]
 async fn exact_pinned_wrapper_uses_the_native_capture_with_only_a_synthetic_nested_hook() {
@@ -1266,5 +1270,123 @@ Import-Module ([IO.Path]::Combine($PSHOME, 'Microsoft.PowerShell.Commands.Manage
             .unwrap()
             .contains("synthetic-only"));
         assert!(!Path::new(&fixture.project.path).join("reports").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for scenario in [
+        "success",
+        "no-locator",
+        "failed",
+        "replaced",
+        "cancelled",
+        "input-drift",
+    ] {
+        let fixture = Fixture::new();
+        let project = Path::new(&fixture.project.path);
+        let path = |name| project.join(name).to_str().unwrap().replace('\'', "''");
+        let script = format!(
+            "if ([IO.File]::ReadAllText('{}') -cne $env:AZD_GUI_OPERATION_ID) {{ exit 7 }}; \
+             [IO.File]::AppendAllText('{}', 'once'); {EMIT}",
+            path("deployment-operation"),
+            path("hook-ran")
+        );
+        let (candidate, receiver) = capture(&fixture, script);
+        let child_path = project.join("locator-path");
+        let shim_dir = tempfile::tempdir().unwrap();
+        let shim = shim_dir.path().join("azd");
+        let locator = json!({"deploymentId": DEPLOYMENT, "layer": ""});
+        let write_locator = format!("printf '%s\\n' '{locator}' > \"$AZD_DEPLOYMENT_ID_FILE\"");
+        let action = match scenario {
+            "success" => write_locator,
+            "no-locator" => ":".into(),
+            "failed" => format!("{write_locator}; exit 9"),
+            "replaced" => format!(
+                "/bin/mv \"$AZD_DEPLOYMENT_ID_FILE\" \"$AZD_DEPLOYMENT_ID_FILE.old\"; {write_locator}"
+            ),
+            "input-drift" => format!(
+                "{write_locator}; printf '%s\\n' 'AZD_PIM_MODE=report' >> .azure/dev/.env"
+            ),
+            "cancelled" => "while :; do /bin/sleep 0.05; done".into(),
+            _ => unreachable!(),
+        };
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nset -eu\n[ \"$1:$2:$3:$4\" = 'provision:--no-prompt:--environment:dev' ]\n\
+                 [ \"$AZD_GUI_OPERATION_KIND\" = provision ]\n\
+                 printf '%s' \"$AZD_GUI_OPERATION_ID\" > deployment-operation\n\
+                 printf '%s\\n' \"$AZD_DEPLOYMENT_ID_FILE\" > locator-path\n\
+                 printf '%s\\n' 'private deployment output'\n{action}\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        let spec = CommandSpec::new(
+            Executable::Azd,
+            ["provision", "--no-prompt", "--environment", "dev"],
+        )
+        .cwd(project)
+        .env("PATH", shim_dir.path().to_str().unwrap())
+        .env(
+            "AZD_DEPLOYMENT_ID_FILE",
+            project.join("unowned").to_str().unwrap(),
+        );
+        let (events, emitted) = record_events();
+        let id = spawn_native_operation(
+            events,
+            fixture.operations.clone(),
+            "provision".into(),
+            OperationLaunch::ReviewedDeployment {
+                azd: spec,
+                capture: Box::new(candidate),
+            },
+            Some(fixture.persistence()),
+        )
+        .unwrap();
+        if scenario == "cancelled" {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !child_path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(fixture.operations.cancel(&id).await);
+        }
+        let receipt = result(receiver).await;
+        assert_eq!(receipt.is_some(), scenario == "success", "{scenario}");
+        let expected_state = match scenario {
+            "success" => "succeeded",
+            "cancelled" => "cancelled",
+            _ => "failed",
+        };
+        fixture.assert_operation(&id, expected_state);
+        if let Some(receipt) = receipt {
+            assert_eq!(receipt.operation_id, id);
+            assert_eq!(receipt.deployment_id, DEPLOYMENT);
+        }
+        let locator = fs::read_to_string(child_path).unwrap();
+        let directory = Path::new(locator.trim()).parent().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while directory.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(project.join("hook-ran")).ok().as_deref(),
+            (scenario == "success").then_some("once")
+        );
+        assert!(!project.join("unowned").exists());
+        let events = serde_json::to_string(&*emitted.lock().unwrap()).unwrap();
+        assert!(!events.contains("private deployment output"));
+        assert!(!events.contains("private fixture diagnostics"));
+        assert!(!events.contains("example.logic.azure.com"));
     }
 }

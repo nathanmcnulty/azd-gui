@@ -928,9 +928,7 @@ pub(in crate::application_ownership) async fn missing_provision(
     ));
     unchanged();
     // Even a genuine provision cannot replay the consumed review.
-    let provision = process::tests::provision(fixture_assets(Path::new(
-        &std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap(),
-    )));
+    let provision = process::tests::provision();
     assert!(matches!(
         adopt_held(state, request, digest, Some(provision), async |_| panic!(
             "replayed review"
@@ -950,11 +948,7 @@ pub(in crate::application_ownership) async fn host_action(
     approve: Option<bool>,
     prompt: impl FnOnce(),
 ) {
-    let inputs = || {
-        Some(process::tests::provision(fixture_assets(Path::new(
-            &std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap(),
-        ))))
-    };
+    let inputs = || Some(process::tests::provision());
     let root = &request.project_path;
     let env = &request.environment;
     let target = registered_target(&state.database, root, env).unwrap();

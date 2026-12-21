@@ -224,7 +224,11 @@ environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
 The four raw producer files are pinned by length and SHA-256 to azd-pim
-`3764c84b1a228092f88cc4e4c7b86c2be80feae8`. The in-process contract takes
+`da867a33435cdc24d9641715ff8ca30a0d7b0154` ([PIM PR #45](https://github.com/nathanmcnulty/azd-pim/pull/45)).
+This is an offline pin. Production admission requires a reviewed shipping
+revision that is an ancestor of the authoritatively fetched PIM main and an
+exact match for all four raw files. If PIM squashes the PR, verify and pin the
+actual main revision separately. The in-process contract takes
 an immutable decision, a read-only evidence callback and a one-shot Boolean
 recheck. The latter compares the whole decision, saved inputs and checkpoint
 and consumes authority under the Graph registry lock before staging.
@@ -392,15 +396,21 @@ working directory, and isolated PowerShell module search. It exercises
 successful and partial outcomes, source drift, and independent workflow ID
 mismatch. It runs no production hook, Azure CLI, or Graph module.
 
-Production verification stays unavailable. Production launches use the
-existing azd lifecycle policy. The offline pin has no production dispatch
-role. The ordinary azd lifecycle can launch its own post-provision hook,
-which can authenticate interactively and uses ambient CLI and module
-resolution. The remaining adapter is the
-native-owned deployment handoff that executes the reviewed stage once under
-the admitted target and supplies the independently observed workflow ID from
-that same deployment. A second hook run or a saved output file cannot supply
-that handoff. The internal schema remains provisional.
+The synthetic coordinator reserves one operation before launching a fixture
+azd invocation. It creates the private locator before spawn and holds its
+original handle. Following azd success, it checks the pinned inputs again
+and reads the exact deployment through the fixture ARM transport. The
+reviewed hook runs once under the same reservation and operation ID. Only
+its dedicated observation pipe can supply the workflow ID and hostname.
+Failure, cancellation, locator substitution, and input drift suppress the
+handoff. The test discards deployment stdout and exercises the real runner.
+
+Production verification stays unavailable. Ordinary azd lifecycle launches
+may run their own post-provision hook with ambient authentication and module
+resolution. A production registration must establish that provisioning and
+the reviewed hook execute once in the admitted context before using this
+handoff. The separate deploy-time capture cannot establish pre-lifecycle
+adoption authority. The internal schema remains provisional.
 
 ## Ownership receipt
 

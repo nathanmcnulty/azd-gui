@@ -49,6 +49,21 @@ impl Provision {
         })
     }
 
+    // The host supplies a validated runtime and an independently staged
+    // package directory. Keep only the bounded, pinned bytes after admission.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn from_reviewed_package(runtime: Arc<runtime::Runtime>, package: &Path) -> Option<Self> {
+        let package = Root::open(package).ok()?;
+        let assets: Vec<_> = ASSETS
+            .iter()
+            .map(|&(name, length, _)| {
+                let file = package.file(name).ok()?;
+                crate::component_provenance::bounded_bytes(file, length as u64).ok()
+            })
+            .collect::<Option<_>>()?;
+        Self::new(Some(runtime), assets.try_into().ok()?)
+    }
+
     pub(super) fn issue(self) -> Option<(Producer, Worker)> {
         self.runtime.check()?;
         Some((

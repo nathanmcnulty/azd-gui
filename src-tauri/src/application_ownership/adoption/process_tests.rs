@@ -18,16 +18,13 @@ pub(in crate::application_ownership::adoption) fn spawn_attempts(root: &str) -> 
         .count()
 }
 
-pub(in crate::application_ownership::adoption) fn provision(assets: [Vec<u8>; 4]) -> Provision {
-    Provision::new(Some(runtime::fixture()), assets).unwrap()
+pub(in crate::application_ownership::adoption) fn provision() -> Provision {
+    let path = PathBuf::from(std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap());
+    Provision::from_reviewed_package(runtime::fixture(), &path).unwrap()
 }
 
 fn worker() -> Worker {
-    let path = PathBuf::from(std::env::var_os("AZD_GUI_TEST_ADOPTION_PIN_DIR").unwrap());
-    provision(ASSETS.map(|(name, _, _)| fs::read(path.join(name)).unwrap()))
-        .issue()
-        .unwrap()
-        .1
+    provision().issue().unwrap().1
 }
 
 fn reaped(worker: &Worker) {

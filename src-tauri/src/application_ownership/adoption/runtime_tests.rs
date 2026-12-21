@@ -88,10 +88,23 @@ fn reject_missing_runtime_package_drift_and_staged_substitution() {
         bad[i][0] ^= 1;
         assert!(Provision::new(Some(runtime.clone()), bad).is_none());
     }
-    let (producer, _worker) = Provision::new(Some(runtime.clone()), assets)
-        .unwrap()
-        .issue()
-        .unwrap();
+    let package = tempfile::tempdir().unwrap();
+    for ((name, _, _), bytes) in ASSETS.into_iter().zip(&assets) {
+        fs::write(package.path().join(name), bytes).unwrap();
+    }
+    let entry = package.path().join(ASSETS[0].0);
+    let provision = Provision::from_reviewed_package(runtime.clone(), package.path()).unwrap();
+    fs::remove_file(&entry).unwrap();
+    symlink(path.join(ASSETS[0].0), &entry).unwrap();
+    assert!(Provision::from_reviewed_package(runtime.clone(), package.path()).is_none());
+    fs::remove_file(&entry).unwrap();
+    fs::write(&entry, vec![0; ASSETS[0].1 + 1]).unwrap();
+    assert!(Provision::from_reviewed_package(runtime.clone(), package.path()).is_none());
+    drop(package);
+    let (producer, _worker) = provision.issue().unwrap();
+    for ((_, measured), expected) in producer.files().zip(&assets) {
+        assert_eq!(measured, expected);
+    }
     let project = tempfile::tempdir().unwrap();
     let dir = runtime.workspace(project.path()).unwrap();
     for (name, bytes) in producer.files().chain([("worker.ps1", BOOTSTRAP)]) {

@@ -1,6 +1,8 @@
 //! Native-only evidence for the registered azd-pim workflow producer.
 //! Generic azd output and saved artifacts never enter this channel.
-use super::{capture_raw, read_bounded_output, CommandSpec, Executable, OperationPersistence};
+#[cfg(not(test))]
+use super::capture_raw;
+use super::{read_bounded_output, CommandSpec, Executable, OperationPersistence};
 use crate::{
     application_ownership::valid_endpoint_host,
     error::{AppError, AppResult},
@@ -32,6 +34,7 @@ const LIMIT: usize = 1024;
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
 const AZD_DEPLOYMENT_ID_FILE: &str = "AZD_DEPLOYMENT_ID_FILE";
 const ARM_READBACK_LIMIT: usize = 64 * 1024;
+#[cfg(not(test))]
 const ARM_READBACK_TIMEOUT: Duration = Duration::from_secs(15);
 const WORKFLOW_ID: &str = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
 const WORKFLOW_PRINCIPAL: &str = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID";
@@ -94,7 +97,7 @@ struct ReviewBinding {
 }
 
 #[derive(PartialEq, Eq, Serialize)]
-struct SavedEnvironment {
+pub(super) struct SavedEnvironment {
     // GUI-only selectors. Never flow into lifecycle CaptureInputs.
     #[serde(skip)]
     review: Option<ReviewBinding>,
@@ -124,7 +127,7 @@ struct DeploymentReadback {
     context: OperationEvidenceContext,
     locator: Option<File>,
     _directory: tempfile::TempDir,
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     fixture: Option<ReadbackFixture>,
 }
 
@@ -161,7 +164,7 @@ struct ArmStringOutput {
     value: String,
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 struct ReadbackFixture {
     responses: [Vec<u8>; 3],
 }
@@ -170,7 +173,7 @@ pub(super) struct PreparedCapture {
     admitted: SavedEnvironment,
     deployment_id: String,
     context: OperationEvidenceContext,
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     fixture: Option<ReadbackFixture>,
 }
 
@@ -266,7 +269,7 @@ impl DeploymentReadback {
             context,
             locator: Some(locator),
             _directory: directory,
-            #[cfg(all(test, windows))]
+            #[cfg(test)]
             fixture: None,
         })
     }
@@ -509,6 +512,7 @@ fn arm_read(method: &str, subscription: &str, url: &str, projection: &str) -> Co
     )
 }
 
+#[cfg(not(test))]
 async fn capture_arm(spec: CommandSpec) -> AppResult<Vec<u8>> {
     let output = capture_raw(spec, ARM_READBACK_TIMEOUT, ARM_READBACK_LIMIT + 1)
         .await
@@ -758,7 +762,9 @@ impl PriorTarget {
             if !current() {
                 return Err(invalid());
             }
-            self.while_authorized(|| reply).ok_or_else(invalid)
+            // Reacquire both authorities after suspension. Provider ownership
+            // alone does not make a response current after Graph revocation.
+            self.arm.dispatch(|_| reply).ok_or_else(invalid)
         }
         #[cfg(not(test))]
         {
@@ -802,17 +808,15 @@ impl PreparedCapture {
         self,
         persistence: &OperationPersistence,
     ) -> AppResult<VerifiedCapture> {
-        #[cfg(all(test, windows))]
-        let workflow = if let Some(fixture) = self.fixture {
-            let mut responses = fixture.responses.into_iter();
+        #[cfg(test)]
+        let workflow = {
+            let mut responses = self.fixture.ok_or_else(invalid)?.responses.into_iter();
             read_pre_hook_workflow(&self.context, &self.deployment_id, |_| {
                 std::future::ready(responses.next().ok_or_else(invalid))
             })
             .await?
-        } else {
-            read_pre_hook_workflow(&self.context, &self.deployment_id, capture_arm).await?
         };
-        #[cfg(not(all(test, windows)))]
+        #[cfg(not(test))]
         let workflow =
             read_pre_hook_workflow(&self.context, &self.deployment_id, capture_arm).await?;
 
@@ -982,19 +986,18 @@ fn saved_environment(
 }
 
 impl Capture {
-    pub(super) fn prepare(
-        &mut self,
+    fn admitted_context<'a>(
+        &self,
         kind: &str,
-        persistence: Option<&OperationPersistence>,
-    ) -> AppResult<(CommandSpec, PreparedCapture)> {
-        // The reviewed deployment producer is an offline fixture only. It
-        // cannot ask for adoption or turn a lifecycle locator into authority.
-        if !cfg!(all(test, windows)) {
-            return Err(invalid());
-        }
-        let persistence = persistence.ok_or_else(invalid)?;
+        persistence: &'a OperationPersistence,
+    ) -> AppResult<&'a OperationEvidenceContext> {
+        #[cfg(test)]
+        let registered = self.readback.fixture.is_some();
+        #[cfg(not(test))]
+        let registered = false;
         let context = persistence.context.as_ref().ok_or_else(invalid)?;
-        if !matches!(kind, "up" | "provision")
+        if !registered
+            || !matches!(kind, "up" | "provision")
             || self.producer_revision.len() != 40
             || !self
                 .producer_revision
@@ -1005,6 +1008,63 @@ impl Capture {
         {
             return Err(invalid());
         }
+        Ok(context)
+    }
+
+    pub(super) fn attach_deployment(
+        &mut self,
+        kind: &str,
+        persistence: Option<&OperationPersistence>,
+        azd: &mut CommandSpec,
+    ) -> AppResult<SavedEnvironment> {
+        let persistence = persistence.ok_or_else(invalid)?;
+        let context = self.admitted_context(kind, persistence)?;
+        if kind != "provision"
+            || azd.args
+                != [
+                    "provision",
+                    "--no-prompt",
+                    "--environment",
+                    context.environment.as_str(),
+                ]
+            || azd.cwd.as_deref() != Some(Path::new(&persistence.project_path))
+        {
+            return Err(invalid());
+        }
+        let admitted = saved_environment(&persistence.database, &persistence.project_path, context)
+            .filter(|saved| saved.review.is_none())
+            .ok_or_else(invalid)?;
+        // Never consume a locator supplied by the caller, even if it has valid JSON.
+        let fresh = DeploymentReadback::attach_to_azd(azd, context.clone())?;
+        #[cfg(test)]
+        let fresh = DeploymentReadback {
+            fixture: self.readback.fixture.take(),
+            ..fresh
+        };
+        self.readback = fresh;
+        Ok(admitted)
+    }
+
+    pub(super) fn prepare_after_deployment(
+        &mut self,
+        kind: &str,
+        persistence: &OperationPersistence,
+        before: SavedEnvironment,
+    ) -> AppResult<(CommandSpec, PreparedCapture)> {
+        let (spec, prepared) = self.prepare(kind, Some(persistence))?;
+        if !before.inputs.matches_final(&prepared.admitted.inputs) {
+            return Err(invalid());
+        }
+        Ok((spec, prepared))
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        kind: &str,
+        persistence: Option<&OperationPersistence>,
+    ) -> AppResult<(CommandSpec, PreparedCapture)> {
+        let persistence = persistence.ok_or_else(invalid)?;
+        let context = self.admitted_context(kind, persistence)?;
         let deployment_id = self.readback.take_locator(context)?;
         let saved = saved_environment(&persistence.database, &persistence.project_path, context)
             .ok_or_else(invalid)?;
@@ -1116,5 +1176,5 @@ pub(super) async fn read_observation(reader: impl AsyncRead + Unpin) -> Option<O
     valid_endpoint_host(&observation.hostname).then_some(observation)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;

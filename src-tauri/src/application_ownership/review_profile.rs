@@ -8,7 +8,7 @@ pub(crate) const SWITCH: &str = "AZD_GUI_PIM_REVIEW_ENABLED";
 const OBJECT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_OBJECT_ID";
 const CLIENT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID";
 const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
-const REVISION: &str = "3764c84b1a228092f88cc4e4c7b86c2be80feae8";
+const REVISION: &str = "da867a33435cdc24d9641715ff8ca30a0d7b0154";
 
 fn denied() -> AppError {
     invalid("The registered application review is disabled or its saved binding changed.")

@@ -742,17 +742,28 @@ async fn capture_raw(
     timeout: Duration,
     limit: usize,
 ) -> AppResult<RawCapturedOutput> {
+    capture_raw_with_spawn(spec, timeout, limit, |command| Ok(Some(command.spawn()))).await
+}
+
+async fn capture_raw_with_spawn(
+    spec: CommandSpec,
+    timeout: Duration,
+    limit: usize,
+    spawn: impl FnOnce(&mut Command) -> AppResult<Option<std::io::Result<tokio::process::Child>>>,
+) -> AppResult<RawCapturedOutput> {
     let executable_name = spec.executable.command().to_string();
     let (mut command, executable) = spec.process()?;
     let executable_path = display_executable(&executable);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            AppError::MissingExecutable(executable_name)
-        } else {
-            AppError::Io(error)
-        }
-    })?;
+    let mut child = spawn(&mut command)?
+        .ok_or_else(|| AppError::Invalid("Operation cancelled before launch.".into()))?
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                AppError::MissingExecutable(executable_name)
+            } else {
+                AppError::Io(error)
+            }
+        })?;
     let _tree = attach_process_tree(&mut child)?;
     let stdout = child
         .stdout
@@ -971,8 +982,13 @@ fn inferred_progress(message: &str) -> Option<u8> {
 enum OperationLaunch {
     Command(CommandSpec),
     // The pinned producer still requires a native-owned deployment handoff.
-    #[cfg_attr(not(all(test, windows)), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code))]
     ReviewedWorkflow(Box<workflow_capture::Capture>),
+    #[cfg_attr(not(all(test, unix)), allow(dead_code))]
+    ReviewedDeployment {
+        azd: CommandSpec,
+        capture: Box<workflow_capture::Capture>,
+    },
 }
 
 pub fn spawn_operation(
@@ -1006,14 +1022,21 @@ fn spawn_native_operation(
         "unexpected wizard lifecycle or hook launch"
     );
     let operation_id = Uuid::new_v4().to_string();
-    let (mut spec, workflow) = match launch {
-        OperationLaunch::Command(spec) => (spec, None),
+    let (mut spec, deployment, workflow) = match launch {
+        OperationLaunch::Command(spec) => (spec, None, None),
         OperationLaunch::ReviewedWorkflow(mut capture) => {
             let (spec, generation) = capture.prepare(&kind, persistence.as_ref())?;
-            (spec, Some((capture, generation)))
+            (spec, None, Some((capture, generation)))
+        }
+        OperationLaunch::ReviewedDeployment {
+            mut azd,
+            mut capture,
+        } => {
+            let admitted = capture.attach_deployment(&kind, persistence.as_ref(), &mut azd)?;
+            (azd, Some((capture, admitted)), None)
         }
     };
-    let captures_workflow = workflow.is_some();
+    let captures_workflow = workflow.is_some() || deployment.is_some();
     if let Some(persistence) = persistence.as_ref() {
         persistence.apply_environment(&mut spec, &operation_id, &kind);
     }
@@ -1039,6 +1062,58 @@ fn spawn_native_operation(
 
     let result_id = operation_id.clone();
     tauri::async_runtime::spawn(async move {
+        let (spec, workflow) = if let Some((mut capture, admitted)) = deployment {
+            let persistence = persistence
+                .as_ref()
+                .expect("reviewed deployment persistence");
+            let result = tokio::select! {
+                biased;
+                _ = &mut cancel_receiver => None,
+                result = capture_raw_with_spawn(spec, operation_timeout(&kind), 0, |command| {
+                    operations.spawn_reviewed_if_reserved(&operation_id, || command.spawn())
+                }) => Some(result),
+            };
+            let next = result.map(|result| {
+                if !result?.success {
+                    return Err(AppError::Invalid("The reviewed deployment failed.".into()));
+                }
+                let (mut hook, prepared) =
+                    capture.prepare_after_deployment(&kind, persistence, admitted)?;
+                persistence.apply_environment(&mut hook, &operation_id, &kind);
+                Ok((hook, Some((capture, prepared))))
+            });
+            match next {
+                Some(Ok(next)) => next,
+                failure => {
+                    let cancelled = failure.is_none() || cancel_receiver.try_recv().is_ok();
+                    let (state, level, message) = if cancelled {
+                        ("cancelled", "warning", "Operation cancelled.")
+                    } else {
+                        (
+                            "failed",
+                            "error",
+                            "The reviewed deployment could not supply workflow evidence.",
+                        )
+                    };
+                    let event = emit_event(
+                        &events,
+                        &operation_id,
+                        &kind,
+                        state,
+                        "system",
+                        level,
+                        message,
+                        None,
+                        None,
+                    );
+                    persistence.record(&event);
+                    operations.remove(&operation_id);
+                    return;
+                }
+            }
+        } else {
+            (spec, workflow)
+        };
         let workflow = if let Some((capture, prepared)) = workflow {
             let persistence = persistence.as_ref().expect("reviewed workflow persistence");
             let readback = tokio::select! {
