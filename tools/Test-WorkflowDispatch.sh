@@ -78,7 +78,7 @@ HOOK
 done
 
 run_hook() {
-    env -i HOME="$work/home" AZD_CONFIG_DIR="$work/config" AZD_TELEMETRY_DISABLED=1 \
+    env -i HOME="$work/home" AZD_CONFIG_DIR="$work/config" AZURE_DEV_COLLECT_TELEMETRY=no \
         PATH="$(dirname "$pwsh"):/usr/bin:/bin" TRACE_FILE="$trace" \
         "$azd" --cwd "$1" hooks run "$2" --environment dev --no-prompt > "$work/hook.log" 2>&1 ||
         { cat "$work/hook.log" >&2; return 1; }
