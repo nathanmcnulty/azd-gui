@@ -109,11 +109,16 @@ public sealed partial class OwnedGraphSession
                 break;
             case "deployment":
                 var properties = ArmProperty(root, "properties");
-                const string output = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
-                var workflow = ArmProperty(ArmProperty(properties, "outputs"), output);
+                var outputs = ArmProperty(properties, "outputs");
+                var workflowOutputs = new Dictionary<string, object>();
+                foreach (var name in new[] { "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID", "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID" })
+                {
+                    var output = ArmProperty(outputs, name);
+                    workflowOutputs.Add(name, new { type = ArmString(output, "type"), value = ArmString(output, "value") });
+                }
                 value = new { id = ArmString(root, "id"), properties = new {
                     provisioningState = ArmString(properties, "provisioningState"),
-                    outputs = new Dictionary<string, object> { [output] = new { type = ArmString(workflow, "type"), value = ArmString(workflow, "value") } }
+                    outputs = workflowOutputs
                 } };
                 break;
             case "workflow":

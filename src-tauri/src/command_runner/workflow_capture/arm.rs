@@ -56,7 +56,7 @@ mod offline {
 
     // Independent test host values. No path lookup, ambient provider or
     // executable code. This models one complete, in-memory CLI installation.
-    const DISTRIBUTION: &str = "0ae117677f50375a7b8e82af2ba3558d3710f9f44d70b636d93068ddb3d32493";
+    const DISTRIBUTION: &str = "5cf1c83226c471a3555b63d70f562df4d377898d9b3d80195b503ad00e19113f";
     const TENANT: &str = "11111111-1111-4111-8111-111111111111";
     const SUBSCRIPTION: &str = "22222222-2222-4222-8222-222222222222";
     const ACCOUNT: &str = "operator@example.test";
@@ -111,7 +111,7 @@ mod offline {
                 provider: Some(Arc::new(Mutex::new(Provider {
                     distribution: concat!(
                         "GET\t{subscriptionId:subscriptionId,tenantId:tenantId,state:state}\n",
-                        "GET\t{id:id,properties:{provisioningState:properties.provisioningState,outputs:{AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID}}}\n",
+                        "GET\t{id:id,properties:{provisioningState:properties.provisioningState,outputs:{AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID,AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID}}}\n",
                         "GET\t{id:id,principalId:identity.principalId}\n",
                         "POST\t{basePath:basePath}\n",
                     ).as_bytes().to_vec(),
