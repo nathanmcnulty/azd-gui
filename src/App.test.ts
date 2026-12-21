@@ -1868,6 +1868,9 @@ describe("desktop experience", () => {
 
   it("adds, reviews, and removes an external catalog without replacing bundled entries", async () => {
     render(App);
+    await fireEvent.click(screen.getByRole("button", { name: "Catalog" }));
+    const configureButtons = { name: /configure deployment/i };
+    const bundledCards = (await screen.findAllByRole("button", configureButtons)).length;
     await fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
     const addSource = screen.getByRole("button", { name: /add HTTPS or GitHub source/i });
     addSource.focus();
@@ -1910,7 +1913,7 @@ describe("desktop experience", () => {
     await fireEvent.click(within(externalSource).getByRole("button", { name: /confirm remove/i }));
     await waitFor(() => expect(screen.queryByText("External catalog preview")).not.toBeInTheDocument());
     await fireEvent.click(screen.getByRole("button", { name: "Catalog" }));
-    expect(screen.getAllByRole("button", { name: /configure deployment/i })).toHaveLength(4);
+    expect(screen.getAllByRole("button", configureButtons)).toHaveLength(bundledCards);
   });
   it("selects a dashboard security group and clears it after an Azure target change", async () => {
     const refresh = vi.spyOn(bridge, "refreshConnections");

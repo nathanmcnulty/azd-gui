@@ -2,7 +2,9 @@
 """Stage the measured Linux x64 application-adoption package for an installer."""
 
 import argparse
+import glob
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +13,7 @@ import subprocess
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "src-tauri" / "src" / "application_ownership"
+TAURI = SOURCE.parents[1]
 
 
 def pin_value(path, name):
@@ -42,12 +45,29 @@ def runtime_digest(root):
     return digest.hexdigest()
 
 
+def installer_config(package):
+    base = json.loads((TAURI / "tauri.conf.json").read_text())
+    resources = {}
+    for pattern in base["bundle"]["resources"]:
+        matches = sorted(glob.glob(pattern, root_dir=TAURI, recursive=True))
+        if not matches:
+            raise ValueError(f"Missing bundled resources: {pattern}")
+        for match in matches:
+            path = Path(match)
+            if path.is_absolute() or not (TAURI / path).is_file():
+                raise ValueError(f"Expected a relative bundled file: {match}")
+            resources[match] = "/".join("_up_" if part == ".." else part for part in path.parts)
+    resources[str(package) + "/"] = "application-adoption/"
+    return {"bundle": {"resources": resources}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pim_checkout", type=Path)
     parser.add_argument("verified_pim_main_ref")
     parser.add_argument("powershell_distribution", type=Path)
     parser.add_argument("installer_resource_directory", type=Path)
+    parser.add_argument("--tauri-config", action="store_true", help="write a Linux installer config beside the staged resources")
     args = parser.parse_args()
     revision = pin_value(SOURCE / "review_profile.rs", "PRODUCTION_REVISION")
     expected_runtime = pin_value(SOURCE / "adoption" / "runtime.rs", "DISTRIBUTION_SHA256")
@@ -83,6 +103,11 @@ def main():
         producer.mkdir(mode=0o700)
         for name, data in assets:
             (producer / name).write_bytes(data)
+        if args.tauri_config:
+            config = package.parent / "application-adoption.tauri.json"
+            payload = json.dumps(installer_config(package), indent=2) + "\n"
+            with config.open("x", encoding="utf-8") as stream:
+                stream.write(payload)
     except BaseException:
         shutil.rmtree(package)
         raise

@@ -264,13 +264,41 @@ the application resource directory's `application-adoption` subdirectory.
 `powershell-7.6.6/` contains the exact measured distribution, and `producer/`
 contains the four pinned source blobs. The native host checks both pins and
 uses one private scratch directory under app data. Missing or modified
-package files make the action unavailable. Stage it with `tools/stage-application-adoption.py <pim-checkout> <verified-main-ref> <measured-pwsh-dir> <installer-resource-dir>`.
-The tool verifies main ancestry, all four producer blobs and the PowerShell
-inventory before staging. The normal application build does not install this
-package. Installer enrollment and an authorized
-disposable deployment and application still require live qualification.
+package files make the action unavailable. To stage the package and a Tauri
+config for a qualification build, run the following from the repository root
+with an empty, existing staging directory.
+
+```sh
+tools/stage-application-adoption.py --tauri-config \
+  <pim-checkout> <verified-main-ref> <measured-pwsh-dir> <staging-dir>
+npm run tauri -- build --bundles deb --config <staging-dir>/application-adoption.tauri.json
+```
+
+The staging tool verifies main ancestry, all four producer blobs and the
+PowerShell inventory. The config preserves the bundled catalog and schemas.
+Verify the installed package on the standard-user qualification host. The
+default build continues to omit the worker package.
 The tests use `AZD_GUI_TEST_ADOPTION_PIN_DIR` and
 `AZD_GUI_TEST_ADOPTION_PWSH` only in the test build.
+
+The saved-project worker uses a tenant-local public client (`AzureADMyOrg`)
+with the desktop redirect `http://localhost`. MSAL opens the operator's system
+browser and listens on loopback. The route requires neither a broker nor a
+client credential. Enter this registration's client ID for GUI sign-in. Its
+delegated Graph scopes are `Application.Read.All` and `User.Read`. An authorized
+tenant administrator must consent to `Application.Read.All`. The same MSAL
+account must silently acquire the already-consented ARM `user_impersonation`
+scope. The worker verifies Graph `/me` and the same tenant-local ARM subject.
+The operator needs Azure RBAC to read the subscription, exact deployment and
+workflow, and to request the workflow's `listCallbackUrl` metadata. The
+worker returns the `basePath` only and keeps the signed URL inside the process.
+
+Supply the reviewed target application's object ID and client ID separately
+from the public client used for sign-in. The target must be tenant-local, use
+v2 access tokens and have the exact registered identifier URI derived from the
+verified workflow host and target client ID. Recording ownership is a local
+checkpoint change. Registration, consent and resource cleanup belong to the
+separately approved qualification scope.
 
 ## Workflow hostname producer contract
 
