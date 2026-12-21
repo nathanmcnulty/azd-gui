@@ -412,7 +412,7 @@
     <CatalogComponentPins entry={catalogEntry} />
   {/if}
 
-  <PimPilot on:graphSessionChanged {selectedProject} {sourceContext} on:environment={(event) => dispatch('environment', event.detail)} on:registered={(event) => dispatch('registered', event.detail)} {projects} input={{ reviewId: pilotReviewId, account, tenantId, clientId, configuration: {
+  <PimPilot on:graphSessionChanged={(event) => dispatch('graphSessionChanged', event.detail)} {selectedProject} {sourceContext} on:environment={(event) => dispatch('environment', event.detail)} on:registered={(event) => dispatch('registered', event.detail)} {projects} input={{ reviewId: pilotReviewId, account, tenantId, clientId, configuration: {
     privilegedRoleIds: roleIds(privilegedIds), lessPrivilegedRoleIds: roleIds(lessPrivilegedIds),
     privilegedAuthenticationProfile: privilegedProfile, lessPrivilegedAuthenticationProfile: lessPrivilegedProfile,
     privilegedDeviceRequirement: privilegedDevice, lessPrivilegedDeviceRequirement: lessPrivilegedDevice,
