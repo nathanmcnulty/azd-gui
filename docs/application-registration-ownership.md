@@ -328,12 +328,24 @@ the installer resource `application-adoption/workflow-source`. It verifies
 the complete pinned inventory, copies the checked bytes, and derives the
 deferred manifest in the new directory. It imports no `.azure` directory,
 report, or unlisted project file from the installation. The coordinator owns
-that directory through child completion. It refuses even `.azure` and
-`reports` directories before starting azd and rechecks the source before
-preparing postprovision. Staged outputs supply no saved input or receipt.
-Saved inputs and operation history remain
-bound to the separately registered project. A reviewed deployment cannot
-substitute that project directory for the native stage.
+that directory through child completion. The initial inventory contains
+neither `.azure` nor `reports`. A separate native projection can seed only
+`.azure/config.json` and the selected environment's `.env`. It compares the
+reviewed Azure target and location with the registered project's saved
+values. The revocation workflow requires saved enforced mode and explicit
+session revocation. The projection accepts the template's failure behavior
+choices and leaves notification channels and external alert destinations
+outside this workflow. It copies no credentials, webhook, arbitrary
+environment setting, or deployment output. The default environment supports
+the pinned hook's unqualified `azd env get-values` call.
+
+Before launch the stage must still contain the pinned files and exactly the
+projected input bytes, and the registered selection generation and values
+must still match. After child exit, the source check permits generated
+directories. Their contents do not supply saved inputs or receipts. Saved
+inputs and operation history remain bound to the separately registered
+project. A reviewed deployment cannot substitute that project directory for
+the native stage.
 
 This stage is Linux x64 only. The pinned `AzdPim.Checkpoint.cs` rejects other
 platforms, and the existing measured checkpoint worker depends on Linux file
@@ -344,10 +356,9 @@ Neither installer staging nor the offline coordinator authorizes a live
 deployment or invokes the pinned apply hook. Stock azd qualification only
 dispatches postprovision in the staged view. The preserved preprovision hook
 would resolve an Azure CLI operator and Graph context and can prompt for
-enforced approval. Issuing a real operation still requires a typed projection
-of the selected azd inputs, such as location and revocation settings, and a
-reviewed owned authentication and approval path for both hooks. The current
-pristine-stage check leaves that input projection unregistered.
+enforced approval. A real operation still requires a native issuer and
+reviewed owned authentication and approval for both hooks. The source
+projection does not enable either lifecycle path.
 
 ## Workflow hostname producer contract
 

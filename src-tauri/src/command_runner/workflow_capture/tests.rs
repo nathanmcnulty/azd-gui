@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     command_runner::{spawn_native_operation, OperationEvents, OperationLaunch, OperationManager},
-    models::{CatalogEntry, ProjectSummary, ProjectTemplateSnapshot},
+    models::{CatalogEntry, ExecutionTarget, ProjectSummary, ProjectTemplateSnapshot},
 };
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
@@ -138,6 +138,198 @@ impl Fixture {
     }
 }
 
+const PROVISION_VALUES: &str = concat!(
+    "AZURE_LOCATION=westus2\n",
+    "AZD_PIM_MODE=enforced\n",
+    "AZD_PIM_ENABLE_SESSION_REVOCATION=true\n",
+    "AZD_PIM_NOTIFICATION_MODE=none\n",
+    "AZD_PIM_REVOCATION_FAILURE_BEHAVIOR=approve\n",
+);
+
+fn approved_provision_target() -> ExecutionTarget {
+    ExecutionTarget {
+        tenant_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        subscription_id: Some("22222222-2222-4222-8222-222222222222".into()),
+        resource_group: Some("rg-fixture".into()),
+        location: Some("westus2".into()),
+    }
+}
+
+fn capture_provision_inputs(
+    fixture: &Fixture,
+    target: &ExecutionTarget,
+) -> AppResult<provision_inputs::SavedProvisionInputs> {
+    let persistence = fixture.persistence();
+    provision_inputs::SavedProvisionInputs::capture(
+        &fixture.database,
+        &fixture.project.path,
+        persistence.context.as_ref().unwrap(),
+        target,
+    )
+}
+
+#[test]
+fn saved_provision_projection_fences_target_mode_scope_and_generation() {
+    let fixture = Fixture::with_revision(super::super::workflow_producer::REVISION);
+    let target = approved_provision_target();
+    let original = format!("{SAVED_TARGET}{PROVISION_VALUES}{}", saved_outputs());
+    let inputs = [
+        (PROVISION_VALUES.replace("westus2", "eastus2"), "location"),
+        (PROVISION_VALUES.replace("enforced", "plan"), "plan mode"),
+        (
+            PROVISION_VALUES.replace("=true", "=false"),
+            "disabled revocation",
+        ),
+        (
+            PROVISION_VALUES.replace("=none", "=polling"),
+            "unapproved notification channel",
+        ),
+        (
+            PROVISION_VALUES.replace("=approve", "=allow"),
+            "invalid failure behavior",
+        ),
+        (
+            format!("{PROVISION_VALUES}AZURE_ENV_NAME=other\n"),
+            "different environment",
+        ),
+        (
+            format!(
+                "{PROVISION_VALUES}AZD_PIM_REVOCATION_ALERT_ACTION_GROUP_RESOURCE_ID=foreign\n"
+            ),
+            "unapproved action group",
+        ),
+        (
+            format!("{PROVISION_VALUES}AZURE_LOCATION=westus2\n"),
+            "duplicate location",
+        ),
+    ];
+    for (values, case) in inputs {
+        fs::write(fixture.saved(), format!("{SAVED_TARGET}{values}")).unwrap();
+        assert!(
+            capture_provision_inputs(&fixture, &target).is_err(),
+            "{case}"
+        );
+    }
+    for (field, value) in [
+        ("tenant", "33333333-3333-4333-8333-333333333333"),
+        ("subscription", "33333333-3333-4333-8333-333333333333"),
+        ("resource group", "rg-other"),
+    ] {
+        fs::write(fixture.saved(), &original).unwrap();
+        let mut foreign = target.clone();
+        match field {
+            "tenant" => foreign.tenant_id = Some(value.into()),
+            "subscription" => foreign.subscription_id = Some(value.into()),
+            "resource group" => foreign.resource_group = Some(value.into()),
+            _ => unreachable!(),
+        }
+        assert!(
+            capture_provision_inputs(&fixture, &foreign).is_err(),
+            "{field}"
+        );
+    }
+
+    // Evidence retains the saved spelling while review normalizes the UUIDs
+    // and region. Both identify the same approved Azure target.
+    let canonical = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let upper = canonical.to_uppercase();
+    fs::write(
+        fixture.saved(),
+        original
+            .replace("11111111-1111-4111-8111-111111111111", &upper)
+            .replace("westus2", "WESTUS2"),
+    )
+    .unwrap();
+    let mut context = fixture.persistence().context.unwrap();
+    context.tenant_id = Some(upper);
+    let mut differently_cased = target.clone();
+    differently_cased.tenant_id = Some(canonical.into());
+    assert!(provision_inputs::SavedProvisionInputs::capture(
+        &fixture.database,
+        &fixture.project.path,
+        &context,
+        &differently_cased,
+    )
+    .is_ok());
+
+    fs::write(fixture.saved(), &original).unwrap();
+    let approved = capture_provision_inputs(&fixture, &target).unwrap();
+    approved.recheck(&fixture.persistence()).unwrap();
+    fs::write(fixture.saved(), original.replace("=approve", "=deny")).unwrap();
+    assert!(approved.recheck(&fixture.persistence()).is_err());
+    fs::write(fixture.saved(), original).unwrap();
+    let approved = capture_provision_inputs(&fixture, &target).unwrap();
+    fixture
+        .database
+        .note_project_environment_edit(&fixture.project.path)
+        .unwrap();
+    assert!(approved.recheck(&fixture.persistence()).is_err());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires the staged pinned PIM installer resources and stock azd"]
+fn stage_provision_inputs_read_back_in_stock_azd_without_importing_secrets_or_outputs() {
+    use crate::command_runner::workflow_producer::{ProvisionProject, REVISION};
+    use std::process::Command;
+
+    let fixture = Fixture::with_revision(REVISION);
+    let original = format!(
+        "{SAVED_TARGET}{PROVISION_VALUES}{}AZURE_CLIENT_SECRET=fixture-secret\nAZD_PIM_TEAMS_WEBHOOK_URL=https://fixture.invalid/private\nAZD_PIM_CONFIRM_ENFORCED=true\n",
+        saved_outputs()
+    );
+    fs::write(fixture.saved(), &original).unwrap();
+    let inputs = capture_provision_inputs(&fixture, &approved_provision_target()).unwrap();
+    let resources = PathBuf::from(std::env::var_os("AZD_GUI_WORKFLOW_RESOURCE_FIXTURE").unwrap());
+    let project = ProvisionProject::from_installed_resources(&resources)
+        .unwrap()
+        .with_saved_inputs(inputs)
+        .unwrap();
+    project.verify_before_spawn(&fixture.persistence()).unwrap();
+    let isolated = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::var_os("AZD_GUI_WORKFLOW_TEST_AZD").unwrap())
+        .env_clear()
+        .env("HOME", isolated.path())
+        .env("AZD_CONFIG_DIR", isolated.path())
+        .env("AZURE_DEV_COLLECT_TELEMETRY", "no")
+        .current_dir(project.path())
+        .args(["env", "get-values", "--no-prompt", "--output", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stock azd rejected projected values: {output:?}"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({
+            "AZURE_ENV_NAME": "dev",
+            "AZURE_TENANT_ID": "11111111-1111-4111-8111-111111111111",
+            "AZURE_SUBSCRIPTION_ID": "22222222-2222-4222-8222-222222222222",
+            "AZURE_RESOURCE_GROUP": "rg-fixture",
+            "AZURE_LOCATION": "westus2",
+            "AZD_PIM_MODE": "enforced",
+            "AZD_PIM_ENABLE_SESSION_REVOCATION": "true",
+            "AZD_PIM_NOTIFICATION_MODE": "none",
+            "AZD_PIM_REVOCATION_FAILURE_BEHAVIOR": "approve"
+        })
+    );
+    assert_eq!(fs::read_to_string(fixture.saved()).unwrap(), original);
+    let staged = project.path().to_owned();
+    let unexpected = staged.join(".azure/dev/extra.json");
+    fs::write(&unexpected, "{}").unwrap();
+    assert!(project.verify_before_spawn(&fixture.persistence()).is_err());
+    fs::remove_file(unexpected).unwrap();
+    fs::write(
+        staged.join(".azure/config.json"),
+        "{\"defaultEnvironment\":\"foreign\"}",
+    )
+    .unwrap();
+    assert!(project.verify_before_spawn(&fixture.persistence()).is_err());
+    drop(project);
+    assert!(!staged.exists());
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
 #[ignore = "requires the staged pinned PIM installer resources and PowerShell"]
@@ -146,10 +338,30 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
     use std::os::unix::fs::PermissionsExt;
 
     let resources = PathBuf::from(std::env::var_os("AZD_GUI_WORKFLOW_RESOURCE_FIXTURE").unwrap());
-    for scenario in ["success", "drift", "foreign-dotenv", "registered-cwd"] {
-        let stage = ProvisionProject::from_installed_resources(&resources).unwrap();
+    for scenario in [
+        "success",
+        "drift",
+        "foreign-dotenv",
+        "registered-cwd",
+        "seeded-success",
+        "seeded-dotenv-drift",
+        "saved-drift",
+    ] {
+        let mut stage = ProvisionProject::from_installed_resources(&resources).unwrap();
         let project = stage.path().to_path_buf();
         let fixture = Fixture::with_revision(REVISION);
+        if matches!(
+            scenario,
+            "seeded-success" | "seeded-dotenv-drift" | "saved-drift"
+        ) {
+            fs::write(
+                fixture.saved(),
+                format!("{SAVED_TARGET}{PROVISION_VALUES}{}", saved_outputs()),
+            )
+            .unwrap();
+            let inputs = capture_provision_inputs(&fixture, &approved_provision_target()).unwrap();
+            stage = stage.with_saved_inputs(inputs).unwrap();
+        }
         let marker = fixture._root.path().join("dispatched");
         let saved_before = fs::read(fixture.saved()).unwrap();
         let (mut candidate, receiver) = capture(&fixture, EMIT);
@@ -172,6 +384,8 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
         let input = project.join("infra/main.bicep");
         let foreign = project.join(".azure/dev/.env");
+        let registered_env = fixture.saved();
+        let original_registered = String::from_utf8(saved_before.clone()).unwrap();
         let (events, _) = record_events();
         let invocation = spawn_native_operation(
             Arc::new(move |event| {
@@ -182,6 +396,14 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
                             fs::create_dir_all(foreign.parent().unwrap()).unwrap();
                             fs::write(&foreign, "AZURE_ENV_NAME=foreign\n").unwrap();
                         }
+                        "seeded-dotenv-drift" => {
+                            fs::write(&foreign, "AZURE_ENV_NAME=foreign\n").unwrap()
+                        }
+                        "saved-drift" => fs::write(
+                            &registered_env,
+                            original_registered.replace("=approve", "=deny"),
+                        )
+                        .unwrap(),
                         _ => {}
                     }
                 }
@@ -226,15 +448,18 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
         })
         .await
         .unwrap();
-        assert_eq!(fs::read(fixture.saved()).unwrap(), saved_before);
+        if scenario != "saved-drift" {
+            assert_eq!(fs::read(fixture.saved()).unwrap(), saved_before);
+        }
         assert!(!project.exists());
-        if scenario != "success" {
+        if !matches!(scenario, "success" | "seeded-success") {
             assert!(receipt.is_none());
             assert!(!marker.exists());
             fixture.assert_operation(&operation, "failed");
         } else {
             assert_eq!(fs::read_to_string(marker).unwrap(), "once");
-            let mut receipt = receipt.unwrap();
+            let mut receipt =
+                receipt.unwrap_or_else(|| panic!("{scenario} did not produce a receipt"));
             assert_eq!(receipt.deployment_id, DEPLOYMENT.to_ascii_lowercase());
             assert_eq!(
                 receipt.current_hostname(&fixture.database),

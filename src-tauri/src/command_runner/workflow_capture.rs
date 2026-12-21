@@ -7,7 +7,7 @@ use super::{read_bounded_output, CommandSpec, Executable, OperationPersistence};
 use crate::{
     application_ownership::valid_endpoint_host,
     error::{AppError, AppResult},
-    evidence::{read_complete_environment_snapshot, OperationEvidenceContext},
+    evidence::{read_complete_environment_snapshot, EnvironmentSnapshot, OperationEvidenceContext},
     models::OperationEvent,
     persistence::Database,
 };
@@ -28,6 +28,8 @@ use uuid::Uuid;
 #[cfg(windows)]
 #[cfg_attr(not(test), allow(dead_code))]
 mod windows_locator;
+
+pub(super) mod provision_inputs;
 
 const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
 
@@ -946,6 +948,14 @@ fn saved_environment(
     path: &str,
     expected: &OperationEvidenceContext,
 ) -> Option<SavedEnvironment> {
+    verified_saved_environment(database, path, expected).map(|(binding, _)| binding)
+}
+
+fn verified_saved_environment(
+    database: &Database,
+    path: &str,
+    expected: &OperationEvidenceContext,
+) -> Option<(SavedEnvironment, EnvironmentSnapshot)> {
     let selection_revision = database.project_selection_revision(path).ok()??;
     let project = database
         .projects()
@@ -1025,7 +1035,7 @@ fn saved_environment(
     } else {
         None
     };
-    Some(SavedEnvironment {
+    let binding = SavedEnvironment {
         review,
         inputs: CaptureInputs {
             selection_revision,
@@ -1039,7 +1049,8 @@ fn saved_environment(
         workflow_principal_id: saved_value(WORKFLOW_PRINCIPAL)
             .and_then(|id| Uuid::parse_str(id).ok())
             .filter(|id| !id.is_nil()),
-    })
+    };
+    Some((binding, saved))
 }
 
 // Ordinary azd dispatches postprovision. The coordinator requires the exact
@@ -1069,7 +1080,7 @@ impl Capture {
     ) -> AppResult<&'a Path> {
         match self.provision_project.as_ref() {
             Some(project) => {
-                super::workflow_producer::verify_pristine_provision_project(project.path())?;
+                project.verify_before_spawn(_persistence)?;
                 Ok(project.path())
             }
             #[cfg(test)]

@@ -1,4 +1,5 @@
 //! Reviewed azd-pim source pin for offline qualification.
+use super::{workflow_capture::provision_inputs::SavedProvisionInputs, OperationPersistence};
 use crate::{
     component_provenance::{bounded_bytes, Root},
     error::{AppError, AppResult},
@@ -132,7 +133,10 @@ const DEFERRED_MANIFEST_SHA256: &str =
 // source. This type carries only source provenance, never deployment authority.
 // It is deliberately unavailable through Tauri commands or catalog inputs.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) struct ProvisionProject(tempfile::TempDir);
+pub(super) struct ProvisionProject {
+    directory: tempfile::TempDir,
+    saved_inputs: Option<SavedProvisionInputs>,
+}
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl ProvisionProject {
@@ -145,7 +149,7 @@ impl ProvisionProject {
 
         let source = resource_dir.join("application-adoption/workflow-source");
         let root = Root::open(&source).map_err(|_| invalid())?;
-        verify_inventory(&source, false)?;
+        verify_inventory(&source, StageContents::Pristine)?;
         let mut files = Vec::with_capacity(ASSETS.len() + PROVISION_ASSETS.len());
         for &(path, length, digest) in ASSETS.iter().chain(PROVISION_ASSETS) {
             files.push((path, verify_file(&root, path, length, digest)?));
@@ -177,11 +181,33 @@ impl ProvisionProject {
                 .write_all(&bytes)?;
         }
         verify_pristine_provision_project(project.path())?;
-        Ok(Self(project))
+        Ok(Self {
+            directory: project,
+            saved_inputs: None,
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
-        self.0.path()
+        self.directory.path()
+    }
+
+    // Only a future native issuer creates and binds a verified projection.
+    pub(super) fn with_saved_inputs(mut self, inputs: SavedProvisionInputs) -> AppResult<Self> {
+        verify_pristine_provision_project(self.path())?;
+        inputs.write_new(self.path())?;
+        verify_project(self.path(), StageContents::ProjectedInputs)?;
+        inputs.verify_files(self.path())?;
+        self.saved_inputs = Some(inputs);
+        Ok(self)
+    }
+
+    pub(super) fn verify_before_spawn(&self, persistence: &OperationPersistence) -> AppResult<()> {
+        let Some(inputs) = &self.saved_inputs else {
+            return verify_pristine_provision_project(self.path());
+        };
+        inputs.recheck(persistence)?;
+        verify_project(self.path(), StageContents::ProjectedInputs)?;
+        inputs.verify_files(self.path())
     }
 }
 
@@ -196,14 +222,21 @@ fn project_manifest(original: &str) -> AppResult<String> {
 }
 
 pub(super) fn verify_provision_project(project: &Path) -> AppResult<()> {
-    verify_project(project, true)
+    verify_project(project, StageContents::OperationOutputs)
 }
 
 pub(super) fn verify_pristine_provision_project(project: &Path) -> AppResult<()> {
-    verify_project(project, false)
+    verify_project(project, StageContents::Pristine)
 }
 
-fn verify_project(project: &Path, allow_operation_outputs: bool) -> AppResult<()> {
+#[derive(Clone, Copy)]
+enum StageContents {
+    Pristine,
+    ProjectedInputs,
+    OperationOutputs,
+}
+
+fn verify_project(project: &Path, contents: StageContents) -> AppResult<()> {
     let root = Root::open(project).map_err(|_| invalid())?;
     verify_file(
         &root,
@@ -217,10 +250,10 @@ fn verify_project(project: &Path, allow_operation_outputs: bool) -> AppResult<()
         }
     }
     // Outputs are never a source pin or imported into the registered project.
-    verify_inventory(project, allow_operation_outputs)
+    verify_inventory(project, contents)
 }
 
-fn verify_inventory(project: &Path, allow_operation_outputs: bool) -> AppResult<()> {
+fn verify_inventory(project: &Path, contents: StageContents) -> AppResult<()> {
     let expected = ASSETS
         .iter()
         .chain(PROVISION_ASSETS)
@@ -232,9 +265,12 @@ fn verify_inventory(project: &Path, allow_operation_outputs: bool) -> AppResult<
             let path = entry.path();
             let relative = path.strip_prefix(project).map_err(|_| invalid())?;
             let kind = entry.file_type().map_err(|_| invalid())?;
-            if allow_operation_outputs
-                && kind.is_dir()
-                && matches!(relative.to_str(), Some(".azure" | "reports"))
+            if kind.is_dir()
+                && match relative.to_str() {
+                    Some(".azure") => !matches!(contents, StageContents::Pristine),
+                    Some("reports") => matches!(contents, StageContents::OperationOutputs),
+                    _ => false,
+                }
             {
                 continue;
             }
