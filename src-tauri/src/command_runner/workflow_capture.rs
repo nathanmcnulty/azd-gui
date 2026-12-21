@@ -985,6 +985,31 @@ fn saved_environment(
     })
 }
 
+// An ordinary azd project can dispatch postprovision itself. This
+// coordinator accepts only exact synthetic manifests, including the view
+// with the pinned project hook deferred and unrelated validation retained.
+#[cfg(test)]
+const HOOK_FREE_FIXTURE: &[u8] = b"name: synthetic-workflow-capture\n";
+
+pub(super) fn require_deferred_fixture(project: &Path) -> AppResult<()> {
+    #[cfg(test)]
+    {
+        use crate::component_provenance::{bounded_bytes, Root};
+        let root = Root::open(project).map_err(|_| invalid())?;
+        let file = root.file("azure.yaml").map_err(|_| invalid())?;
+        use super::workflow_producer::manifest::{defer_postprovision, validation_fixture};
+        let projected = defer_postprovision(&validation_fixture()).ok_or_else(invalid)?;
+        let limit = HOOK_FREE_FIXTURE.len().max(projected.len()) as u64;
+        let observed = bounded_bytes(file, limit).map_err(|_| invalid())?;
+        if observed == HOOK_FREE_FIXTURE || observed == projected.as_bytes() {
+            return Ok(());
+        }
+    }
+    #[cfg(not(test))]
+    let _ = project;
+    Err(invalid())
+}
+
 impl Capture {
     fn admitted_context<'a>(
         &self,
@@ -1031,6 +1056,7 @@ impl Capture {
         {
             return Err(invalid());
         }
+        require_deferred_fixture(Path::new(&persistence.project_path))?;
         let admitted = saved_environment(&persistence.database, &persistence.project_path, context)
             .filter(|saved| saved.review.is_none())
             .ok_or_else(invalid)?;
@@ -1051,6 +1077,7 @@ impl Capture {
         persistence: &OperationPersistence,
         before: SavedEnvironment,
     ) -> AppResult<(CommandSpec, PreparedCapture)> {
+        require_deferred_fixture(Path::new(&persistence.project_path))?;
         let (spec, prepared) = self.prepare(kind, Some(persistence))?;
         // The deployment may change registered ARM outputs. It must not
         // change application selectors, including an intentionally absent ID.

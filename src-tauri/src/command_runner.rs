@@ -28,7 +28,7 @@ mod workflow_capture;
 #[cfg(test)]
 pub(crate) use workflow_capture::ArmReplies;
 pub(crate) use workflow_capture::PriorTarget;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod workflow_producer;
 
 #[cfg(test)]
@@ -1070,7 +1070,10 @@ fn spawn_native_operation(
                 biased;
                 _ = &mut cancel_receiver => None,
                 result = capture_raw_with_spawn(spec, operation_timeout(&kind), 0, |command| {
-                    operations.spawn_reviewed_if_reserved(&operation_id, || command.spawn())
+                    operations.spawn_reviewed_if_reserved(&operation_id, || {
+                        workflow_capture::require_deferred_fixture(Path::new(&persistence.project_path))?;
+                        Ok(command.spawn())
+                    })?.transpose()
                 }) => Some(result),
             };
             let next = result.map(|result| {

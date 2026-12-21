@@ -399,16 +399,30 @@ The synthetic coordinator reserves one operation before launching a fixture
 azd invocation. It creates the private locator before spawn and holds its
 original handle. Following azd success, it checks the pinned inputs again
 and reads the exact deployment through the fixture ARM transport. The
-reviewed hook runs once under the same reservation and operation ID. Only
+coordinator checks the exact synthetic provisioning manifest before
+reservation, under the spawn guard, and after provisioning. The reviewed
+package can stage a separate manifest that defers only the pinned project
+postprovision block. It preserves all other hook declarations. The original
+hook-bearing manifest and changes to the staged manifest are refused.
+The reviewed hook runs once under the same reservation and operation ID. Only
 its dedicated observation pipe can supply the workflow ID and hostname.
 Failure, cancellation, locator substitution, and input drift suppress the
 handoff. The test discards deployment stdout and exercises the real runner.
 
 Production verification stays unavailable. Ordinary azd lifecycle launches
 may run their own post-provision hook with ambient authentication and module
-resolution. A production registration must establish that provisioning and
-the reviewed hook execute once in the admitted context before using this
-handoff. The separate deploy-time capture cannot establish pre-lifecycle
+resolution. `tools/Test-WorkflowDispatch.sh` uses stock `azd hooks run`
+against the original and projected synthetic manifests. It checks project
+preprovision and layer postprovision validation, one synthetic locator, and
+one sanitized observation from the exact pinned wrapper and exported
+validator. The provider and the wrapper's nested deployment action are
+synthetic. Stock `azd provision` required an Azure login even with the test
+provider in the isolated credentials-free probe.
+
+Before live admission, qualify the exact isolated PIM package through one
+real deployment with the deferred project hook, all other reviewed hooks,
+one Bicep locator, and independent ARM readback. The exact reviewed wrapper
+must execute once only after readback. The separate deploy-time capture cannot establish pre-lifecycle
 adoption authority. The internal schema remains provisional.
 
 ## Ownership receipt

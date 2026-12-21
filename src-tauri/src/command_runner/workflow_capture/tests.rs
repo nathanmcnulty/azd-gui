@@ -1094,7 +1094,15 @@ async fn exact_pinned_wrapper_uses_the_native_capture_with_only_a_synthetic_nest
         Ok("true")
     );
     let source = PathBuf::from(std::env::var_os("AZD_GUI_WORKFLOW_PIN_FIXTURE").unwrap());
-    let entry = workflow_producer::verify_source(&source).unwrap();
+    let package = workflow_producer::verify_source(&source).unwrap();
+    let provision = tempfile::tempdir().unwrap();
+    package.stage_provision_manifest(provision.path()).unwrap();
+    let original = fs::read_to_string(source.join("azure.yaml")).unwrap();
+    let deferred = fs::read_to_string(provision.path().join("azure.yaml")).unwrap();
+    assert!(original.contains("run: ./scripts/Post-Provision.ps1"));
+    assert!(!deferred.contains("run: ./scripts/Post-Provision.ps1"));
+    assert!(deferred.contains("run: ./scripts/Pre-Provision.ps1"));
+    let entry = package.entrypoint;
     let altered = tempfile::tempdir().unwrap();
     for &(path, _, _) in workflow_producer::ASSETS {
         let destination = altered.path().join(path);
@@ -1282,15 +1290,29 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
     for scenario in [
         "success",
         "unassigned",
+        "deferred",
         "no-locator",
         "failed",
         "replaced",
         "cancelled",
         "input-drift",
+        "registered-hook",
+        "late-hook",
+        "manifest-drift",
     ] {
         let fixture = Fixture::new();
         let project = Path::new(&fixture.project.path);
-        let accepts = matches!(scenario, "success" | "unassigned");
+        let accepts = matches!(scenario, "success" | "unassigned" | "deferred");
+        let azure_yaml = project.join("azure.yaml");
+        let hook_yaml = "name: azd-pim\nhooks:\n  postprovision:\n    shell: pwsh\n    run: ./scripts/Post-Provision.ps1\n";
+        use crate::command_runner::workflow_producer::manifest;
+        let projected = manifest::defer_postprovision(&manifest::validation_fixture()).unwrap();
+        let declaration = match scenario {
+            "registered-hook" => hook_yaml.as_bytes(),
+            "deferred" => projected.as_bytes(),
+            _ => HOOK_FREE_FIXTURE,
+        };
+        fs::write(&azure_yaml, declaration).unwrap();
         let write_ids = if scenario == "unassigned" {
             fs::write(
                 fixture.saved(),
@@ -1321,7 +1343,7 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
         let locator = json!({"deploymentId": DEPLOYMENT, "layer": ""});
         let write_locator = format!("printf '%s\\n' '{locator}' > \"$AZD_DEPLOYMENT_ID_FILE\"");
         let action = match scenario {
-            "success" | "unassigned" => write_locator,
+            "success" | "unassigned" | "deferred" | "registered-hook" | "late-hook" => write_locator,
             "no-locator" => ":".into(),
             "failed" => format!("{write_locator}; exit 9"),
             "replaced" => format!(
@@ -1329,6 +1351,9 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
             ),
             "input-drift" => format!(
                 "{write_locator}; printf '%s\\n' 'AZD_PIM_MODE=report' >> .azure/dev/.env"
+            ),
+            "manifest-drift" => format!(
+                "{write_locator}; printf '%s' '{hook_yaml}' > azure.yaml"
             ),
             "cancelled" => "while :; do /bin/sleep 0.05; done".into(),
             _ => unreachable!(),
@@ -1356,8 +1381,13 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
             project.join("unowned").to_str().unwrap(),
         );
         let (events, emitted) = record_events();
-        let id = spawn_native_operation(
-            events,
+        let run = spawn_native_operation(
+            Arc::new(move |event| {
+                if scenario == "late-hook" && event.state == "queued" {
+                    fs::write(&azure_yaml, hook_yaml).unwrap();
+                }
+                events(event);
+            }),
             fixture.operations.clone(),
             "provision".into(),
             OperationLaunch::ReviewedDeployment {
@@ -1365,11 +1395,22 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
                 capture: Box::new(candidate),
             },
             Some(fixture.persistence()),
-        )
-        .unwrap();
+        );
+        if scenario == "registered-hook" {
+            assert!(run.is_err());
+            assert!(!child_path.exists());
+            assert!(fixture
+                .database
+                .operation_history(&fixture.project.path)
+                .unwrap()
+                .is_empty());
+            assert!(result(receiver).await.is_none());
+            continue;
+        }
+        let id = run.unwrap();
         if scenario == "cancelled" {
             tokio::time::timeout(Duration::from_secs(10), async {
-                while !child_path.exists() {
+                while !fs::metadata(&child_path).is_ok_and(|metadata| metadata.len() > 0) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -1380,14 +1421,28 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
         let receipt = result(receiver).await;
         assert_eq!(receipt.is_some(), accepts, "{scenario}");
         let expected_state = match scenario {
-            "success" | "unassigned" => "succeeded",
+            "success" | "unassigned" | "deferred" => "succeeded",
             "cancelled" => "cancelled",
             _ => "failed",
         };
+        // On an early refusal the receipt sender can be dropped while
+        // the runner is still persisting its terminal event.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !fixture.operations.is_idle().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         fixture.assert_operation(&id, expected_state);
         if let Some(receipt) = receipt {
             assert_eq!(receipt.operation_id, id);
             assert_eq!(receipt.deployment_id, DEPLOYMENT.to_ascii_lowercase());
+        }
+        if scenario == "late-hook" {
+            assert!(!child_path.exists());
+            assert!(!project.join("hook-ran").exists());
+            continue;
         }
         let locator = fs::read_to_string(child_path).unwrap();
         let directory = Path::new(locator.trim()).parent().unwrap();

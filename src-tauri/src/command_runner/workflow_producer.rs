@@ -4,8 +4,11 @@ use crate::{
     error::{AppError, AppResult},
 };
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{io::Write, path::Path};
 
+pub(super) mod manifest;
+
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) const REVISION: &str = "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
@@ -60,21 +63,77 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
 ];
 
-/// Return the entry point only after verifying every source file in the pin.
-pub(super) fn verify_source(root: &Path) -> AppResult<Vec<u8>> {
-    let invalid =
-        || AppError::Invalid("The pinned workflow producer files could not be verified.".into());
+pub(super) struct VerifiedPackage {
+    manifest: String,
+    pub(super) entrypoint: Vec<u8>,
+}
+
+impl VerifiedPackage {
+    /// Install only into a caller-owned, isolated stage. Never overwrite the
+    /// reviewed source manifest or a previously prepared provisioning view.
+    pub(super) fn stage_provision_manifest(&self, stage: &Path) -> AppResult<()> {
+        let deferred = manifest::defer_postprovision(&self.manifest).ok_or_else(invalid)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(stage.join("azure.yaml"))?
+            .write_all(deferred.as_bytes())?;
+        Ok(())
+    }
+}
+
+fn invalid() -> AppError {
+    AppError::Invalid("The pinned workflow producer files could not be verified.".into())
+}
+
+/// Verify every source file before issuing a provisioning view.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn verify_source(root: &Path) -> AppResult<VerifiedPackage> {
     let root = Root::open(root).map_err(|_| invalid())?;
     let mut entrypoint = None;
+    let mut manifest = None;
     for &(path, length, digest) in ASSETS {
         let bytes = bounded_bytes(root.file(path).map_err(|_| invalid())?, length)
             .map_err(|_| invalid())?;
         if bytes.len() as u64 != length || hex::encode(Sha256::digest(&bytes)) != digest {
             return Err(invalid());
         }
-        if path == ENTRYPOINT {
-            entrypoint = Some(bytes);
+        match path {
+            ENTRYPOINT => entrypoint = Some(bytes),
+            "azure.yaml" => manifest = Some(String::from_utf8(bytes).map_err(|_| invalid())?),
+            _ => {}
         }
     }
-    entrypoint.ok_or_else(invalid)
+    Ok(VerifiedPackage {
+        manifest: manifest.ok_or_else(invalid)?,
+        entrypoint: entrypoint.ok_or_else(invalid)?,
+    })
+}
+
+#[test]
+fn removes_only_the_exact_reviewed_hook_and_refuses_ambiguous_entries() {
+    let before = "name: example\nhooks:\n  preprovision: {shell: sh, run: ./validate.sh}\n";
+    let after = "  predown: {shell: sh, run: ./validate-down.sh}\n";
+    let original = [before, manifest::POSTPROVISION, after].concat();
+    assert_eq!(
+        manifest::defer_postprovision(&original),
+        Some([before, after].concat())
+    );
+    assert!(manifest::defer_postprovision(before).is_none());
+    assert!(
+        manifest::defer_postprovision(&[&original, manifest::POSTPROVISION].concat()).is_none()
+    );
+    assert!(manifest::defer_postprovision(&original.replace("hooks:", "infra:")).is_none());
+    let stage = tempfile::tempdir().unwrap();
+    let package = VerifiedPackage {
+        manifest: original,
+        entrypoint: Vec::new(),
+    };
+    assert!(package.entrypoint.is_empty());
+    package.stage_provision_manifest(stage.path()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(stage.path().join("azure.yaml")).unwrap(),
+        [before, after].concat()
+    );
+    assert!(package.stage_provision_manifest(stage.path()).is_err());
 }
