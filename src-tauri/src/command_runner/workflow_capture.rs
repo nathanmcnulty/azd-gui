@@ -155,6 +155,8 @@ struct ArmDeploymentProperties {
 struct ArmDeploymentOutputs {
     #[serde(rename = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID")]
     workflow: ArmStringOutput,
+    #[serde(rename = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID")]
+    principal: Option<ArmStringOutput>,
 }
 
 #[derive(Deserialize)]
@@ -299,6 +301,7 @@ struct ArmSubscription {
 async fn read_arm_workflow<F, T>(
     context: &OperationEvidenceContext,
     deployment_id: &str,
+    expected_principal: Option<Uuid>,
     mut query: F,
 ) -> AppResult<String>
 where
@@ -316,8 +319,14 @@ where
     let subscription_arg = subscription.to_string();
     let deployment_url =
         format!("https://management.azure.com{deployment_id}?api-version=2025-04-01");
+    let mut outputs = format!("{WORKFLOW_ID}:properties.outputs.{WORKFLOW_ID}");
+    if expected_principal.is_some() {
+        outputs.push_str(&format!(
+            ",{WORKFLOW_PRINCIPAL}:properties.outputs.{WORKFLOW_PRINCIPAL}"
+        ));
+    }
     let deployment_projection = format!(
-        "{{id:id,properties:{{provisioningState:properties.provisioningState,outputs:{{{WORKFLOW_ID}:properties.outputs.{WORKFLOW_ID}}}}}}}"
+        "{{id:id,properties:{{provisioningState:properties.provisioningState,outputs:{{{outputs}}}}}}}"
     );
     let deployment = arm_get(&subscription_arg, &deployment_url, &deployment_projection);
     deployment.validate().map_err(|_| {
@@ -359,6 +368,21 @@ where
         || !scoped_workflow_id(&workflow_resource_id, context)
     {
         return Err(invalid());
+    }
+    // An old deployment can point at the same resource ID after recreation.
+    // Bind the archived output to the saved principal before querying the live workflow.
+    if let Some(expected) = expected_principal {
+        let output = deployment
+            .properties
+            .outputs
+            .principal
+            .ok_or_else(invalid)?;
+        if expected.is_nil()
+            || !output.kind.eq_ignore_ascii_case("string")
+            || Uuid::parse_str(&output.value).ok() != Some(expected)
+        {
+            return Err(invalid());
+        }
     }
     Ok(workflow_resource_id)
 }
@@ -410,7 +434,7 @@ where
     F: FnMut(CommandSpec) -> T,
     T: Future<Output = AppResult<Vec<u8>>>,
 {
-    let workflow_resource_id = read_arm_workflow(context, deployment_id, &mut query).await?;
+    let workflow_resource_id = read_arm_workflow(context, deployment_id, None, &mut query).await?;
     read_callback(context, workflow_resource_id, query).await
 }
 
@@ -834,7 +858,7 @@ impl PriorTarget {
         current: impl Fn() -> bool,
     ) -> AppResult<String> {
         let id = self.deployment_id(deployment)?;
-        let workflow = read_arm_workflow(&self.context, &id, |spec| {
+        let workflow = read_arm_workflow(&self.context, &id, Some(self.principal), |spec| {
             self.query(database, &id, spec, &current)
         })
         .await?;

@@ -2082,6 +2082,38 @@ mod tests {
                 assert_eq!(reads.len(), 1);
                 assert_eq!(reads[0]["method"], "POST");
                 assert_eq!(reads[0]["path"], "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/fixture/triggers/manual/listCallbackUrl");
+                let arm_fixture = fixture.root.path().join("arm.json");
+                let mut deployment_request = parameters.clone();
+                deployment_request["operation"] = json!("deployment");
+                let principal_output = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID";
+                let deployment = json!({
+                    "id": "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/dev-fixture",
+                    "properties": {
+                        "provisioningState": "Succeeded",
+                        "outputs": {
+                            "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID": {"type":"String","value":"workflow-resource-id"},
+                            (principal_output): {"type":"String","value":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"},
+                            "unreviewed": {"type":"String","value":"private-fixture"}
+                        }
+                    }
+                });
+                std::fs::write(&arm_fixture, deployment.to_string()).unwrap();
+                let body = lease.read(deployment_request, || true).await.unwrap();
+                let mut expected = deployment.clone();
+                expected["properties"]["outputs"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("unreviewed");
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+                assert_eq!(
+                    fixture
+                        .calls()
+                        .iter()
+                        .rfind(|call| call["kind"] == "arm-read")
+                        .unwrap()["query"],
+                    "?api-version=2025-04-01"
+                );
+
                 let next = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
                 assert!(Arc::ptr_eq(&retained, &next));
                 worker.cancel();
@@ -2093,7 +2125,7 @@ mod tests {
                         .iter()
                         .filter(|call| call["kind"] == "arm-read")
                         .count(),
-                    1
+                    2
                 );
             } else {
                 assert!(response.is_err(), "{mode}");
@@ -2448,6 +2480,22 @@ mod tests {
             assert_eq!(read["method"], "GET");
             assert_eq!(read["uri"], APPLICATION_URI);
         }
+        worker.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "offline prior-deployment selector with synthetic ARM and Graph"]
+    async fn prior_deployment_requires_archived_principal_before_workflow_read() {
+        let (_fixture, sessions, worker) = selection_worker().await;
+        crate::command_runner::READ_ONLY_WIZARD
+            .scope(
+                (),
+                crate::application_ownership::tests::selection::archived_principal_required(
+                    &sessions,
+                ),
+            )
+            .await;
         worker.close().await;
     }
 

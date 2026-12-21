@@ -499,6 +499,41 @@ fn callback_hostname_rejects_signed_ambiguous_or_unbounded_output() {
 }
 
 #[tokio::test]
+async fn archived_deployment_requires_the_exact_principal_output() {
+    let fixture = Fixture::new();
+    let context = fixture.persistence().context.unwrap();
+    let expected = Uuid::parse_str(PRINCIPAL).unwrap();
+    let context = &context;
+    let read = |deployment: Value| async move {
+        let mut replies = [subscription_result(), deployment].into_iter();
+        read_arm_workflow(context, DEPLOYMENT, Some(expected), |spec| {
+            if replies.len() == 1 {
+                assert!(spec.args[11].contains(&format!(
+                    "{WORKFLOW_PRINCIPAL}:properties.outputs.{WORKFLOW_PRINCIPAL}"
+                )));
+            }
+            std::future::ready(
+                replies
+                    .next()
+                    .map(|reply| reply.to_string().into_bytes())
+                    .ok_or_else(invalid),
+            )
+        })
+        .await
+    };
+    assert!(read(arm_result(WORKFLOW)).await.is_err());
+    let mut deployment = arm_result(WORKFLOW);
+    let outputs = &mut deployment["properties"]["outputs"];
+    outputs[WORKFLOW_PRINCIPAL] = json!({"type":"String", "value":expected});
+    assert_eq!(
+        read(deployment.clone()).await.unwrap(),
+        WORKFLOW.to_ascii_lowercase()
+    );
+    deployment["properties"]["outputs"][WORKFLOW_PRINCIPAL]["value"] = json!(Uuid::nil());
+    assert!(read(deployment).await.is_err());
+}
+
+#[tokio::test]
 async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
     let fixture = Fixture::new();
     let context = fixture.persistence().context.unwrap();
@@ -507,7 +542,7 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
     let read = |account: Value, arm: Vec<u8>| async move {
         let mut replies = [account.to_string().into_bytes(), arm].into_iter();
         let mut specs = Vec::new();
-        let output = read_arm_workflow(context, &DEPLOYMENT.to_ascii_lowercase(), |spec| {
+        let output = read_arm_workflow(context, &DEPLOYMENT.to_ascii_lowercase(), None, |spec| {
             specs.push(spec);
             std::future::ready(replies.next().ok_or_else(invalid))
         })
@@ -626,6 +661,7 @@ async fn windows_cli_unsafe_name_is_rejected_before_starting_any_read() {
     let result = read_arm_workflow(
         &context,
         &id,
+        None,
         |_| -> std::future::Ready<AppResult<Vec<u8>>> {
             panic!("an unsafe Windows CLI command reached the read boundary")
         },

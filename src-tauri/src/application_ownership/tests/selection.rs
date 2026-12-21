@@ -32,13 +32,36 @@ impl Wizard {
         let mut replies = [
             json!({"subscriptionId":SUBSCRIPTION,"tenantId":TENANT,"state":"Enabled"}),
             json!({"id":self.id,"properties":{"provisioningState":"Succeeded","outputs":{
-                "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID":{"type":"String","value":self.workflow}}}}),
+                "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID":{"type":"String","value":self.workflow},
+                "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID":{"type":"String","value":PRINCIPAL.to_uppercase()}}}}),
             json!({"id":self.workflow,"principalId":PRINCIPAL}),
             json!({"basePath":format!("https://{WORKFLOW_HOST}/workflows/fixture/triggers/manual/paths/invoke")}),
         ];
         let output =
             &mut replies[1]["properties"]["outputs"]["AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID"];
         match case {
+            "archived-principal" => {
+                replies[1]["properties"]["outputs"]["AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID"]
+                    ["value"] = json!(OTHER)
+            }
+            "no-archived-principal" => {
+                replies[1]["properties"]["outputs"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID");
+            }
+            "nil-archived-principal" => {
+                replies[1]["properties"]["outputs"]["AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID"]
+                    ["value"] = json!(Uuid::nil())
+            }
+            "array-archived-principal" => {
+                replies[1]["properties"]["outputs"]["AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID"]
+                    ["value"] = json!([PRINCIPAL])
+            }
+            "wrong-archived-output-type" => {
+                replies[1]["properties"]["outputs"]["AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID"]
+                    ["type"] = json!("SecureString")
+            }
             "workflow" => output["value"] = json!(format!("{}-other", self.workflow)),
             "missing" => *output = Value::Null,
             "tenant" => replies[0]["tenantId"] = json!(OTHER),
@@ -126,6 +149,40 @@ pub(crate) async fn blocked(sessions: &GraphSessions, remaining: usize) {
         .is_err());
     wizard.empty();
     assert_eq!(wizard.replies.lock().unwrap().len(), remaining);
+    assert_eq!(wizard.durable(), original);
+}
+
+pub(crate) async fn archived_principal_required(sessions: &GraphSessions) {
+    let wizard = Wizard::new();
+    let original = wizard.durable();
+    for case in [
+        "archived-principal",
+        "no-archived-principal",
+        "nil-archived-principal",
+        "array-archived-principal",
+        "wrong-archived-output-type",
+    ] {
+        wizard.queue(case);
+        assert!(
+            wizard
+                .select(sessions, Some(wizard.id.clone()), unexpected)
+                .await
+                .is_err(),
+            "{case}"
+        );
+        // The archived deployment must agree before reading the live
+        // workflow or requesting callback metadata.
+        assert_eq!(wizard.replies.lock().unwrap().len(), 2, "{case}");
+        wizard.empty();
+        assert_eq!(wizard.durable(), original);
+    }
+    wizard.queue("ok");
+    assert!(!wizard
+        .select(sessions, Some(wizard.id.clone()), |_| false)
+        .await
+        .unwrap());
+    assert!(wizard.replies.lock().unwrap().is_empty());
+    wizard.empty();
     assert_eq!(wizard.durable(), original);
 }
 

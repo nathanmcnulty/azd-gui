@@ -2065,7 +2065,8 @@ pub(crate) mod tests {
             let replies = [
                 json!({"subscriptionId": SUBSCRIPTION, "tenantId": TENANT, "state": "Enabled"}),
                 json!({"id": id, "properties": {"provisioningState": "Succeeded", "outputs": {
-                    "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID": {"type": "String", "value": output}
+                    "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID": {"type": "String", "value": output},
+                    "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID": {"type": "String", "value": principal}
                 }}}),
                 json!({"id": workflow, "principalId": identity}),
                 json!({"basePath": format!("https://{host}/workflows/fixture/triggers/manual/paths/invoke")}),

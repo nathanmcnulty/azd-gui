@@ -145,9 +145,15 @@ The native lease is exclusive to the exact saved subscription and verified
 worker generation. It checks currentness at dispatch and again after the
 response. The worker exposes exactly four fixed HTTPS operations for the
 subscription, identified resource-group deployment, Logic workflow, and
-manual trigger callback metadata. It bounds the response and projects
-only the fields required by the verified reader. It never returns the
-callback signature or gives the renderer the authority to specify a URL.
+manual trigger callback metadata. The successful archived deployment must
+contain both `AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID` and
+`AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID` matching the saved environment.
+A missing or different archived principal blocks before the live workflow
+read, including when an older deployment names the same resource ID after
+the workflow was recreated. The current workflow principal must also match
+before the reader requests callback metadata. The worker bounds and projects
+the response. It never returns the callback signature or gives the renderer
+the authority to specify a URL.
 
 The ignored Linux x64 test
 `saved_pilot_selection_reaches_verifier_without_writes` uses only the
