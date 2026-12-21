@@ -1,3 +1,5 @@
+import type { RequirementSelection, RequirementSnapshot } from "./types";
+import { requestGraphSession } from "./bridge";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export interface ApplicationTarget {
@@ -12,6 +14,8 @@ export interface ApplicationTarget {
 }
 
 export interface ApplicationReviewContext extends ApplicationTarget {
+  /** Local observation only. Absent for ordinary profiles. */
+  reviewSignInVerified?: boolean;
   resourceGroup: string;
   contextDigest: string;
 }
@@ -73,11 +77,25 @@ export async function inspectProjectApplicationOwnershipReceipt(
   return invoke("inspect_project_application_ownership_receipt", { request, document });
 }
 
+export async function getProjectApplicationOwnershipReceipt(
+  request: ApplicationReviewRequest
+): Promise<HistoricalApplicationOwnershipReceipt | null> {
+  if (!isTauri()) throw new Error("Native ownership receipt lookup is unavailable.");
+  return invoke("get_project_application_ownership_receipt", { request });
+}
+
 export async function getProjectApplicationReviewContext(
   projectPath: string, environment: string
 ): Promise<ApplicationReviewContext> {
   if (!isTauri()) throw new Error("Native application review is unavailable.");
   return invoke("get_project_application_review_context", { projectPath, environment });
+}
+
+export async function selectProjectApplicationDeployment(
+  request: ApplicationReviewRequest
+): Promise<{ state: "cancelled" } | { state: "selected"; contextDigest: string }> {
+  if (!isTauri()) throw new Error("Native deployment selection is unavailable.");
+  return invoke("select_project_application_deployment", { request });
 }
 
 export async function verifyProjectApplication(request: ApplicationReviewRequest): Promise<ApplicationVerification> {
@@ -90,4 +108,54 @@ export async function confirmProjectApplicationReview(
 ): Promise<ApplicationReviewReceipt> {
   if (!isTauri()) throw new Error("Native review is unavailable.");
   return invoke("confirm_project_application_review", { request, verificationDigest });
+}
+
+export type ApplicationAdoptionOutcome =
+  | { outcome: "declined" | "failedBeforeCommit" | "commitUncertain" }
+  | { outcome: "ownershipRecorded"; historicalReceipt: HistoricalApplicationOwnershipReceipt; receipt: {
+      operationId: string;
+      scopeDigest: string;
+      applicationObjectId: string;
+      applicationClientId: string;
+      ownershipSource: "explicitAdoption";
+      stateSha256: string;
+    } };
+
+export async function adoptProjectApplicationOwnership(
+  request: ApplicationReviewRequest, receiptDigest: string
+): Promise<ApplicationAdoptionOutcome> {
+  if (!isTauri()) throw new Error("Native application adoption is unavailable.");
+  return invoke("adopt_project_application_ownership", { request, receiptDigest });
+}
+
+type CheckpointResult = "unchanged" | "matchesProjection";
+export interface ApplicationCheckpointInspection {
+  result: CheckpointResult;
+  bytes: number;
+  checkpointSha256: string;
+}
+
+export async function hasPendingApplicationCheckpoint(projectPath: string, environment: string): Promise<boolean> {
+  return isTauri() && invoke("has_pending_application_checkpoint", { projectPath, environment });
+}
+
+export async function inspectPendingApplicationCheckpoint(
+  projectPath: string, environment: string
+): Promise<ApplicationCheckpointInspection | null> {
+  if (!isTauri()) throw new Error("Native checkpoint inspection is unavailable.");
+  return invoke("inspect_pending_application_checkpoint", { projectPath, environment });
+}
+
+export async function resolvePendingApplicationCheckpoint(projectPath: string, environment: string): Promise<CheckpointResult | null> {
+  if (!isTauri()) throw new Error("Native checkpoint resolution is unavailable.");
+  return invoke("resolve_pending_application_checkpoint", { projectPath, environment });
+}
+
+export async function signInForApplicationReview(
+  projectPath: string, environment: string, account: string, clientId: string
+): Promise<void> {
+  if (!isTauri()) throw new Error("Native application review sign-in is unavailable.");
+  const selection: RequirementSelection = { projectPath, environment };
+  const snapshot = await invoke<RequirementSnapshot>("get_effective_requirements", { ...selection });
+  await requestGraphSession(selection, snapshot, account, clientId);
 }

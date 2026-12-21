@@ -11,7 +11,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{path::Path, sync::Mutex};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 8;
 
 fn column_exists(connection: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -73,6 +73,21 @@ fn migrate(connection: &mut Connection) -> AppResult<()> {
             context_json TEXT,
             interrupted INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS application_adoptions (
+            binding TEXT PRIMARY KEY NOT NULL,
+            operation TEXT NOT NULL,
+            before_sha256 TEXT,
+            projected_sha256 TEXT,
+            CHECK ((before_sha256 IS NULL) = (projected_sha256 IS NULL))
+        );
+        CREATE TABLE IF NOT EXISTS application_ownership_receipts (
+            record_id INTEGER PRIMARY KEY,
+            operation TEXT UNIQUE NOT NULL,
+            binding TEXT NOT NULL,
+            document TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS application_ownership_receipts_binding
+            ON application_ownership_receipts (binding, record_id);
         CREATE TABLE IF NOT EXISTS wizard_drafts (
             project_key TEXT PRIMARY KEY,
             values_json TEXT NOT NULL,
@@ -182,6 +197,15 @@ fn recover_interrupted_operations(connection: &mut Connection) -> AppResult<()> 
     Ok(())
 }
 
+// No project foreign key. Removing and re-registering a project must not
+// erase an unresolved checkpoint. Resolved operations fence stale reviews.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AdoptionStatus {
+    pub operation: String,
+    pub before: Option<String>,
+    pub projected: Option<String>,
+}
+
 pub struct Database {
     connection: Mutex<Connection>,
 }
@@ -204,6 +228,111 @@ impl Database {
         self.connection
             .lock()
             .map_err(|_| AppError::Database(rusqlite::Error::InvalidQuery))
+    }
+
+    pub(crate) fn adoption_status(&self, binding: &str) -> AppResult<Option<AdoptionStatus>> {
+        Ok(self.lock()?.query_row(
+            "SELECT operation, before_sha256, projected_sha256 FROM application_adoptions WHERE binding = ?1",
+            [binding],
+            |row| Ok(AdoptionStatus {
+                operation: row.get(0)?,
+                before: row.get(1)?,
+                projected: row.get(2)?,
+            }),
+        ).optional()?)
+    }
+
+    pub(crate) fn latest_application_ownership_receipt(
+        &self,
+        binding: &str,
+    ) -> AppResult<Option<String>> {
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT document FROM application_ownership_receipts
+             WHERE binding=?1 ORDER BY record_id DESC LIMIT 1",
+                [binding],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn complete_adoption(
+        &self,
+        binding: &str,
+        operation: &str,
+        document: &str,
+    ) -> AppResult<bool> {
+        let mut connection = self.lock()?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        let tx = connection.transaction()?;
+        let resolved = tx.execute(
+            "UPDATE application_adoptions SET before_sha256=NULL, projected_sha256=NULL
+             WHERE binding=?1 AND operation=?2 AND before_sha256 IS NOT NULL",
+            params![binding, operation],
+        )?;
+        if resolved != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO application_ownership_receipts (operation, binding, document)
+             VALUES (?1, ?2, ?3)",
+            params![operation, binding, document],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_adoption(
+        &self,
+        binding: &str,
+        previous: Option<&str>,
+        operation: &str,
+        before: &str,
+        projected: &str,
+    ) -> AppResult<bool> {
+        let connection = self.lock()?;
+        // Commit the intent to the WAL before entering the synchronous host.
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        let changed = match previous {
+            None => connection.execute(
+                "INSERT INTO application_adoptions (binding, operation, before_sha256, projected_sha256)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(binding) DO NOTHING",
+                params![binding,operation,before,projected],
+            )?,
+            Some(old) => connection.execute(
+                "UPDATE application_adoptions SET operation=?2, before_sha256=?3, projected_sha256=?4
+                 WHERE binding=?1 AND operation=?5 AND before_sha256 IS NULL",
+                params![binding,operation,before,projected,old],
+            )?,
+        };
+        Ok(changed == 1)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn resolve_adoption(&self, binding: &str, operation: &str) -> AppResult<bool> {
+        Ok(self.lock()?.execute(
+            "UPDATE application_adoptions SET before_sha256=NULL, projected_sha256=NULL
+             WHERE binding=?1 AND operation=?2 AND before_sha256 IS NOT NULL",
+            params![binding, operation],
+        )? == 1)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn resolve_inspected_adoption(
+        &self,
+        binding: &str,
+        operation: &str,
+        before: &str,
+        projected: &str,
+    ) -> AppResult<bool> {
+        Ok(self.lock()?.execute(
+            "UPDATE application_adoptions SET before_sha256=NULL, projected_sha256=NULL
+             WHERE binding=?1 AND operation=?2 AND before_sha256=?3 AND projected_sha256=?4",
+            params![binding, operation, before, projected],
+        )? == 1)
     }
 
     pub fn projects(&self) -> AppResult<Vec<ProjectSummary>> {

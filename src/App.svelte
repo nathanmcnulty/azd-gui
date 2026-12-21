@@ -201,7 +201,7 @@
       verifiedConnectionTargetKey = "";
     }
     data = { ...data, connections: data.connections.map((connection) => connection.id === "graphPowerShell" ? { ...connection, grantedScopes: [] } : connection) };
-    graphSessionDisposal = graphSessionDisposal.then(disposeGraphSession).catch(() => {});
+    graphSessionDisposal = graphSessionDisposal.then(disposeGraphSession).catch(() => {}).finally(reviewSessionChanged);
   }
   let requirementReview: Awaited<ReturnType<typeof reviewWizardRequirements>> | null = null;
   let selectedInspection: TemplateInspection | null = null;
@@ -253,6 +253,10 @@
   let nativePimTemplateAbsent = false;
   let verificationRefresh = 0;
   let applicationOwnershipRefresh = 0;
+  // The generic connection list may be byte-identical after a refresh.
+  // Invalidate only the saved-review panel, which queries its own native context.
+  let reviewSessionRevision = 0;
+  function reviewSessionChanged() { reviewSessionRevision += 1; }
   let projectTab: "overview" | "environments" | "operations" | "resources" = "overview";
   let projectState: AzdProjectState | null = null;
   let projectEnvironments: ProjectEnvironment[] = [];
@@ -1263,6 +1267,8 @@
       if (request !== connectionCheckRequest || session !== wizardSession) return;
       data = { ...data, connections: currentConnections.map((connection) => ({ ...connection, state: "unknown" })) };
       addSystemLog(`Connection check failed: ${String(error)}`, "error");
+    } finally {
+      if (request === connectionCheckRequest && session === wizardSession) reviewSessionChanged();
     }
   }
 
@@ -1309,7 +1315,12 @@
         await refreshTargetConnections(target);
       } catch (error) {
         if (epoch === graphSessionEpoch && session === wizardSession) addSystemLog(`Owned Graph session failed: ${String(error)}`, "error");
-      } finally { if (epoch === graphSessionEpoch) graphSessionOpening = false; }
+      } finally {
+        if (epoch === graphSessionEpoch) {
+          graphSessionOpening = false;
+          reviewSessionChanged();
+        }
+      }
       return;
     }
     const session = wizardSession;
@@ -1421,6 +1432,13 @@
       addSystemLog("Validated template manifest and pinned source revision.", "success");
       addSystemLog("Checked required tools, connection state, and environment inputs.", "success");
       const projectPath = await materializeProject();
+      if (!isCurrent()) return;
+      if (selectedEntry?.id === "pim-application-adoption") {
+        const project = data.projects.find((entry) => entry.path === projectPath);
+        if (!project) throw new Error("The prepared review project is unavailable.");
+        await openProjectWorkspace(project);
+        return;
+      }
       addSystemLog(
         "Starting azd provision --preview --no-prompt. Pinned template hooks may modify local or cloud state.",
         "warning"
@@ -1678,6 +1696,7 @@
   }
 
   async function runDeployment(action: "up" | "provision" | "deploy" = "up") {
+    if (selectedEntry?.id === "pim-application-adoption") return;
     if (!selectedEntry || activeOperationId || preflightStarting || operationState === "running") return;
     if (!hookExecutionAccepted) {
       addSystemLog("Review and approve pinned template code execution before deployment.", "error");
@@ -2353,6 +2372,7 @@
   }
 
   function isPimProject(project: ProjectSummary, template: ProjectTemplateSnapshot | null = null) {
+    if (project.templateId === "pim-application-adoption" || template?.entry.manifest?.applicationOwnership?.enabledBy) return false;
     return project.templateId === "pim-pilot" ||
       template?.entry.repository.replace(/\.git$|\/$/g, "") === "https://github.com/nathanmcnulty/azd-pim";
   }
@@ -2365,6 +2385,7 @@
     projectOperationHistory = [event.detail, ...projectOperationHistory.filter(item => item.operationId !== event.detail.operationId)];
   }
   function pilotEnvironment(event: CustomEvent<{ projectPath: string; environment: string }>) {
+    reviewSessionChanged();
     data = { ...data, projects: data.projects.map(p => p.path === event.detail.projectPath ? { ...p, environment: event.detail.environment } : p) };
     if (selectedProject?.path === event.detail.projectPath) selectedProject = { ...selectedProject, environment: event.detail.environment };
   }
@@ -2586,6 +2607,10 @@
     if (!selectedProject || activeOperationId) return;
     const project = { ...selectedProject };
     if (!canLeaveProjectEdits()) return;
+    if (action !== "refresh" && selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) {
+      addSystemLog("The saved application ownership project supports review and local checkpoint adoption.", "warning");
+      return;
+    }
     if (action !== "refresh" && projectRequiresInteractiveTerminal) {
       projectTab = "overview";
       addSystemLog("This template requires an interactive terminal. Open the project terminal to run azd.", "warning");
@@ -3300,12 +3325,12 @@
               <div class="preflight-ring">
                 {#if preflightRan}<Icon name="check" size={34} />{:else}<Icon name="cloud" size={34} />{/if}
               </div>
-              <h2>{requiresInteractiveTerminal ? "Prepare for interactive terminal" : preflightRan ? "Preview completed" : "Run checks and template preview"}</h2>
-              <p>{requiresInteractiveTerminal ? "Permission checks remain read-only. Prepare the approved project, then finish its prompts in an external terminal." : preflightRan ? "Manifest, tools, connections, environment inputs, and infrastructure preview completed. Review Output for hook-driven changes." : "Permission checks are read-only. Project initialization and azd preview can execute pinned template hooks that modify local or cloud state."}</p>
+              <h2>{selectedEntry.id === "pim-application-adoption" ? "Prepare application review" : requiresInteractiveTerminal ? "Prepare for interactive terminal" : preflightRan ? "Preview completed" : "Run checks and template preview"}</h2>
+              <p>{selectedEntry.id === "pim-application-adoption" ? "Prepare the local review project, then enable review in its saved environment." : requiresInteractiveTerminal ? "Permission checks remain read-only. Prepare the approved project, then finish its prompts in an external terminal." : preflightRan ? "Manifest, tools, connections, environment inputs, and infrastructure preview completed. Review Output for hook-driven changes." : "Permission checks are read-only. Project initialization and azd preview can execute pinned template hooks that modify local or cloud state."}</p>
               {#if requiresInteractiveTerminal}
                 <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0 || terminalOpening || interactivePreparing || Boolean(activeOperationId) || regionalRetryBlocked} on:click={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
               {:else}
-                <button class="primary large" on:click={runPreflight} disabled={wizardAcknowledgementIssues.length > 0 || preflightStarting || operationState === "running" || Boolean(activeOperationId)}><Icon name="play" size={16} /> {permissionChecksRunning ? "Checking access…" : preflightRan ? "Run again" : "Run checks and preview"}</button>
+                <button class="primary large" on:click={runPreflight} disabled={wizardAcknowledgementIssues.length > 0 || preflightStarting || operationState === "running" || Boolean(activeOperationId)}><Icon name="play" size={16} /> {permissionChecksRunning ? "Checking access…" : selectedEntry.id === "pim-application-adoption" ? "Prepare and open review" : preflightRan ? "Run again" : "Run checks and preview"}</button>
               {/if}
             </div>
             <div class="check-grid">
@@ -3556,10 +3581,10 @@
           <section class="workspace-panel"><h2>Source</h2><p>Supported native PIM engine · https://github.com/nathanmcnulty/azd-pim</p><code>{selectedProject.revision}</code><p>Local project: {selectedProject.path}. Reports and checkpoints remain private in this workspace.</p></section>
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry ?? nativeProjectEntry} />
           {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
-            <ProjectApplicationOwnership projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
-              sourceContractDigest={selectedProjectTemplate.digest} context={data.connections} />
+            <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
+              sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} sessionRevision={reviewSessionRevision} />
           {/if}
-          {#key selectedProject.path}<PimPlan projects={data.projects} {selectedProject} sourceContext={selectedProjectTemplate?.digest} on:registered={registeredPilot} on:environment={pilotEnvironment} />{/key}
+          {#key selectedProject.path}<PimPlan on:graphSessionChanged={reviewSessionChanged} projects={data.projects} {selectedProject} sourceContext={selectedProjectTemplate?.digest} on:registered={registeredPilot} on:environment={pilotEnvironment} />{/key}
         {:else if selectedProject}
           <div class="project-workspace-header">
             <button class="text-button back-link" on:click={closeProjectWorkspace}>‹ All projects</button>
@@ -3572,7 +3597,7 @@
               <div class="project-actions">
                 <button class="secondary" disabled={terminalOpening || Boolean(activeOperationId)} on:click={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Terminal</button>
                 <button class="secondary" on:click={() => runProjectAction("refresh")}><Icon name="refresh" size={15} /> Refresh</button>
-                <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} on:click={() => runProjectAction("down")}>Down</button>
+                <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || Boolean(selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} on:click={() => runProjectAction("down")}>Down</button>
               </div>
             </div>
           </div>
@@ -3601,8 +3626,8 @@
                 <ProjectVerification project={selectedProject} verificationContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate.digest]} on:finished={verificationFinished} />
               {/if}
               {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
-                <ProjectApplicationOwnership projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
-                  sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]}
+                <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
+                  sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} sessionRevision={reviewSessionRevision}
                   inputsSaved={!environmentConfigurationDirty.length && !environmentConfigurationBusy && !environmentBusy} />
               {/if}
               <ProjectValidationReport project={selectedProject} reportContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate?.digest, verificationRefresh]} />

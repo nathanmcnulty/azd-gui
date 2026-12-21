@@ -38,11 +38,18 @@ Initial actual grants may exceed requested grants; the interface displays the
 actual returned set. Reducing requirements or disposing a session does not revoke
 consent already held by the account/application.
 
-The same returned access token is used only inside managed code for that read's
-Authorization header. HTTP redirects are disabled and no application retry is
-installed. Only whitelisted account/tenant/client/resource/grant metadata crosses
-the worker protocol. Tokens, authentication results, response bodies and raw SDK
-errors are excluded from PowerShell output, Rust, the renderer and persistence.
+The returned access token stays inside managed code. HTTP redirects are
+disabled and application reads do not retry. A successful general-purpose
+probe can also hold its credential for the exact-ID application read when
+the binding explicitly requested Application.Read.All. That read checks the
+held result before and after one GET, makes no token acquisition or refresh,
+and uses the latest successful probe result. Closing the worker drops it.
+
+Ordinary verification returns only allowlisted identity and grant metadata.
+The internal application read can carry a bounded successful response for
+native validation. It does not return raw provider data to the renderer or
+persist it. The protocol never emits tokens, authentication results or raw
+SDK errors.
 
 The fixed read registry is:
 

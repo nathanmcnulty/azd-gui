@@ -282,6 +282,9 @@ fn require_manifest_digest(bytes: &[u8], expected_digest: &str) -> AppResult<()>
 fn manifest_json(path: &str) -> AppResult<&'static str> {
     match path.replace('\\', "/").as_str() {
         "manifests/pim-pilot.json" => Ok(PIM_PILOT_MANIFEST),
+        "manifests/pim-application-adoption.json" => Ok(include_str!(
+            "../../catalog/manifests/pim-application-adoption.json"
+        )),
         "manifests/myworkid.json" => Ok(MYWORKID_MANIFEST),
         "manifests/deployment-check.json" => Ok(DEPLOYMENT_CHECK_MANIFEST),
         "manifests/maester-automation.json" => Ok(MAESTER_MANIFEST),
