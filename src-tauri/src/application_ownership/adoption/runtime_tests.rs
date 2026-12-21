@@ -1,6 +1,19 @@
 use super::*;
 use std::os::unix::fs::symlink;
 
+#[test]
+#[ignore = "requires private root-owned or operator-owned path ancestors"]
+fn missing_installed_runtime_does_not_leave_scratch() {
+    let root = tempfile::tempdir().unwrap();
+    let installation = root.path().join("install");
+    let app_data = root.path().join("app-data");
+    fs::create_dir(&installation).unwrap();
+    fs::create_dir(&app_data).unwrap();
+    assert!(Directory::open(app_data.clone(), false).is_some());
+    assert!(Runtime::enroll(&installation, &app_data).is_none());
+    assert!(fs::read_dir(&app_data).unwrap().next().is_none());
+}
+
 // Small inert byte fixture. Only validate identities, never execute it.
 #[test]
 #[ignore = "requires a private, non-shared Linux temp root"]

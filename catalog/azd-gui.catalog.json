@@ -66,6 +66,22 @@
         "windows"
       ],
       "manifest": "manifests/pim-pilot.json"
+    },
+    {
+      "id": "pim-application-adoption",
+      "title": "Existing PIM application ownership",
+      "summary": "Verify an existing deployment and review an application ownership checkpoint.",
+      "description": "Uses the saved project and a delegated Graph and ARM session. The native approval records only local ownership.",
+      "repository": "https://github.com/nathanmcnulty/azd-pim",
+      "commit": "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50",
+      "tags": [
+        "Identity",
+        "PIM"
+      ],
+      "platforms": [
+        "linux"
+      ],
+      "manifest": "manifests/pim-application-adoption.json"
     }
   ]
 }

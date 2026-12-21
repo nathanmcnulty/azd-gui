@@ -768,9 +768,62 @@ impl PriorTarget {
         }
         #[cfg(not(test))]
         {
-            // Never fall through to the generic PATH-based lifecycle runner.
-            let _ = spec;
-            Err(invalid())
+            let sub = self
+                .context
+                .subscription_id
+                .as_deref()
+                .ok_or_else(invalid)?;
+            let group = self.context.resource_group.as_deref().ok_or_else(invalid)?;
+            let deployment = scoped_deployment_id(_deployment, &self.context)?;
+            let deployment_name = deployment.rsplit('/').next().ok_or_else(invalid)?;
+            let workflow_name = self.workflow_id.rsplit('/').next().ok_or_else(invalid)?;
+            let prefix = "https://management.azure.com";
+            let candidates = [
+                (
+                    "subscription",
+                    "GET",
+                    format!("{prefix}/subscriptions/{sub}?api-version=2022-12-01"),
+                ),
+                (
+                    "deployment",
+                    "GET",
+                    format!("{prefix}{deployment}?api-version=2025-04-01"),
+                ),
+                (
+                    "workflow",
+                    "GET",
+                    format!("{prefix}{}?api-version=2019-05-01", self.workflow_id),
+                ),
+                (
+                    "callback",
+                    "POST",
+                    format!(
+                        "{prefix}{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
+                        self.workflow_id
+                    ),
+                ),
+            ];
+            let (operation, _, _) = candidates
+                .iter()
+                .find(|(_, method, url)| {
+                    matches!(spec.executable, Executable::AzureCli)
+                        && spec.args.get(2).is_some_and(|value| value == method)
+                        && spec.args.get(4) == Some(url)
+                        && spec.args.get(6).is_some_and(|value| value == sub)
+                })
+                .ok_or_else(invalid)?;
+            self.arm
+                .read(
+                    serde_json::json!({
+                        "subscription": sub,
+                        "group": group,
+                        "deployment": deployment_name,
+                        "workflow": workflow_name,
+                        "operation": operation,
+                    }),
+                    current,
+                )
+                .await
         }
     }
 

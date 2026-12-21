@@ -72,7 +72,7 @@ internal sealed class MsalSession : IMsalSession
         application.AcquireTokenSilent(scopes, account).WithForceRefresh(true).ExecuteAsync(cancellation);
 }
 
-public sealed class OwnedGraphSession : IDisposable
+public sealed partial class OwnedGraphSession : IDisposable
 {
     private readonly SessionOptions options;
     private readonly IMsalSession credential;
@@ -538,6 +538,7 @@ public sealed class OwnedGraphSession : IDisposable
         if (disposed) return;
         disposed = true;
         applicationReadCredential = null;
+        armReadCredential = null;
         lifetime.Cancel(); http.Dispose(); lifetime.Dispose();
         account = null; principal = null; approvedGrants = null; // Retain only whitelist identity/counter evidence for the terminal receipt.
         pimContinuations.Clear();

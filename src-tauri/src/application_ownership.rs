@@ -1,5 +1,5 @@
 //! Local review boundary for the registered application verifier.
-//! Production transport stays unavailable until a separately qualified provider is installed.
+//! Adoption requires a separately enrolled runtime and an owned delegated session.
 use crate::{
     error::{AppError, AppResult},
     models::{ConfigurationField, TemplateManifest},
@@ -15,7 +15,6 @@ use std::{
 };
 use uuid::Uuid;
 
-// No IPC command or production checkpoint transport is registered.
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 pub(crate) mod adoption;
@@ -1367,6 +1366,41 @@ pub(crate) async fn confirm_project_application_review(
     verification_digest: String,
 ) -> AppResult<Value> {
     confirm_and_hold(&state, &request, &verification_digest).await
+}
+
+#[tauri::command]
+pub(crate) async fn adopt_project_application_ownership(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    request: ReviewRequest,
+    receipt_digest: String,
+) -> AppResult<Value> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+    {
+        let host = app.clone();
+        let unavailable = || invalid("The reviewed application adoption runtime is unavailable.");
+        let provision =
+            tauri::async_runtime::spawn_blocking(move || adoption::Provision::enroll(&host))
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(unavailable)?;
+        let outcome = adoption::adopt_existing_application(
+            &app,
+            state.inner(),
+            &request,
+            &receipt_digest,
+            Some(provision),
+        )
+        .await;
+        Ok(serde_json::to_value(outcome)?)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", not(test))))]
+    {
+        let _ = (app, state, request, receipt_digest);
+        Err(invalid(
+            "The reviewed application adoption runtime is unavailable.",
+        ))
+    }
 }
 
 async fn verify_registered(

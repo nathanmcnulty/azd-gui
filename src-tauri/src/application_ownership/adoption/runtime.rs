@@ -1,10 +1,12 @@
-//! Linux x64 only. No production issuer. An installer must independently
+//! Linux x64 only. An installer must independently
 //! admit the exact Core 7.6 distribution, immutable for the lifetime of
 //! this lease, and reserve scratch exclusively for the host. Identity
 //! checks detect drift; they cannot sandbox a hostile same-uid installer.
 use super::*;
 use std::{collections::BTreeMap, os::fd::AsRawFd};
 
+const DISTRIBUTION_SHA256: &str =
+    "f276b24e7114d2d30f0db09a1940d494bb377adc7e2a8591218f8b68b2089688";
 const BOOTSTRAP_SHA256: &str = "ce08514d6f9c3a55d250bd6f7228bc1a882842ab0bc0288f2ffe5e4d53a13ac1";
 
 // Intentionally sealed. Neither renderer data nor local discovery can
@@ -110,9 +112,26 @@ pub(super) struct Runtime {
     exe: fs::File,
     inventory: Inventory,
     measurements: [String; RUNTIME_FILES.len()],
+    _scratch_dir: Option<tempfile::TempDir>,
 }
 
 impl Runtime {
+    pub(super) fn enroll(installation: &Path, app_data: &Path) -> Option<Arc<Self>> {
+        Directory::open(app_data.to_owned(), false)?;
+        let scratch = tempfile::Builder::new()
+            .prefix("application-adoption-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(app_data)
+            .ok()?;
+        let mut runtime = Self::validate(Admission {
+            executable: installation.join("powershell-7.6.6/pwsh"),
+            distribution_sha256: DISTRIBUTION_SHA256.into(),
+            scratch: scratch.path().to_owned(),
+        })?;
+        runtime._scratch_dir = Some(scratch);
+        Some(Arc::new(runtime))
+    }
+
     fn validate(admission: Admission) -> Option<Self> {
         let Admission {
             executable,
@@ -160,6 +179,7 @@ impl Runtime {
             exe,
             inventory: files,
             measurements,
+            _scratch_dir: None,
         };
         result.check()?;
         Some(result)
@@ -250,8 +270,7 @@ pub(super) fn fixture() -> Arc<Runtime> {
                         .into(),
                     scratch: std::env::var_os("AZD_GUI_TEST_SCRATCH").unwrap().into(),
                     // Offline Linux x64 fixture only, 7.6.6, 580 files.
-                    distribution_sha256:
-                        "f276b24e7114d2d30f0db09a1940d494bb377adc7e2a8591218f8b68b2089688".into(),
+                    distribution_sha256: DISTRIBUTION_SHA256.into(),
                 })
                 .expect("independently pinned private test runtime"),
             )

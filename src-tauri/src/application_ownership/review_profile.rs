@@ -1,5 +1,5 @@
 //! The review namespace is disjoint from both legacy PIM migration and
-//! the process-only native approval inputs. No production entry is installed.
+//! the process-only native approval inputs.
 use super::*;
 use crate::models::ProjectTemplateSnapshot;
 use std::collections::HashMap;
@@ -7,6 +7,8 @@ use std::collections::HashMap;
 pub(crate) const SWITCH: &str = "AZD_GUI_PIM_REVIEW_ENABLED";
 const OBJECT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_OBJECT_ID";
 const CLIENT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID";
+const PRODUCTION_PROFILE: &str = "pim-application-adoption";
+const PRODUCTION_REVISION: &str = "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50";
 const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
 // Synthetic saved-review contract identity. The independent checkpoint and
 // deployment packages have their own shipping byte pins. Do not use a
@@ -97,6 +99,7 @@ pub(crate) fn validate(m: &TemplateManifest) -> AppResult<()> {
 // dropping enabledBy and swapping in the lifecycle selector names.
 pub(crate) fn requires_review(s: &ProjectTemplateSnapshot) -> bool {
     applies(s)
+        || s.entry.id == PRODUCTION_PROFILE
         || (s.entry.repository == REPOSITORY
             && s.entry.commit == REVISION
             && s.entry
@@ -113,7 +116,9 @@ pub(super) fn catalog(s: &ProjectTemplateSnapshot) -> AppResult<()> {
     #[cfg(not(test))]
     let entry = crate::catalog::entry_by_id(&s.entry.id)?;
     #[cfg(test)]
-    let entry = if applies(s) {
+    let entry = if s.entry.id == PRODUCTION_PROFILE {
+        crate::catalog::entry_by_id(&s.entry.id)?
+    } else if applies(s) {
         fixture().entry
     } else {
         super::tests::selector_contract().entry
@@ -123,7 +128,12 @@ pub(super) fn catalog(s: &ProjectTemplateSnapshot) -> AppResult<()> {
         || ProjectTemplateSnapshot::new(entry)?.digest != s.digest
         || (applies(s)
             && (s.entry.repository != REPOSITORY
-                || s.entry.commit != REVISION
+                || s.entry.commit
+                    != if s.entry.id == PRODUCTION_PROFILE {
+                        PRODUCTION_REVISION
+                    } else {
+                        REVISION
+                    }
                 || s.entry.subdirectory.is_some()))
     {
         return Err(denied());

@@ -36,6 +36,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
     private IAccount? selected;
     private string? lastToken;
     private string? lastProbeToken;
+    private string? lastArmToken;
     private int tokenGeneration;
     private string ReviewId => Control.Mode == "otherReviewUser"
         ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : "abababab-abab-4bab-8bab-abababababab";
@@ -66,8 +67,19 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
 
     public Task<AuthenticationResult> RefreshAsync(string[] scopes, IAccount account, CancellationToken cancellation)
     {
-        ValidateRequest(scopes);
         if (!ReferenceEquals(account, selected)) throw new InvalidOperationException("Selected account instance replaced.");
+        if (options.SavedReview && scopes.SequenceEqual(new[] {"https://management.azure.com/user_impersonation"}))
+        {
+            var mode = Control.Mode;
+            if (mode == "armConsentRequired") throw new MsalUiRequiredException("offline", "Consent required.");
+            lastArmToken = "offline-arm-token-" + owner;
+            return Task.FromResult(new AuthenticationResult(lastArmToken, false,
+                mode == "armForeignSubject" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : ReviewId,
+                DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow.AddMinutes(10), options.TenantId,
+                selected!, "", mode == "armForeignScope" ? ["User.Read"] : ["user_impersonation"],
+                Guid.NewGuid(), null!, "Bearer"));
+        }
+        ValidateRequest(scopes);
         if (Control.Mode is "silentRequired" or "missing") throw new MsalUiRequiredException("offline", "No silent credential; no interactive fallback.");
         return Task.FromResult(Result());
     }
@@ -95,6 +107,16 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
         var control = Control;
+        if (request.RequestUri?.Host == "management.azure.com")
+        {
+            if (lastArmToken is null || request.Headers.Authorization?.Parameter != lastArmToken)
+                throw new InvalidOperationException("Expected the independent ARM credential.");
+            var uri = request.RequestUri;
+            Log(new { kind = "arm-read", method = request.Method.Method, path = uri.AbsolutePath, query = uri.Query });
+            return new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent(File.ReadAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "arm.json")))
+            };
+        }
         if (request.RequestUri?.AbsolutePath.StartsWith("/v1.0/applications/", StringComparison.Ordinal) == true)
         {
             if (request.Method != HttpMethod.Get || request.Content is not null || request.Headers.Authorization?.Scheme != "Bearer" ||

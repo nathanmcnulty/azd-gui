@@ -863,6 +863,11 @@ fn ensure_project_lifecycle_route(
     snapshot: &ProjectTemplateSnapshot,
 ) -> AppResult<()> {
     if matches!(action, "preview" | "up" | "provision" | "deploy" | "down")
+        && application_ownership::review_profile::requires_review(snapshot)
+    {
+        return Err(AppError::Invalid("The application ownership profile supports existing deployment review and local checkpoint adoption only.".into()));
+    }
+    if matches!(action, "preview" | "up" | "provision" | "deploy" | "down")
         && snapshot
             .entry
             .manifest
@@ -1414,8 +1419,13 @@ async fn request_graph_session(
     let binding = graph_session::GraphBinding::from_requirements(&snapshot, account, client_id)?;
     let ticket = state.graph_sessions.begin(&binding)?;
     state.execution_approvals.clear()?;
+    let arm_notice = if graph_session::GraphWorker::saved_review(&snapshot) {
+        "\n\nPrior-deployment selection can also use existing delegated Azure Resource Manager user_impersonation permission for the same account. It uses silent acquisition only."
+    } else {
+        ""
+    };
     let approved=app.dialog().message(format!(
-        "Approve Graph sign-in in one owned PowerShell session.\n\nAccount: {}\nTenant: {}\nClient: {}\nResource: {}\nRequested delegated scopes: {}\nRead probe: {}\nRequirement snapshot: {}\n\nNo tokens are exported. Separate azd hooks cannot use this session's evidence. Do not accept unexpected consent or alternate authentication flows.",
+        "Approve Graph sign-in in one owned PowerShell session.\n\nAccount: {}\nTenant: {}\nClient: {}\nResource: {}\nRequested delegated scopes: {}\nRead probe: {}\nRequirement snapshot: {}\n\nNo tokens are exported. Separate azd hooks cannot use this session's evidence. Do not accept unexpected consent or alternate authentication flows.{arm_notice}",
         binding.account,binding.tenant_id,binding.client_id,binding.resource,binding.scopes.join(", "),binding.probe_uri,binding.requirements_digest))
         .title("Confirm exact Graph session sign-in").kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("Sign in to owned session".into(),"Cancel".into())).blocking_show();
@@ -3354,6 +3364,7 @@ pub fn run() {
             application_ownership::select_project_application_deployment,
             application_ownership::verify_project_application_ownership,
             application_ownership::confirm_project_application_review,
+            application_ownership::adopt_project_application_ownership,
             application_ownership::inspect_project_application_ownership_receipt,
             cancel_operation,
             open_external_terminal,

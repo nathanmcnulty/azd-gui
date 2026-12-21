@@ -2,7 +2,7 @@
   import { onDestroy } from "svelte";
   import {
     getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication, confirmProjectApplicationReview,
-    inspectProjectApplicationOwnershipReceipt,
+    adoptProjectApplicationOwnership, inspectProjectApplicationOwnershipReceipt,
     type ApplicationTarget, type ApplicationReviewContext, type ApplicationVerification, type ApplicationReviewReceipt,
     type HistoricalApplicationOwnershipReceipt
   } from "../lib/application-ownership";
@@ -169,6 +169,37 @@
       if (current === generation) busy = false;
     }
   }
+  async function adopt() {
+    if (!target || !inputsSaved || busy || !receipt || !requiresEnabledContext) return;
+    const displayed = target;
+    const approvedReview = receipt;
+    const current = ++generation;
+    busy = true;
+    try {
+      const next = await adoptProjectApplicationOwnership(
+        { projectPath, environment, contextDigest: displayed.contextDigest }, approvedReview.receiptDigest
+      );
+      if (current !== generation) return;
+      receipt = null;
+      if (next.outcome === "ownershipRecorded") {
+        status = "Explicit ownership was recorded in the local PIM checkpoint.";
+      } else if (next.outcome === "commitUncertain") {
+        status = "The checkpoint outcome is uncertain. Inspect the saved checkpoint before any new adoption attempt.";
+      } else if (next.outcome === "declined") {
+        status = "The native adoption decision was declined. Verify again to start a new review.";
+      } else {
+        status = "Application ownership could not be recorded. Verify the target again.";
+      }
+    } catch {
+      if (current === generation) {
+        receipt = null;
+        status = "The reviewed adoption runtime or session is unavailable. Verify the target again.";
+      }
+    } finally {
+      if (current === generation) busy = false;
+    }
+  }
+
   async function inspectReceipt(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -259,6 +290,9 @@
   {/if}
   {#if receipt}
     <details><summary>Review receipt</summary><pre>{JSON.stringify(receipt, null, 2)}</pre></details>
+    {#if requiresEnabledContext}
+      <button class="secondary" disabled={!inputsSaved || busy} on:click={adopt}>Request ownership adoption</button>
+    {/if}
   {/if}
   {#if target}
     <details>

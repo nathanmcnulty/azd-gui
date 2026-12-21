@@ -49,9 +49,17 @@ impl Provision {
         })
     }
 
+    #[cfg(not(test))]
+    pub(crate) fn enroll(app: &tauri::AppHandle) -> Option<Self> {
+        use tauri::Manager;
+        let installation = app.path().resource_dir().ok()?.join("application-adoption");
+        let app_data = app.path().app_data_dir().ok()?;
+        let runtime = runtime::Runtime::enroll(&installation, &app_data)?;
+        Self::from_reviewed_package(runtime, &installation.join("producer"))
+    }
+
     // The host supplies a validated runtime and an independently staged
     // package directory. Keep only the bounded, pinned bytes after admission.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn from_reviewed_package(runtime: Arc<runtime::Runtime>, package: &Path) -> Option<Self> {
         let package = Root::open(package).ok()?;
         let assets: Vec<_> = ASSETS

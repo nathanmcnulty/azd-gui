@@ -236,6 +236,8 @@ struct Reply {
     #[serde(default)]
     application_read: Option<ApplicationReadReply>,
     #[serde(default)]
+    arm_read: Option<String>,
+    #[serde(default)]
     error_code: Option<String>,
 }
 
@@ -311,6 +313,8 @@ pub struct GraphWorker {
     cancel: watch::Sender<bool>,
     observed: Mutex<Option<ContextEvidence>>,
     request_state: AtomicU8,
+    #[cfg(not(test))]
+    arm_lease: Mutex<Option<Uuid>>,
 }
 
 impl GraphWorker {
@@ -332,7 +336,7 @@ impl GraphWorker {
         Self::spawn_scoped(binding, None, Some(snapshot)).await
     }
 
-    fn saved_review(snapshot: &RequirementSnapshot) -> bool {
+    pub(crate) fn saved_review(snapshot: &RequirementSnapshot) -> bool {
         snapshot
             .requirements
             .controller_values
@@ -424,6 +428,8 @@ impl GraphWorker {
             cancel,
             observed: Mutex::new(None),
             request_state: AtomicU8::new(0),
+            #[cfg(not(test))]
+            arm_lease: Mutex::new(None),
         });
         worker.request("initialize", false).await?;
         Ok(worker)
@@ -673,6 +679,7 @@ impl GraphWorker {
         }
         if !reply.ok {
             let message = match reply.error_code.as_deref() {
+                Some("ArmReviewUnavailable") => "The selected Graph session could not provide a matching, already-authorized ARM read.",
                 Some("ApplicationReadRejected") => "The owned application lookup was rejected or did not complete.",
                 Some("ApplicationReadUnavailable") => "The owned session cannot provide an existing application-read credential without refresh.",
                 Some("GraphReadDenied") => "Graph read denied; stop and review the existing account's access. No permissions were changed.",
@@ -704,6 +711,14 @@ impl GraphWorker {
                 _ => "Graph worker rejected the operation; session discarded.",
             };
             return Err(invalid(message));
+        }
+        if reply.arm_read.is_some() != (action == "priorArmRead")
+            || reply
+                .arm_read
+                .as_ref()
+                .is_some_and(|body| body.len() > 8 * 1024)
+        {
+            return Err(invalid("Unexpected ARM read reply."));
         }
         if reply.application_read.is_some() != (action == "applicationRead")
             || reply.application_read.as_ref().is_some_and(|application| {
@@ -946,11 +961,12 @@ impl Registry {
 
 /// Snapshot of an already approved worker for a native selector. It cannot
 /// substitute for the lease returned by a successful application read.
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub(crate) struct ApplicationWorker {
-    #[cfg(test)]
     registry: Weak<Mutex<Registry>>,
     generation: Uuid,
+    #[cfg(not(test))]
+    pub(crate) subscription: Option<String>,
     worker: Weak<GraphWorker>,
     pub(crate) binding: GraphBinding,
     pub(crate) operator: String,
@@ -974,7 +990,6 @@ impl ApplicationWorker {
         self.worker.upgrade().is_some_and(|w| w.saved_review)
     }
 
-    #[cfg(test)]
     pub(crate) fn while_arm_user<T>(
         &self,
         tenant: &str,
@@ -1022,6 +1037,101 @@ impl ApplicationWorker {
 
     pub(crate) fn current(&self, sessions: &GraphSessions) -> bool {
         self.while_current(sessions, || ()).is_some()
+    }
+}
+
+/// Exclusive ARM capability tied to the Graph worker that admitted it.
+#[cfg(not(test))]
+pub(crate) struct PriorArmSession {
+    selection: ApplicationWorker,
+    worker: Arc<GraphWorker>,
+    id: Uuid,
+    subject: String,
+}
+
+#[cfg(not(test))]
+impl PriorArmSession {
+    pub(crate) fn enroll(selection: &ApplicationWorker, tenant: &str) -> Option<Self> {
+        let worker = selection.worker.upgrade()?;
+        let evidence = worker.process_evidence().ok()?;
+        let subject = evidence.context.review_subject?.0;
+        let id = Uuid::new_v4();
+        selection.while_arm_user(tenant, &selection.binding.account, &subject, || {
+            let mut active = worker.arm_lease.try_lock().ok()?;
+            if active.is_some() {
+                return None;
+            }
+            *active = Some(id);
+            Some(())
+        })??;
+        Some(Self {
+            selection: selection.clone(),
+            worker,
+            subject,
+            id,
+        })
+    }
+
+    // The adoption caller may already hold the Graph registry. Only hold
+    // the lease here. Revocation marks the owned worker cancelled.
+    pub(crate) fn guard<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let slot = self.worker.arm_lease.try_lock().ok()?;
+        if *slot != Some(self.id)
+            || *self.worker.cancel.borrow()
+            || self.worker.created.elapsed() >= SESSION_LIFETIME
+        {
+            return None;
+        }
+        Some(action())
+    }
+
+    fn check(&self, current: &impl Fn() -> bool) -> AppResult<()> {
+        if !current() {
+            return Err(invalid("The ARM review is no longer admitted."));
+        }
+        self.selection
+            .while_arm_user(
+                &self.selection.binding.tenant_id,
+                &self.selection.binding.account,
+                &self.subject,
+                || self.guard(|| ()),
+            )
+            .flatten()
+            .ok_or_else(|| invalid("The ARM review session changed."))
+    }
+
+    pub(crate) async fn read(
+        &self,
+        parameters: serde_json::Value,
+        current: impl Fn() -> bool,
+    ) -> AppResult<Vec<u8>> {
+        self.check(&current)?;
+        let reply = self
+            .worker
+            .request_admitted(
+                "priorArmRead",
+                false,
+                Duration::from_secs(20),
+                Some(parameters),
+                || self.check(&current),
+            )
+            .await?;
+        self.check(&current)?;
+        reply
+            .arm_read
+            .map(String::into_bytes)
+            .ok_or_else(|| invalid("Owned ARM read absent."))
+    }
+}
+
+#[cfg(not(test))]
+impl Drop for PriorArmSession {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.worker.arm_lease.lock() {
+            if *slot == Some(self.id) {
+                *slot = None;
+            }
+        }
     }
 }
 
@@ -1499,11 +1609,12 @@ impl GraphSessions {
             })
             .ok_or_else(unavailable)?;
         Ok(ApplicationWorker {
-            #[cfg(test)]
             registry: Arc::downgrade(&self.current),
             binding,
             operator,
             generation: registry.generation,
+            #[cfg(not(test))]
+            subscription: requirements.requirements.target.subscription_id.clone(),
             worker: Arc::downgrade(worker),
         })
     }
@@ -1912,6 +2023,73 @@ mod tests {
             })
             .await
             .expect("fake protected operation did not start");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires the owned Graph adapter with synthetic identity and HTTP dependencies"]
+    async fn owned_arm_reader_requires_the_verified_graph_subject_and_projects_only_safe_fields() {
+        let (binding, snapshot) =
+            crate::application_ownership::tests::selection::typed::probe_inputs();
+        for mode in [
+            "ok",
+            "armForeignSubject",
+            "armForeignScope",
+            "armConsentRequired",
+        ] {
+            let fixture = Fixture::new();
+            let worker = GraphWorker::spawn_scoped(
+                binding.clone(),
+                Some(&fixture.root.path().join("Fake.Graph.psm1")),
+                Some(&snapshot),
+            )
+            .await
+            .unwrap();
+            worker.authenticate().await.unwrap();
+            worker.probe().await.unwrap();
+            fixture.control(mode, 0);
+            std::fs::write(
+                fixture.root.path().join("arm.json"),
+                json!({
+                    "basePath": "https://example.logic.azure.com/workflows/offline/triggers/manual/paths/invoke",
+                    "value": "https://example.logic.azure.com/workflows/offline?sig=private-fixture"
+                }).to_string(),
+            )
+            .unwrap();
+            let response = worker
+                .request_parameters(
+                    "priorArmRead",
+                    false,
+                    TIMEOUT,
+                    Some(json!({
+                        "subscription":"22222222-2222-4222-8222-222222222222",
+                        "group":"rg-fixture", "deployment":"dev-fixture",
+                        "workflow":"fixture", "operation":"callback"
+                    })),
+                )
+                .await;
+            let calls = fixture.calls();
+            let reads: Vec<_> = calls
+                .iter()
+                .filter(|call| call["kind"] == "arm-read")
+                .collect();
+            if mode == "ok" {
+                let body = response.unwrap().arm_read.unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).unwrap(),
+                    json!({
+                        "basePath": "https://example.logic.azure.com/workflows/offline/triggers/manual/paths/invoke"
+                    })
+                );
+                assert_eq!(reads.len(), 1);
+                assert_eq!(reads[0]["method"], "POST");
+                assert_eq!(reads[0]["path"], "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/fixture/triggers/manual/listCallbackUrl");
+            } else {
+                assert!(response.is_err(), "{mode}");
+                assert!(reads.is_empty(), "{mode}");
+            }
+            worker.close().await;
         }
     }
 

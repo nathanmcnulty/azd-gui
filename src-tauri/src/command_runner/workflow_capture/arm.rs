@@ -1,25 +1,40 @@
-//! Private prior-deployment transport. An installed CLI, account metadata and
-//! wizard input supply no authority. There is deliberately no production issuer.
+//! Private prior-deployment transport bound to the owned Graph worker.
+//! An installed Azure CLI or ambient account context supplies no authority.
 use super::{invalid, AppResult, OperationEvidenceContext};
 use crate::graph_session::ApplicationWorker;
 
 #[cfg(not(test))]
-pub(super) struct Lease {
-    _private: (),
-}
+pub(super) struct Lease(crate::graph_session::PriorArmSession);
 
 #[cfg(not(test))]
 impl Lease {
     pub(super) fn issue(
-        _: &OperationEvidenceContext,
-        _: &ApplicationWorker,
-        _: bool,
+        target: &OperationEvidenceContext,
+        worker: &ApplicationWorker,
+        typed: bool,
     ) -> AppResult<Self> {
-        Err(invalid())
+        if !typed
+            || target.azure_cloud.as_deref() != Some("AzureCloud")
+            || target.subscription_id.as_deref() != worker.subscription.as_deref()
+        {
+            return Err(invalid());
+        }
+        let tenant = target.tenant_id.as_deref().ok_or_else(invalid)?;
+        crate::graph_session::PriorArmSession::enroll(worker, tenant)
+            .map(Self)
+            .ok_or_else(invalid)
     }
 
-    pub(super) fn guard<T>(&self, _: impl FnOnce() -> T) -> Option<T> {
-        None
+    pub(super) fn guard<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        self.0.guard(action)
+    }
+
+    pub(super) async fn read(
+        &self,
+        parameters: serde_json::Value,
+        current: impl Fn() -> bool,
+    ) -> AppResult<Vec<u8>> {
+        self.0.read(parameters, current).await
     }
 }
 

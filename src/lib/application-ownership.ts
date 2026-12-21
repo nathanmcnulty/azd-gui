@@ -100,3 +100,21 @@ export async function confirmProjectApplicationReview(
   if (!isTauri()) throw new Error("Native review is unavailable.");
   return invoke("confirm_project_application_review", { request, verificationDigest });
 }
+
+export type ApplicationAdoptionOutcome =
+  | { outcome: "declined" | "failedBeforeCommit" | "commitUncertain" }
+  | { outcome: "ownershipRecorded"; receipt: {
+      operationId: string;
+      scopeDigest: string;
+      applicationObjectId: string;
+      applicationClientId: string;
+      ownershipSource: "explicitAdoption";
+      stateSha256: string;
+    } };
+
+export async function adoptProjectApplicationOwnership(
+  request: ApplicationReviewRequest, receiptDigest: string
+): Promise<ApplicationAdoptionOutcome> {
+  if (!isTauri()) throw new Error("Native application adoption is unavailable.");
+  return invoke("adopt_project_application_ownership", { request, receiptDigest });
+}

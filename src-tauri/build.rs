@@ -4,6 +4,7 @@ fn main() {
     for file in [
         "AzdGui.GraphAdapter.csproj",
         "OwnedGraphSession.cs",
+        "OwnedArmRead.cs",
         "packages.lock.json",
         "NuGet.Config",
         "global.json",

@@ -125,69 +125,27 @@ explicit affirmative response received before expiry can proceed. Adoption
 and journal resolution use the same dialog lifetime rules with their own
 original review and inspection deadlines.
 
-The command is registered but production admission remains disabled.
-Platforms other than Linux x64 refuse before opening any dialog.
-The bundled pilot and reviewed PIM manifest still lack the ownership opt-in.
-Native picker behavior, the dialog, authenticated live reads and runtime
-provenance remain unqualified. Tests use a synthetic
-reviewed catalog entry, scripted picker and confirmation, synthetic ARM
-responses and the owned worker with offline authentication and HTTP adapters.
+The bundled **Existing PIM application ownership** profile pins the shipping
+PIM source and opts in to the Linux x64 native picker. It refuses generic
+deploy, provision, preview and teardown. Ordinary PIM profiles retain their
+existing lifecycle admission.
 
-The owned application read carries its worker reference, registry generation,
-tenant, canonical account and principal fingerprint through verification and
-review. Only the fingerprint enters the public operator binding. Replacement
-invalidates the result even for the same account. Every later verification
-and adoption read checks the admitted worker reference and generation while
-acquiring the worker from the registry, before dispatch.
+The prior-deployment reader uses the same process-owned MSAL application
+and account as the verified Graph session. It silently requests only
+`https://management.azure.com/user_impersonation`. Existing delegated
+permission is required. The worker compares the ARM authentication result's
+home account, tenant and local subject to the verified Graph result, which
+was independently matched to Graph `/me?$select=id`. Tokens remain inside
+that process. A missing scope, interaction requirement, or changed identity
+invalidates the review.
 
-For the typed review profile only, the existing delegated
-`/me?$select=id` probe now requires HTTP 200 and at most 4,096 response
-bytes. A single nonempty user UUID must match the tenant-local MSAL
-identity. The managed worker emits only a purpose-specific SHA-256 digest
-of the tenant and user UUIDs for private comparison. The user ID stays in
-the worker. Native serialization omits the digest. Other probes retain their
-existing behavior.
-
-The offline host supplies an independent, short-lived test record for the
-same delegated user, public cloud, tenant and subscription. Its synthetic
-CLI runs a pinned four-request script in memory under an exclusive
-configuration. Each dispatch checks the original worker and generation,
-the user digest and the provider lease. The final checkpoint callback
-requires both authorities. A prior retained for recovery can still own its
-configuration, so a new session needs an independent configuration.
-
-Production has no issuer and refuses selection before the picker. No
-installed executable, account label, cached subscription or provider output
-can grant authority. Qualifying a real CLI distribution, isolated credential
-context and independent proof of the ARM caller remains separate work.
-Generic lifecycle reads are unchanged.
-
-### Production issuer review boundary
-
-The source baseline is GUI #248 at
-`0270ed0653f48466f8782feee8c27658b125dced`. The following is the boundary
-for a separate production review. This pilot approves no live issuer.
-
-1. Keep `application_ownership/review_profile.rs::catalog` independent of
-   project and renderer data. A production catalog change and a qualified
-   saved Graph sign-in path each require separate review. The test manifest
-   and fake authentication module have no deployment authority.
-2. In `command_runner/workflow_capture/arm.rs`, the non-test
-   `Lease::issue` and `Lease::guard` currently refuse. Only a trusted host
-   may supply independently verified immutable provider bytes, exclusive
-   credential configuration, expiry, AzureCloud, subscription, tenant and a
-   delegated ARM user matching the private scoped Graph subject. Bind the
-   exact worker and registry generation. Revalidate these through dispatch
-   and the final guarded action. Revoke on drift, contention or expiry.
-3. The non-test `PriorTarget::query` in `command_runner/workflow_capture.rs`
-   independently refuses. A qualified lease must own transport for only
-   the four existing bound requests, with bounded responses and currentness
-   checks before and after each. Never consult PATH, ambient credentials,
-   saved deployment locators or the generic lifecycle runner.
-4. Keep adoption separate. The non-test runtime admission in
-   `application_ownership/adoption/runtime.rs`, the pinned producer and
-   an explicit native adoption decision remain independent requirements.
-   No selection or review receipt authorizes a write.
+The native lease is exclusive to the exact saved subscription and verified
+worker generation. It checks currentness at dispatch and again after the
+response. The worker exposes exactly four fixed HTTPS operations for the
+subscription, identified resource-group deployment, Logic workflow, and
+manual trigger callback metadata. It bounds the response and projects
+only the fields required by the verified reader. It never returns the
+callback signature or gives the renderer the authority to specify a URL.
 
 The ignored Linux x64 test
 `saved_pilot_selection_reaches_verifier_without_writes` uses only the
@@ -301,10 +259,16 @@ digests, byte count and file SHA-256 before clearing only that pending
 marker. Larger files remain blocked. No recovery action raises the ordinary
 adoption limit or rewrites the checkpoint.
 
-The Linux offline fixture can run the single-use PowerShell worker with the
-pinned bytes and parent-owned callbacks. Production still requires a qualified
-runtime and native registration. The tests use `AZD_GUI_TEST_ADOPTION_PIN_DIR`
-and `AZD_GUI_TEST_ADOPTION_PWSH` only in the test build.
+The Linux x64 native adoption action requires a reviewed installer package at
+the application resource directory's `application-adoption` subdirectory.
+`powershell-7.6.6/` contains the exact measured distribution, and `producer/`
+contains the four pinned source blobs. The native host checks both pins and
+uses one private scratch directory under app data. Missing or modified
+package files make the action unavailable. The normal application build
+does not install this package. Installer enrollment and an authorized
+disposable deployment and application still require live qualification.
+The tests use `AZD_GUI_TEST_ADOPTION_PIN_DIR` and
+`AZD_GUI_TEST_ADOPTION_PWSH` only in the test build.
 
 ## Workflow hostname producer contract
 
@@ -499,9 +463,9 @@ The panel reports the last local check. A generic connection refresh can
 trigger another local check but cannot establish a review sign-in or show
 that worker as a connected generic account. The observation grants no
 authority to verify, confirm, write or recover. Each operation retains its
-own native checks. The production catalog, saved-project sign-in entry point
-and adoption worker provisioning remain separate holds. The offline fixture
-exercises sign-in completion with a synthetic identity and transport.
+own native checks. The saved sign-in path discloses the silent ARM scope for the bundled review
+profile. The offline fixture exercises sign-in completion with a synthetic
+identity and transport.
 
 Verify and Confirm reread the exact native target and require the displayed
 context digest. It also binds the environment's modification time and a

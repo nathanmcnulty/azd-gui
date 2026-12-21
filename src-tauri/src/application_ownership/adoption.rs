@@ -930,7 +930,7 @@ async fn adopt_held(
     .await
 }
 
-// Deliberately unregistered. Never take a renderer decision, handle or transport.
+// The command wrapper supplies only a native installer provision and a stale-check digest.
 #[cfg(not(test))]
 pub(crate) async fn adopt_existing_application(
     app: &tauri::AppHandle,
