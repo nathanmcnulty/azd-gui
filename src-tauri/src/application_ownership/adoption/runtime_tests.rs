@@ -14,6 +14,27 @@ fn missing_installed_runtime_does_not_leave_scratch() {
     assert!(fs::read_dir(&app_data).unwrap().next().is_none());
 }
 
+#[test]
+#[ignore = "requires the measured installer resource staging"]
+fn enrolls_verified_installer_resources_and_removes_owned_scratch() {
+    let installation =
+        PathBuf::from(std::env::var_os("AZD_GUI_TEST_ADOPTION_INSTALLATION").unwrap());
+    let app_data = tempfile::tempdir().unwrap();
+    let runtime = Runtime::enroll(&installation, app_data.path()).unwrap();
+    let provision =
+        Provision::from_reviewed_package(runtime.clone(), &installation.join("producer")).unwrap();
+    let (producer, worker) = provision.issue().unwrap();
+    let dir = runtime.workspace(&installation).unwrap();
+    for (name, bytes) in producer.files().chain([("worker.ps1", BOOTSTRAP)]) {
+        stage(dir.path(), name, bytes).unwrap();
+    }
+    assert!(runtime.launch(dir.path()).is_some());
+    drop(dir);
+    drop(worker);
+    drop(runtime);
+    assert!(fs::read_dir(app_data.path()).unwrap().next().is_none());
+}
+
 // Small inert byte fixture. Only validate identities, never execute it.
 #[test]
 #[ignore = "requires a private, non-shared Linux temp root"]

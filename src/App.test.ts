@@ -1,3 +1,4 @@
+import bundledCatalog from "../catalog/azd-gui.catalog.json";
 import applicationOwnershipFixture from "./lib/fixtures/application-registration-ownership.json";
 import * as applicationOwnership from "./lib/application-ownership";
 import pimProviderFixture from "./lib/fixtures/pim-provider-acknowledgement.json";
@@ -1893,10 +1894,10 @@ describe("desktop experience", () => {
       expect(screen.queryByRole("dialog", { name: /add catalog source/i })).not.toBeInTheDocument();
     });
     const externalSource = screen.getByText("External catalog preview").closest<HTMLElement>(".setting-row")!;
-    expect(within(externalSource).getByText(/5 pinned templates/i)).toBeInTheDocument();
-    expect(screen.getByText("Bundled catalog").closest<HTMLElement>(".setting-row")).toHaveTextContent(
-      "5 pinned templates"
-    );
+    const expectedTemplateCount = `${bundledCatalog.entries.length} pinned templates`;
+    expect(within(externalSource).getByText(expectedTemplateCount)).toBeInTheDocument();
+    expect(screen.getByText("Bundled catalog").closest<HTMLElement>(".setting-row"))
+      .toHaveTextContent(expectedTemplateCount);
 
     await fireEvent.click(within(externalSource).getByRole("button", { name: /review latest/i }));
     const refreshDialog = screen.getByRole("dialog", { name: /add catalog source/i });

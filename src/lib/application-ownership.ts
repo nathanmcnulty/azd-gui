@@ -1,3 +1,5 @@
+import type { RequirementSelection, RequirementSnapshot } from "./types";
+import { requestGraphSession } from "./bridge";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export interface ApplicationTarget {
@@ -117,4 +119,13 @@ export async function adoptProjectApplicationOwnership(
 ): Promise<ApplicationAdoptionOutcome> {
   if (!isTauri()) throw new Error("Native application adoption is unavailable.");
   return invoke("adopt_project_application_ownership", { request, receiptDigest });
+}
+
+export async function signInForApplicationReview(
+  projectPath: string, environment: string, account: string, clientId: string
+): Promise<void> {
+  if (!isTauri()) throw new Error("Native application review sign-in is unavailable.");
+  const selection: RequirementSelection = { projectPath, environment };
+  const snapshot = await invoke<RequirementSnapshot>("get_effective_requirements", { ...selection });
+  await requestGraphSession(selection, snapshot, account, clientId);
 }

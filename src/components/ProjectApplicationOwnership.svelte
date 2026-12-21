@@ -2,7 +2,7 @@
   import { onDestroy } from "svelte";
   import {
     getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication, confirmProjectApplicationReview,
-    adoptProjectApplicationOwnership, inspectProjectApplicationOwnershipReceipt,
+    adoptProjectApplicationOwnership, inspectProjectApplicationOwnershipReceipt, signInForApplicationReview,
     type ApplicationTarget, type ApplicationReviewContext, type ApplicationVerification, type ApplicationReviewReceipt,
     type HistoricalApplicationOwnershipReceipt
   } from "../lib/application-ownership";
@@ -39,6 +39,8 @@
   let generation = 0;
   let busy = false;
   let accepted = false;
+  let reviewAccount = "";
+  let reviewClient = "";
   let target: ApplicationReviewContext | null = null;
   let result: Extract<ApplicationVerification, { state: "verified" }> | null = null;
   let receipt: ApplicationReviewReceipt | null = null;
@@ -92,6 +94,21 @@
       status = message ?? "Verify the saved application ID to review its properties.";
     } catch {
       if (current === generation) status = "The saved application target is unavailable. Save the tenant, subscription, resource group and stable IDs, then reload.";
+    } finally {
+      if (current === generation) busy = false;
+    }
+  }
+
+  async function signIn() {
+    if (!target || !inputsSaved || busy || !reviewAccount.trim() || !reviewClient.trim()) return;
+    const current = ++generation;
+    busy = true;
+    clearEvidence();
+    try {
+      await signInForApplicationReview(projectPath, environment, reviewAccount, reviewClient);
+      if (current === generation) await loadContext("Review session verified. Select an existing deployment to continue.");
+    } catch {
+      if (current === generation) await loadContext("Review sign-in failed or was cancelled.");
     } finally {
       if (current === generation) busy = false;
     }
@@ -267,6 +284,11 @@
     </p>
     {#if target.reviewSignInVerified && !result && !receipt}
       <p>Verification opens a native window to select an existing ARM deployment. Reviewing it leaves ownership unchanged.</p>
+    {/if}
+    {#if !target.reviewSignInVerified}
+      <label>Delegated operator account <input type="email" bind:value={reviewAccount} disabled={busy} /></label>
+      <label>Approved sign-in client ID <input bind:value={reviewClient} disabled={busy} /></label>
+      <button class="secondary" disabled={busy || !inputsSaved || !reviewAccount.trim() || !reviewClient.trim()} on:click={signIn}>Sign in for application review</button>
     {/if}
     {#if !result && !receipt}
       <button class="secondary" disabled={busy} on:click={() => loadContext()}>Recheck review sign-in locally</button>

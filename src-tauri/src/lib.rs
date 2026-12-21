@@ -994,6 +994,14 @@ async fn prepare_deployment(
         })
         .transpose()?
         .unwrap_or_default();
+    if application_ownership::review_profile::requires_review(&contract)
+        && (contract.entry.id != application_ownership::review_profile::PRODUCTION_PROFILE
+            || application_ownership::review_profile::enabled(&requirement_values) != Some(false))
+    {
+        return Err(AppError::Invalid(
+            "Enable application review only after preparing the saved project.".into(),
+        ));
+    }
     expected.requirements = Some(requirements::resolve(
         &contract,
         &requirement_values,
@@ -1178,14 +1186,18 @@ fn resolve_effective_requirements(
                         "Review the exact contract before resolving requirements.".into(),
                     )
                 })?;
-            if application_ownership::review_profile::requires_review(&snapshot) {
+            let values = environment_values.unwrap_or_default();
+            if application_ownership::review_profile::requires_review(&snapshot)
+                && (snapshot.entry.id != application_ownership::review_profile::PRODUCTION_PROFILE
+                    || application_ownership::review_profile::enabled(&values) != Some(false))
+            {
                 return Err(AppError::Invalid(
-                    "Application review requires the registered saved project.".into(),
+                    "Enable application review only after preparing the saved project.".into(),
                 ));
             }
             (
                 snapshot,
-                environment_values.unwrap_or_default(),
+                values,
                 target.unwrap_or(ExecutionTarget {
                     tenant_id: None,
                     subscription_id: None,

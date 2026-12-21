@@ -264,8 +264,10 @@ the application resource directory's `application-adoption` subdirectory.
 `powershell-7.6.6/` contains the exact measured distribution, and `producer/`
 contains the four pinned source blobs. The native host checks both pins and
 uses one private scratch directory under app data. Missing or modified
-package files make the action unavailable. The normal application build
-does not install this package. Installer enrollment and an authorized
+package files make the action unavailable. Stage it with `tools/stage-application-adoption.py <pim-checkout> <verified-main-ref> <measured-pwsh-dir> <installer-resource-dir>`.
+The tool verifies main ancestry, all four producer blobs and the PowerShell
+inventory before staging. The normal application build does not install this
+package. Installer enrollment and an authorized
 disposable deployment and application still require live qualification.
 The tests use `AZD_GUI_TEST_ADOPTION_PIN_DIR` and
 `AZD_GUI_TEST_ADOPTION_PWSH` only in the test build.

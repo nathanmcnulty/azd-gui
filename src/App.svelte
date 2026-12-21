@@ -1432,6 +1432,13 @@
       addSystemLog("Validated template manifest and pinned source revision.", "success");
       addSystemLog("Checked required tools, connection state, and environment inputs.", "success");
       const projectPath = await materializeProject();
+      if (!isCurrent()) return;
+      if (selectedEntry?.id === "pim-application-adoption") {
+        const project = data.projects.find((entry) => entry.path === projectPath);
+        if (!project) throw new Error("The prepared review project is unavailable.");
+        await openProjectWorkspace(project);
+        return;
+      }
       addSystemLog(
         "Starting azd provision --preview --no-prompt. Pinned template hooks may modify local or cloud state.",
         "warning"
@@ -1689,6 +1696,7 @@
   }
 
   async function runDeployment(action: "up" | "provision" | "deploy" = "up") {
+    if (selectedEntry?.id === "pim-application-adoption") return;
     if (!selectedEntry || activeOperationId || preflightStarting || operationState === "running") return;
     if (!hookExecutionAccepted) {
       addSystemLog("Review and approve pinned template code execution before deployment.", "error");
@@ -3312,12 +3320,12 @@
               <div class="preflight-ring">
                 {#if preflightRan}<Icon name="check" size={34} />{:else}<Icon name="cloud" size={34} />{/if}
               </div>
-              <h2>{requiresInteractiveTerminal ? "Prepare for interactive terminal" : preflightRan ? "Preview completed" : "Run checks and template preview"}</h2>
-              <p>{requiresInteractiveTerminal ? "Permission checks remain read-only. Prepare the approved project, then finish its prompts in an external terminal." : preflightRan ? "Manifest, tools, connections, environment inputs, and infrastructure preview completed. Review Output for hook-driven changes." : "Permission checks are read-only. Project initialization and azd preview can execute pinned template hooks that modify local or cloud state."}</p>
+              <h2>{selectedEntry.id === "pim-application-adoption" ? "Prepare application review" : requiresInteractiveTerminal ? "Prepare for interactive terminal" : preflightRan ? "Preview completed" : "Run checks and template preview"}</h2>
+              <p>{selectedEntry.id === "pim-application-adoption" ? "Prepare the local review project, then enable review in its saved environment." : requiresInteractiveTerminal ? "Permission checks remain read-only. Prepare the approved project, then finish its prompts in an external terminal." : preflightRan ? "Manifest, tools, connections, environment inputs, and infrastructure preview completed. Review Output for hook-driven changes." : "Permission checks are read-only. Project initialization and azd preview can execute pinned template hooks that modify local or cloud state."}</p>
               {#if requiresInteractiveTerminal}
                 <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0 || terminalOpening || interactivePreparing || Boolean(activeOperationId) || regionalRetryBlocked} on:click={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
               {:else}
-                <button class="primary large" on:click={runPreflight} disabled={wizardAcknowledgementIssues.length > 0 || preflightStarting || operationState === "running" || Boolean(activeOperationId)}><Icon name="play" size={16} /> {permissionChecksRunning ? "Checking access…" : preflightRan ? "Run again" : "Run checks and preview"}</button>
+                <button class="primary large" on:click={runPreflight} disabled={wizardAcknowledgementIssues.length > 0 || preflightStarting || operationState === "running" || Boolean(activeOperationId)}><Icon name="play" size={16} /> {permissionChecksRunning ? "Checking access…" : selectedEntry.id === "pim-application-adoption" ? "Prepare and open review" : preflightRan ? "Run again" : "Run checks and preview"}</button>
               {/if}
             </div>
             <div class="check-grid">
