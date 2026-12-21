@@ -74,8 +74,6 @@ def pinned_blobs(git, revision, pins):
 
 
 def workflow_blobs(git, revision, checkpoint):
-    if pin_value(WORKFLOW, "REVISION") != revision:
-        raise ValueError("Workflow and checkpoint producers have different revisions")
     registry = WORKFLOW.read_text()
     entrypoint = re.search(r'const ENTRYPOINT: &str = "([^"]+)";', registry)
     if not entrypoint:
@@ -85,11 +83,12 @@ def workflow_blobs(git, revision, checkpoint):
     match_pins = r'"([^"\n]+)",\s*(\d+),\s*"([0-9a-f]{64})"'
     producer = re.findall(match_pins, parts[0])
     provision = re.findall(match_pins, parts[1])
-    if len(producer) != 9 or len(provision) != 11:
+    if len(producer) != 10 or len(provision) != 11:
         raise ValueError("Incomplete workflow producer or provisioning registry")
     blobs = pinned_blobs(git, revision, (*producer, *provision))
-    if blobs["scripts/AzdPim.Checkpoint.cs"] != checkpoint["scripts/AzdPim.Checkpoint.cs"]:
-        raise ValueError("Workflow and checkpoint helper bytes differ")
+    for name in blobs.keys() & checkpoint.keys():
+        if blobs[name] != checkpoint[name]:
+            raise ValueError(f"Workflow and checkpoint producer bytes differ: {name}")
     return blobs
 
 
@@ -114,7 +113,7 @@ def main():
     parser.add_argument("--tauri-config", action="store_true", help="write a Linux installer config beside the staged resources")
     parser.add_argument("--workflow-source", action="store_true", help="stage the reviewed revocation-only workflow and provisioning sources")
     args = parser.parse_args()
-    revision = pin_value(SOURCE / "review_profile.rs", "PRODUCTION_REVISION")
+    revision = pin_value(WORKFLOW, "REVISION")
     expected_runtime = pin_value(SOURCE / "adoption" / "runtime.rs", "DISTRIBUTION_SHA256")
     runtime = args.powershell_distribution.resolve(strict=True)
     if runtime_digest(runtime) != expected_runtime:

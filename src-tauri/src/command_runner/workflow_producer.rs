@@ -12,7 +12,7 @@ use std::path::Path;
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-pub(super) const REVISION: &str = "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50";
+pub(super) const REVISION: &str = "681073e4ac4204c43bd6de2ef662fd2c6328ce9d";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook
@@ -26,28 +26,28 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         ENTRYPOINT,
-        617,
-        "94117df6eb860995f8fed952737269a12836041b21d289182440477c33f3d2df",
+        823,
+        "1b0f181a54a1584571eeaabebcc039c3635d4116be14fbfcfedb8bb0bc918dd3",
     ),
     (
         "scripts/Post-Provision.ps1",
-        8301,
-        "8aaeec99b26c3afa16dd16605bf22f10bd41d6bfe1d4af796dd75dcf2a023726",
+        9944,
+        "5f48be7acb4147529c5bafbf409690dc205cebe68082b5ab4699f918b746cbda",
     ),
     (
         "scripts/AzdPim.Common.psm1",
-        26954,
-        "5643d943493433d1ed2760e30c4c310abebaeaa9fa65febaaf4f9bd6dfb9592b",
+        27441,
+        "797f24b1f9a621bd135bb318af7373d9e1ea06b8771165896510f51ad9edddd6",
     ),
     (
         "scripts/AzdPim.Graph.psm1",
-        66248,
-        "6d9fd45b095ce0f1447e34cf7c90fd272a67a94dc07a4069eb14728cd342e60c",
+        73891,
+        "54619ebe8e5c0d443b332eb8ecdf2213ae0a59a955d9fd8bceb109a688bb0bfd",
     ),
     (
         "scripts/AzdPim.Optional.psm1",
-        38752,
-        "55b54b58aa7f11a278afcfe015bd41261cf3dc27e77569e8ebf869a03a138021",
+        39529,
+        "6ddc0c9bcdce61ab912e0055aab3ba53f6a5a75d33ecc98ec561d3d6052b034a",
     ),
     (
         "scripts/AzdPim.Authentication.psm1",
@@ -64,14 +64,19 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
         9773,
         "f727f0680a6f11be057d5a0993c6fec9917d7de8870685427a5ec8ca4d739b5e",
     ),
+    (
+        "scripts/AzdPim.OwnedLifecycle.psm1",
+        13319,
+        "ebea19c1ad3d21d741d312e30be6b5b8fa0a60abaa8a82e9692e31254716c05d",
+    ),
 ];
 
 // Exact local inputs for the revocation-only Bicep project and preserved validation hooks.
 pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
     (
         "scripts/Pre-Provision.ps1",
-        4427,
-        "f2b7a29cd2ca5e18ceb673a6f34f8a8c7b204642e7d2e29713b8f87e1ecf93b1",
+        5636,
+        "2d93bd9f2d5543a403e653bf82f532c35ba1d882fabf881148ad4955c7892ddd",
     ),
     (
         "scripts/Pre-Down.ps1",
@@ -301,6 +306,14 @@ fn checks_real_provisioning_view_and_rejects_source_drift() {
     std::fs::write(&config, b"{}").unwrap();
     assert!(verify_provision_project(temp.path()).is_err());
     std::fs::remove_file(config).unwrap();
+    let owned_transport = "scripts/AzdPim.OwnedLifecycle.psm1";
+    std::fs::remove_file(temp.path().join(owned_transport)).unwrap();
+    assert!(verify_provision_project(temp.path()).is_err());
+    std::fs::copy(
+        packaged.join(owned_transport),
+        temp.path().join(owned_transport),
+    )
+    .unwrap();
     std::fs::write(temp.path().join("scripts/Pre-Provision.ps1"), b"changed").unwrap();
     assert!(verify_provision_project(temp.path()).is_err());
 }
