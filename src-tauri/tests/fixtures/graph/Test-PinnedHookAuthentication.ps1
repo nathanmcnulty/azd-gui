@@ -1,0 +1,151 @@
+#Requires -Version 7.6
+# Called by the native parity test with a fresh staged copy of the measured pin.
+param(
+    [Parameter(Mandatory)] [string] $Stage,
+    [Parameter(Mandatory)] [string] $Scratch,
+    [Parameter(Mandatory)] [string] $Responses,
+    [switch] $NativeWrapperTrial
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$modules = Join-Path $Scratch 'modules'
+$fakeSdk = Join-Path $modules 'Microsoft.Graph.Authentication/2.30.0'
+New-Item -ItemType Directory -Path $fakeSdk -Force | Out-Null
+New-ModuleManifest -Path (Join-Path $fakeSdk 'Microsoft.Graph.Authentication.psd1') `
+    -RootModule 'Microsoft.Graph.Authentication.psm1' -ModuleVersion '2.30.0'
+@'
+function Get-MgEnvironment { [pscustomobject] @{ Name = 'Global' } }
+function Get-MgContext { $global:FakeGraphContext }
+function Connect-MgGraph {
+    param($TenantId, $Environment, $Scopes, $ContextScope, $ClientTimeout, [switch] $NoWelcome, $ErrorAction)
+    $global:Connects.Add(@{ tenant = $TenantId; contextScope = $ContextScope; scopes = $Scopes })
+    throw 'Interactive Graph fallback tripwire.'
+}
+function Invoke-MgGraphRequest {
+    $global:GraphRequests++
+    throw 'Ambient Graph request tripwire.'
+}
+Export-ModuleMember -Function Get-MgEnvironment, Get-MgContext, Connect-MgGraph, Invoke-MgGraphRequest
+'@ | Set-Content -LiteralPath (Join-Path $fakeSdk 'Microsoft.Graph.Authentication.psm1')
+$env:PSModulePath = $modules
+$global:TenantId = '11111111-1111-4111-8111-111111111111'
+$global:Connects = [Collections.Generic.List[hashtable]]::new()
+$global:GraphRequests = 0
+$global:FakeGraphContext = $null
+$global:CliCalls = [Collections.Generic.List[string]]::new()
+$global:AllowFakeAccount = $false
+
+function global:azd {
+    $global:LASTEXITCODE = 0
+    if (($args -join ' ') -eq 'env get-values') { return }
+    if ($args.Count -ne 4 -or ($args[0..1] -join ' ') -ne 'env set') { throw 'Unexpected azd invocation.' }
+}
+
+function Assert-Failure([scriptblock] $Action, [string] $Message) {
+    $caught = $null
+    try { & $Action } catch { $caught = $_ }
+    if (-not $caught -or $caught.Exception.Message -notlike $Message) {
+        throw "Unexpected result. Expected '$Message', got '$caught'."
+    }
+}
+
+Get-ChildItem Env:AZD_PIM_* | Remove-Item
+$env:AZD_PIM_ENABLE_SESSION_REVOCATION = 'true'
+$preHook = Join-Path $Stage 'scripts/Pre-Provision.ps1'
+$postHook = Join-Path $Stage 'scripts/Post-Provision.ps1'
+$nativeHook = Join-Path $Stage 'scripts/Post-Provision.Native.ps1'
+$optional = Join-Path $Stage 'scripts/AzdPim.Optional.psm1'
+
+$revocationScopes = @(
+    'Application.ReadWrite.All', 'AppRoleAssignment.ReadWrite.All', 'AuthenticationContext.ReadWrite.All',
+    'Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'PrivilegedAccess-CustomExt.ReadWrite.All',
+    'RoleManagement.Read.Directory', 'RoleManagementPolicy.ReadWrite.Directory'
+)
+
+# Even a matching delegated context cannot replace the hard CLI prerequisite.
+$global:FakeGraphContext = [pscustomobject] @{
+    TenantId = $TenantId; Account = 'operator@example.test'; Environment = 'Global'
+    AuthType = 'Delegated'; ContextScope = 'Process'; Scopes = $revocationScopes
+}
+$global:NativeTrialMarker = $null
+if (-not $NativeWrapperTrial) {
+    foreach ($hook in @($preHook, $postHook)) {
+        Assert-Failure { & $hook } 'Azure CLI (az) was not found on PATH.'
+    }
+}
+
+function global:az {
+    $command = $args -join ' '
+    $global:CliCalls.Add($command)
+    if ($command -ceq 'account show --output json' -and $global:AllowFakeAccount) {
+        $global:LASTEXITCODE = 0
+        return '{"tenantId":"11111111-1111-4111-8111-111111111111","user":{"type":"user","name":"operator@example.test"}}'
+    }
+    if ($global:NativeTrialMarker) {
+        Set-Content -LiteralPath $global:NativeTrialMarker -Value $command
+    }
+    throw 'Azure CLI credential tripwire.'
+}
+
+if ($NativeWrapperTrial) {
+    $global:NativeTrialMarker = Join-Path $Scratch 'wrapper-cli-attempt'
+    & $nativeHook
+    if ($LASTEXITCODE -ne 1) { throw 'The native wrapper did not reject the ambient CLI attempt.' }
+    exit $LASTEXITCODE
+}
+
+$global:AllowFakeAccount = $true
+$global:FakeGraphContext.Scopes = @('User.Read')
+foreach ($hook in @($preHook, $postHook)) {
+    Assert-Failure { & $hook } 'Interactive Microsoft Graph authentication*'
+}
+$global:FakeGraphContext = $null
+if ($Connects.Count -ne 2 -or $CliCalls.Count -ne 2 -or
+    @($CliCalls | Where-Object { $_ -cne 'account show --output json' }).Count -gt 0) {
+    throw 'Expected one CLI account lookup and one blocked SDK connect per hook.'
+}
+foreach ($call in $Connects) {
+    if ($call.tenant -cne $TenantId -or $call.contextScope -cne 'CurrentUser' -or
+        (($call.scopes | Sort-Object) -join ',') -cne (($revocationScopes | Sort-Object) -join ',')) {
+        throw 'The SDK replacement or revocation scope contract changed.'
+    }
+}
+$optionalModule = Import-Module $optional -Force -PassThru
+Assert-Failure { & $optionalModule { Invoke-AzdPimAzRest -Method GET -Uri 'https://management.azure.com/' } } `
+    'Azure CLI credential tripwire.'
+if ($CliCalls.Count -ne 3 -or $CliCalls[2] -cne 'account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv') {
+    throw 'The pinned optional ARM credential source changed.'
+}
+
+Import-Module (Join-Path $Stage 'scripts/AzdPim.Common.psm1') -Force
+Import-Module (Join-Path $Stage 'scripts/AzdPim.Graph.psm1') -Force
+$config = Get-AzdPimConfiguration
+$reader = [pscustomobject] @{
+    TenantId = $TenantId
+    Responses = Get-Content -Raw -LiteralPath $Responses | ConvertFrom-Json -AsHashtable
+    Requests = [Collections.Generic.List[string]]::new()
+    Fail = $false
+}
+$reader | Add-Member ScriptMethod ReadPimJson {
+    param([string] $Uri)
+    $this.Requests.Add($Uri)
+    if ($this.Fail) { throw 'Owned reader tripwire.' }
+    if (-not $this.Responses.Contains($Uri)) { throw 'Unexpected owned reader route.' }
+    $this.Responses[$Uri] | ConvertTo-Json -Depth 20 -Compress
+}
+Assert-Failure { New-AzdPimReadPlan -Configuration $config -ReadContext $reader } 'The owned-reader plan supports only plan mode*'
+if ($reader.Requests.Count -ne 0) { throw 'An unsupported revocation plan dispatched an owned read.' }
+$config.EnableSessionRevocation = $false
+$config.PrivilegedRoleIds = @('33333333-3333-4333-8333-333333333333')
+$reader.Fail = $true
+Assert-Failure { New-AzdPimReadPlan -Configuration $config -ReadContext $reader } '*Owned reader tripwire.*'
+if ($reader.Requests.Count -ne 1 -or $GraphRequests -ne 0) { throw 'The rejected owned read was retried or fell back.' }
+$reader.Fail = $false
+$reader.Requests.Clear()
+$plan = New-AzdPimReadPlan -Configuration $config -ReadContext $reader
+if ($plan.tenantId -ne $TenantId -or @($plan.tiers.privileged.roles).Count -ne 1 -or
+    $reader.Requests.Count -lt 4 -or $GraphRequests -ne 0 -or $Connects.Count -ne 2 -or $CliCalls.Count -ne 3 -or
+    (Test-Path -LiteralPath (Join-Path $Stage 'reports'))) {
+    throw 'The owned reader did not produce the expected plan in isolation.'
+}
+'Pinned hook authentication parity passed.'

@@ -245,6 +245,34 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
     }
 }
 
+#[test]
+fn capture_rejects_ambient_authentication_before_either_child_preparation() {
+    let revision = super::super::workflow_producer::REVISION;
+    let fixture = Fixture::with_revision(revision);
+    let persistence = fixture.persistence();
+    let (mut candidate, _) = capture(&fixture, EMIT);
+    candidate.producer_revision = revision;
+    candidate.readback.fixture = None;
+    let existing_locator = candidate.readback._directory.path().to_owned();
+
+    let mut azd = CommandSpec::new(
+        Executable::Azd,
+        ["provision", "--no-prompt", "--environment", "dev"],
+    );
+    assert!(matches!(
+        candidate.attach_deployment("provision", Some(&persistence), &mut azd),
+        Err(AppError::Invalid(reason)) if reason.contains("owned same-user hook")
+    ));
+    assert!(azd.environment.is_empty());
+    assert_eq!(candidate.readback._directory.path(), existing_locator);
+
+    assert!(matches!(
+        candidate.prepare("provision", Some(&persistence)),
+        Err(AppError::Invalid(reason)) if reason.contains("owned same-user hook")
+    ));
+    assert!(candidate.readback.locator.is_some());
+}
+
 fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::Receiver<Receipt>) {
     let script = script.into();
     let output: Observation = serde_json::from_str(OUTPUT).unwrap();

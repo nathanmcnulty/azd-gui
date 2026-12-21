@@ -1062,6 +1062,96 @@ fn require_deferred_fixture(project: &Path) -> AppResult<()> {
     Err(invalid())
 }
 
+// Source provenance alone cannot authorize an authentication mechanism. Both
+// launch paths call this through admitted_context before owning a child or
+// consuming a locator. Future pins must explicitly qualify both hooks.
+fn require_owned_hook_authentication(revision: &str) -> AppResult<()> {
+    let reason = match revision {
+        super::workflow_producer::REVISION => {
+            "Pinned PIM lifecycle hooks require Azure CLI and may replace the Microsoft Graph session. An owned same-user hook is not available."
+        }
+        _ => "No owned same-user lifecycle hook is registered for this PIM producer.",
+    };
+    Err(AppError::Invalid(reason.into()))
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_and_unknown_hook_revisions_require_reviewed_owned_authentication() {
+    for revision in [
+        super::workflow_producer::REVISION,
+        "1111111111111111111111111111111111111111",
+    ] {
+        assert!(require_owned_hook_authentication(revision).is_err());
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires the reviewed installed PIM source and PowerShell 7.6"]
+fn exact_pinned_hooks_cannot_use_the_owned_read_planner_as_authentication() {
+    use std::process::Command;
+
+    let installed = std::env::var_os("AZD_GUI_WORKFLOW_RESOURCE_FIXTURE").unwrap();
+    let pwsh = std::env::var_os("AZD_GUI_WORKFLOW_TEST_POWERSHELL").unwrap();
+    let stage = ProvisionProject::from_installed_resources(Path::new(&installed)).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let script = scratch.path().join("Test-PinnedHookAuthentication.ps1");
+    let responses = scratch.path().join("pim-responses.json");
+    std::fs::write(
+        &script,
+        include_bytes!("../../tests/fixtures/graph/Test-PinnedHookAuthentication.ps1"),
+    )
+    .unwrap();
+    std::fs::write(
+        &responses,
+        include_bytes!("../../graph-adapter-tests/pim-responses.json"),
+    )
+    .unwrap();
+    let pwsh = std::fs::canonicalize(pwsh).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(&pwsh)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+            .arg(&script)
+            .arg(stage.path())
+            .arg(scratch.path())
+            .arg(&responses)
+            .args(args)
+            .env_clear()
+            .env("HOME", scratch.path())
+            .env("PATH", scratch.path())
+            .env("TMPDIR", scratch.path())
+            .env("DOTNET_EnableDiagnostics", "0")
+            .current_dir(scratch.path())
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Pinned hook authentication parity passed."
+    );
+    let wrapper = run(&["-NativeWrapperTrial"]);
+    assert_eq!(wrapper.status.code(), Some(1));
+    assert!(wrapper.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&wrapper.stderr).trim(),
+        "The azd-pim post-provision stage failed."
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.path().join("wrapper-cli-attempt"))
+            .unwrap()
+            .trim(),
+        "account show --output json"
+    );
+}
+
 impl Capture {
     pub(super) fn checked_deployment_project<'a>(
         &'a self,
@@ -1088,13 +1178,8 @@ impl Capture {
         kind: &str,
         persistence: &'a OperationPersistence,
     ) -> AppResult<&'a OperationEvidenceContext> {
-        #[cfg(test)]
-        let registered = self.readback.fixture.is_some();
-        #[cfg(not(test))]
-        let registered = false;
         let context = persistence.context.as_ref().ok_or_else(invalid)?;
-        if !registered
-            || !matches!(kind, "up" | "provision")
+        if !matches!(kind, "up" | "provision")
             || self.producer_revision.len() != 40
             || !self
                 .producer_revision
@@ -1104,6 +1189,12 @@ impl Capture {
             || hex::encode(Sha256::digest(self.script.as_bytes())) != self.producer_sha256
         {
             return Err(invalid());
+        }
+        #[cfg(not(test))]
+        require_owned_hook_authentication(self.producer_revision)?;
+        #[cfg(test)]
+        if self.readback.fixture.is_none() {
+            require_owned_hook_authentication(self.producer_revision)?;
         }
         Ok(context)
     }

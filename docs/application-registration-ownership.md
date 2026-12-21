@@ -433,6 +433,24 @@ vendored Graph authentication manifest and module. The polling package,
 externally resolved Microsoft.Graph.Authentication module (minimum 2.30), Azure
 CLI, and azd are outside this qualification.
 
+The native capture coordinator keeps both launch paths closed for this pin.
+Preserved preprovision and the deferred native postprovision resolve an operator
+with `az account show`. Both allow the vendored authenticator to replace the
+Microsoft Graph SDK context with an interactive `CurrentUser` session. The
+revocation module separately obtains an ARM token from Azure CLI. The existing
+owned read planner succeeds inside the Graph worker without any of these
+mechanisms, for plan mode without revocation. Its reader cannot authorize the
+pinned lifecycle hooks.
+
+A reviewed PIM revision needs explicit owned transport inputs on both lifecycle
+steps. Keep the Graph and ARM credentials in the verified worker, expose only
+typed operations for the approved hook, and bind tenant, client, home account,
+and tenant-local subject across both audiences. Approval must cover the exact
+revocation privileges and deployment target before any write. Dedicated
+authentication, supported worker enrollment, and live admission remain held.
+The offline parity fixture runs the exact installed hook bytes with synthetic
+azd, CLI and Graph SDK boundaries and compares them with the pinned owned reader.
+
 The Windows offline qualification verifies all pinned bytes before running
 the actual entry point with a synthetic nested hook. It uses the same executable
 resolver as the app, checks the selected executable against the independently
