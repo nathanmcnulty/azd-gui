@@ -2372,6 +2372,7 @@
   }
 
   function isPimProject(project: ProjectSummary, template: ProjectTemplateSnapshot | null = null) {
+    if (project.templateId === "pim-application-adoption" || template?.entry.manifest?.applicationOwnership?.enabledBy) return false;
     return project.templateId === "pim-pilot" ||
       template?.entry.repository.replace(/\.git$|\/$/g, "") === "https://github.com/nathanmcnulty/azd-pim";
   }
@@ -2606,6 +2607,10 @@
     if (!selectedProject || activeOperationId) return;
     const project = { ...selectedProject };
     if (!canLeaveProjectEdits()) return;
+    if (action !== "refresh" && selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) {
+      addSystemLog("The saved application ownership project supports review and local checkpoint adoption.", "warning");
+      return;
+    }
     if (action !== "refresh" && projectRequiresInteractiveTerminal) {
       projectTab = "overview";
       addSystemLog("This template requires an interactive terminal. Open the project terminal to run azd.", "warning");
@@ -3592,7 +3597,7 @@
               <div class="project-actions">
                 <button class="secondary" disabled={terminalOpening || Boolean(activeOperationId)} on:click={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Terminal</button>
                 <button class="secondary" on:click={() => runProjectAction("refresh")}><Icon name="refresh" size={15} /> Refresh</button>
-                <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} on:click={() => runProjectAction("down")}>Down</button>
+                <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || Boolean(selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} on:click={() => runProjectAction("down")}>Down</button>
               </div>
             </div>
           </div>

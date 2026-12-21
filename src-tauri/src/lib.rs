@@ -3638,6 +3638,21 @@ mod interactive_lifecycle_tests {
     use tempfile::tempdir;
 
     #[test]
+    fn shipping_application_review_profile_admits_no_generic_lifecycle_actions() {
+        let entry =
+            crate::catalog::entry_by_id(application_ownership::review_profile::PRODUCTION_PROFILE)
+                .unwrap();
+        let snapshot = ProjectTemplateSnapshot::new(entry).unwrap();
+        assert!(application_ownership::review_profile::requires_review(
+            &snapshot
+        ));
+        for action in ["preview", "provision", "deploy", "up", "down"] {
+            assert!(ensure_project_lifecycle_route(action, &snapshot).is_err());
+        }
+        assert!(ensure_project_lifecycle_route("refresh", &snapshot).is_ok());
+    }
+
+    #[test]
     fn registered_project_without_saved_contract_blocks_all_native_lifecycle_actions() {
         for action in ["preview", "up", "provision", "deploy", "down"] {
             assert!(ensure_registered_project_lifecycle_contract(action, None).is_err());
