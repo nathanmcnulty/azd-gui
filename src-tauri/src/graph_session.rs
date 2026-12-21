@@ -313,7 +313,7 @@ pub struct GraphWorker {
     cancel: watch::Sender<bool>,
     observed: Mutex<Option<ContextEvidence>>,
     request_state: AtomicU8,
-    #[cfg(not(test))]
+    #[cfg(any(not(test), target_os = "linux"))]
     arm_lease: Mutex<Option<Uuid>>,
 }
 
@@ -428,7 +428,7 @@ impl GraphWorker {
             cancel,
             observed: Mutex::new(None),
             request_state: AtomicU8::new(0),
-            #[cfg(not(test))]
+            #[cfg(any(not(test), target_os = "linux"))]
             arm_lease: Mutex::new(None),
         });
         worker.request("initialize", false).await?;
@@ -1041,7 +1041,7 @@ impl ApplicationWorker {
 }
 
 /// Exclusive ARM capability tied to the Graph worker that admitted it.
-#[cfg(not(test))]
+#[cfg(any(not(test), target_os = "linux"))]
 pub(crate) struct PriorArmSession {
     selection: ApplicationWorker,
     worker: Arc<GraphWorker>,
@@ -1049,7 +1049,7 @@ pub(crate) struct PriorArmSession {
     subject: String,
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), target_os = "linux"))]
 impl PriorArmSession {
     pub(crate) fn enroll(selection: &ApplicationWorker, tenant: &str) -> Option<Self> {
         let worker = selection.worker.upgrade()?;
@@ -1124,7 +1124,7 @@ impl PriorArmSession {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(any(not(test), target_os = "linux"))]
 impl Drop for PriorArmSession {
     fn drop(&mut self) {
         if let Ok(mut slot) = self.worker.arm_lease.lock() {
@@ -2047,7 +2047,15 @@ mod tests {
             .await
             .unwrap();
             worker.authenticate().await.unwrap();
-            worker.probe().await.unwrap();
+            worker.checked_probe(|| Ok(())).await.unwrap();
+            let sessions = GraphSessions::default();
+            let ticket = sessions.begin(&binding).unwrap();
+            sessions.install(ticket, worker.clone()).await.unwrap();
+            sessions.finish_sign_in(ticket, &worker, &snapshot).unwrap();
+            let candidate = sessions.completed_review_worker(&snapshot).unwrap();
+            assert!(PriorArmSession::enroll(&candidate, "foreign-tenant").is_none());
+            let lease = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
+            assert!(PriorArmSession::enroll(&candidate, &binding.tenant_id).is_none());
             fixture.control(mode, 0);
             std::fs::write(
                 fixture.root.path().join("arm.json"),
@@ -2057,27 +2065,23 @@ mod tests {
                 }).to_string(),
             )
             .unwrap();
-            let response = worker
-                .request_parameters(
-                    "priorArmRead",
-                    false,
-                    TIMEOUT,
-                    Some(json!({
-                        "subscription":"22222222-2222-4222-8222-222222222222",
-                        "group":"rg-fixture", "deployment":"dev-fixture",
-                        "workflow":"fixture", "operation":"callback"
-                    })),
-                )
-                .await;
+            let parameters = json!({
+                "subscription": "22222222-2222-4222-8222-222222222222",
+                "group": "rg-fixture",
+                "deployment": "dev-fixture",
+                "workflow": "fixture",
+                "operation": "callback"
+            });
+            let response = lease.read(parameters.clone(), || true).await;
             let calls = fixture.calls();
             let reads: Vec<_> = calls
                 .iter()
                 .filter(|call| call["kind"] == "arm-read")
                 .collect();
             if mode == "ok" {
-                let body = response.unwrap().arm_read.unwrap();
+                let body = response.unwrap();
                 assert_eq!(
-                    serde_json::from_str::<Value>(&body).unwrap(),
+                    serde_json::from_slice::<Value>(&body).unwrap(),
                     json!({
                         "basePath": "https://example.logic.azure.com/workflows/offline/triggers/manual/paths/invoke"
                     })
@@ -2085,6 +2089,19 @@ mod tests {
                 assert_eq!(reads.len(), 1);
                 assert_eq!(reads[0]["method"], "POST");
                 assert_eq!(reads[0]["path"], "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/fixture/triggers/manual/listCallbackUrl");
+                drop(lease);
+                let next = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
+                worker.cancel();
+                assert!(next.guard(|| ()).is_none());
+                assert!(next.read(parameters, || true).await.is_err());
+                assert_eq!(
+                    fixture
+                        .calls()
+                        .iter()
+                        .filter(|call| call["kind"] == "arm-read")
+                        .count(),
+                    1
+                );
             } else {
                 assert!(response.is_err(), "{mode}");
                 assert!(reads.is_empty(), "{mode}");
