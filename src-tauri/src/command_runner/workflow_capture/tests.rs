@@ -375,6 +375,8 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
             &shim,
             format!(
                 "#!/bin/sh\nset -eu\n[ \"$1:$2:$3:$4\" = 'provision:--no-prompt:--environment:dev' ]\n\
+                 [ -z \"${{HOME+x}}\" ]\n\
+                 [ -z \"${{AZD_CONFIG_DIR+x}}\" ]\n\
                  test -f infra/main.bicep\n\
                  printf 'once' > \"$FIXTURE_MARKER\"\n\
                  printf '%s\\n' '{locator}' > \"$AZD_DEPLOYMENT_ID_FILE\"\n"
@@ -412,6 +414,7 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
             fixture.operations.clone(),
             "provision".into(),
             OperationLaunch::ReviewedDeployment {
+                azd_executable: shim,
                 azd: CommandSpec::new(
                     Executable::Azd,
                     ["provision", "--no-prompt", "--environment", "dev"],
@@ -421,7 +424,6 @@ async fn reviewed_deployment_uses_the_native_installer_stage_and_fences_source_d
                 } else {
                     &project
                 })
-                .env("PATH", shim_dir.path().to_str().unwrap())
                 .env("FIXTURE_MARKER", marker.to_str().unwrap()),
                 capture: Box::new(candidate),
             },
@@ -1772,7 +1774,6 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
             ["provision", "--no-prompt", "--environment", "dev"],
         )
         .cwd(project)
-        .env("PATH", shim_dir.path().to_str().unwrap())
         .env(
             "AZD_DEPLOYMENT_ID_FILE",
             project.join("unowned").to_str().unwrap(),
@@ -1788,6 +1789,7 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
             fixture.operations.clone(),
             "provision".into(),
             OperationLaunch::ReviewedDeployment {
+                azd_executable: shim,
                 azd: spec,
                 capture: Box::new(candidate),
             },

@@ -253,6 +253,7 @@ pub struct CommandSpec {
     pub environment: Vec<(String, String)>,
     pub assets: Option<Arc<tempfile::TempDir>>,
     pub directory_guards: Vec<Arc<crate::pim_pilot::Root>>,
+    reviewed_azd_executable: Option<PathBuf>,
     #[cfg(all(test, windows))]
     offline_workflow_powershell: Option<PathBuf>,
 }
@@ -317,6 +318,7 @@ impl CommandSpec {
             environment: Vec::new(),
             assets: None,
             directory_guards: Vec::new(),
+            reviewed_azd_executable: None,
             #[cfg(all(test, windows))]
             offline_workflow_powershell: None,
         }
@@ -372,8 +374,14 @@ impl CommandSpec {
             "unexpected wizard child command"
         );
         self.validate()?;
-        let executable = self.executable.resolve(&self.environment)?;
+        let executable = match &self.reviewed_azd_executable {
+            Some(path) => path.clone(),
+            None => self.executable.resolve(&self.environment)?,
+        };
         let mut command = Command::new(&executable);
+        if self.reviewed_azd_executable.is_some() {
+            command.env_clear();
+        }
         #[cfg(all(test, windows))]
         if let Some(approved) = self.offline_workflow_powershell.as_ref() {
             if &executable != approved {
@@ -986,6 +994,7 @@ enum OperationLaunch {
     #[cfg_attr(not(all(test, unix)), allow(dead_code))]
     ReviewedDeployment {
         azd: CommandSpec,
+        azd_executable: PathBuf,
         capture: Box<workflow_capture::Capture>,
     },
 }
@@ -1029,8 +1038,20 @@ fn spawn_native_operation(
         }
         OperationLaunch::ReviewedDeployment {
             mut azd,
+            azd_executable,
             mut capture,
         } => {
+            // The native caller supplies its own resolved executable and explicit
+            // process environment. Generic desktop discovery is outside this launch.
+            if !matches!(azd.executable, Executable::Azd)
+                || !azd_executable.is_absolute()
+                || !is_executable_file(&azd_executable)
+            {
+                return Err(AppError::Invalid(
+                    "The reviewed azd executable is unavailable.".into(),
+                ));
+            }
+            azd.reviewed_azd_executable = Some(azd_executable.canonicalize()?);
             let admitted = capture.attach_deployment(&kind, persistence.as_ref(), &mut azd)?;
             (azd, Some((capture, admitted)), None)
         }
