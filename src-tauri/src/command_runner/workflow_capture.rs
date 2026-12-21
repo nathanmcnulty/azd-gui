@@ -19,7 +19,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 use tokio::{io::AsyncRead, sync::oneshot};
 use uuid::Uuid;
@@ -35,7 +35,7 @@ const LIMIT: usize = 1024;
 const AZD_DEPLOYMENT_ID_FILE: &str = "AZD_DEPLOYMENT_ID_FILE";
 const ARM_READBACK_LIMIT: usize = 64 * 1024;
 #[cfg(not(test))]
-const ARM_READBACK_TIMEOUT: Duration = Duration::from_secs(15);
+const ARM_READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const WORKFLOW_ID: &str = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
 const WORKFLOW_PRINCIPAL: &str = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID";
 const APPLICATION_OBJECT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID";
@@ -1097,7 +1097,7 @@ impl Capture {
                 admitted: saved,
                 deployment_id,
                 context: context.clone(),
-                #[cfg(all(test, windows))]
+                #[cfg(test)]
                 fixture: self.readback.fixture.take(),
             },
         ))

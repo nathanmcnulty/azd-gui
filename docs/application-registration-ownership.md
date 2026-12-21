@@ -380,7 +380,7 @@ affected resources, including a pending or failed operation, supersedes it.
 Graph application properties supply no hostname evidence.
 
 The offline registry pins the root of azd-pim revision
-`5d22767595740d5e3d1aafccecf3435bf0e9b9fc` for the synthetic ownership fixture
+`6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50` for the synthetic ownership fixture
 with enforced session revocation and no notifications. It records the raw
 hashes of the hook declaration, entry point, post-provision modules, and
 vendored Graph authentication manifest and module. The polling package,

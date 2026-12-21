@@ -6,7 +6,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const REVISION: &str = "5d22767595740d5e3d1aafccecf3435bf0e9b9fc";
+pub(super) const REVISION: &str = "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook
@@ -30,8 +30,8 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/AzdPim.Common.psm1",
-        21216,
-        "63cccca5fe098586308edc31fba405da492ebcbfd011cc39e87cbacfe2ddd806",
+        26954,
+        "5643d943493433d1ed2760e30c4c310abebaeaa9fa65febaaf4f9bd6dfb9592b",
     ),
     (
         "scripts/AzdPim.Graph.psm1",
@@ -40,8 +40,8 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/AzdPim.Optional.psm1",
-        37524,
-        "15cc21d44c3a44610afad59163984dc70c0b95b6882ead576b385fff746fe7e3",
+        38752,
+        "55b54b58aa7f11a278afcfe015bd41261cf3dc27e77569e8ebf869a03a138021",
     ),
     (
         "scripts/AzdPim.Authentication.psm1",

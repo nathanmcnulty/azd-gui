@@ -982,6 +982,7 @@ async fn observation_requires_one_bounded_record_without_urls_or_bindings() {
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn offline_producer_pin_preserves_ordinary_azd_dispatch() {
     use crate::{
