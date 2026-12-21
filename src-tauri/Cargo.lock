@@ -5081,7 +5081,3 @@ dependencies = [
  "syn 2.0.119",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "tauri-utils"
-version = "2.11.0"

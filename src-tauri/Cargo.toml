@@ -47,6 +47,3 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-
-[patch.crates-io]
-tauri-utils = { path = "../tauri-utils-2.11.0" }
