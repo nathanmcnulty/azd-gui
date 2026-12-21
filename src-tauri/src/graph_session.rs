@@ -2483,7 +2483,6 @@ mod tests {
         worker.close().await;
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "offline prior-deployment selector with synthetic ARM and Graph"]
     async fn prior_deployment_requires_archived_principal_before_workflow_read() {
@@ -2553,7 +2552,6 @@ mod tests {
         worker.close().await;
     }
 
-    #[cfg(target_os = "linux")]
     async fn selection_worker() -> (Fixture, GraphSessions, Arc<GraphWorker>) {
         use crate::application_ownership::tests as ownership;
         let fixture = Fixture::new();
