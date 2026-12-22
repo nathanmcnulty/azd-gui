@@ -570,7 +570,11 @@ pub(crate) async fn dispatch_case(
             .await
             .unwrap();
         assert_eq!(serde_json::to_value(&generic).unwrap(), disconnected);
-        assert!(sessions.verified_binding().await.unwrap().is_none());
+        assert!(sessions
+            .verified_binding(None, || Ok(()))
+            .await
+            .unwrap()
+            .is_none());
         assert_eq!(status().await.unwrap(), expected);
         assert!(saved_review_context(state, path, "other").await.is_err());
         let (other, _, _) = setup();

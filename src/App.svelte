@@ -1251,7 +1251,7 @@
     await refreshTargetConnections(connectionTarget ?? undefined);
   }
 
-  async function refreshTargetConnections(target?: ConnectionTarget) {
+  async function refreshTargetConnections(target?: ConnectionTarget, provider?: ConnectionStatus) {
     const request = ++connectionCheckRequest;
     const session = wizardSession;
     const currentConnections = data.connections;
@@ -1264,7 +1264,11 @@
         ...data,
         connections
       };
-      return true;
+      if (!provider) return true;
+      const status = connections.find(connection => connection.id === provider.id);
+      if (!status) return false;
+      const observed = { ...status, scopes: provider.scopes };
+      return target ? connectionMeetsTarget(observed, target) : connectionMeetsRequirements(observed);
     } catch (error) {
       if (request !== connectionCheckRequest || session !== wizardSession) return false;
       data = { ...data, connections: unverifiedConnections(currentConnections) };
@@ -1318,7 +1322,7 @@
         if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
         await requestGraphSession(review.selection, review.snapshot, expectedAccount, expectedClientId);
         if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
-        return await refreshTargetConnections(target);
+        return await refreshTargetConnections(target, provider);
       } catch (error) {
         if (request === connectionCheckRequest && epoch === graphSessionEpoch && session === wizardSession) addSystemLog(`Owned Graph session failed: ${String(error)}`, "error");
         return false;

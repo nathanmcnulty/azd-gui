@@ -375,18 +375,14 @@ async fn refresh_graph_connection(
     target: Option<&ConnectionTarget>,
     statuses: &mut [ConnectionStatus],
 ) -> AppResult<()> {
-    let verified = match state.graph_sessions.verified_binding().await {
-        Ok(verified) => verified,
-        Err(_) => {
-            state.execution_approvals.clear()?;
-            None
-        }
-    };
+    let verified = state
+        .graph_sessions
+        .verified_binding(target.map(|target| target.tenant_id.as_str()), || {
+            state.execution_approvals.clear()
+        })
+        .await?;
     if let Some((binding, observation)) = verified {
-        if target.is_some_and(|target| !target.tenant_id.eq_ignore_ascii_case(&binding.tenant_id)) {
-            state.graph_sessions.invalidate();
-            state.execution_approvals.clear()?;
-        } else if let Some(graph) = statuses
+        if let Some(graph) = statuses
             .iter_mut()
             .find(|status| status.id == "graphPowerShell")
         {

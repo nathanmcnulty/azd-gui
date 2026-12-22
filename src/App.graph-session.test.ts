@@ -9,16 +9,21 @@ import type { ConnectionStatus, TemplateManifest } from "./lib/types";
 
 const tenantId = "11111111-1111-4111-8111-111111111111";
 const clientId = "22222222-2222-4222-8222-222222222222";
-function setup() {
+function setup(includeAzure = false) {
   vi.stubGlobal("isTauri", true);
   const data = structuredClone(mockBootstrap);
   data.isNative = true;
   const entry = structuredClone(data.catalog.entries[0]);
   entry.manifest = structuredClone(fixture) as TemplateManifest;
   entry.manifest.prerequisites = [];
+  if (includeAzure) {
+    const connection = entry.manifest.connections.find(item => item.id === "azureCli")!;
+    delete connection.condition;
+  }
   data.catalog.entries = [entry];
   const graph: ConnectionStatus = { ...data.connections.find((item) => item.id === "graphPowerShell")!, state: "disconnected", grantedScopes: [], account: undefined, tenantId: undefined };
-  data.connections = [graph];
+  const azure = { ...data.connections.find(item => item.id === "azureCli")!, state: "disconnected" as const };
+  data.connections = includeAzure ? [graph, azure] : [graph];
   vi.spyOn(bridge, "bootstrap").mockResolvedValue(data);
   vi.spyOn(bridge, "onOperationEvent").mockResolvedValue(() => {});
   vi.spyOn(bridge, "loadWizardDraft").mockResolvedValue({ projectPath: "C:\\Deployments\\graph-test", tenantId, environmentName: "dev" });
@@ -78,6 +83,20 @@ describe("owned Graph session lifecycle in the actual App", () => {
       expect(screen.getByText("Granted scopes: None detected")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
     }
+  });
+
+  it("stops a batch when Graph sign-in returns without verified provider status", async () => {
+    const { request, refresh } = setup(true);
+    const login = vi.spyOn(bridge, "login").mockRejectedValue(new Error("unexpected next provider"));
+    await openConnections();
+    expect(screen.getByText("Azure CLI", { exact: true })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Connect required" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel Graph sign-in" })).not.toBeInTheDocument());
+    await act(async () => {});
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(login).not.toHaveBeenCalled();
+    expect(screen.getByText("Granted scopes: None detected")).toBeInTheDocument();
   });
 
   it("does not restore scopes from a connection refresh completed after identity editing", async () => {
