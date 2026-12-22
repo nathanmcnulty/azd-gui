@@ -13,6 +13,10 @@ updates:
       - frontend
     commit-message:
       prefix: "deps"
+    ignore:
+      # CI and release builds use Node 22. Keep declarations on that API baseline.
+      - dependency-name: "@types/node"
+        versions: [">=23.0.0"]
     groups:
       npm:
         patterns:
