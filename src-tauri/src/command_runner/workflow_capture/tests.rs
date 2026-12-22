@@ -16,7 +16,7 @@ const APP_OBJECT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const APP_CLIENT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 fn saved_outputs() -> String {
-    format!("{WORKFLOW_ID}={WORKFLOW}\n{APPLICATION_OBJECT_ID}={APP_OBJECT}\n{APPLICATION_CLIENT_ID}={APP_CLIENT}\n")
+    format!("{WORKFLOW_ID}={WORKFLOW}\n{WORKFLOW_PRINCIPAL}={PRINCIPAL}\n{APPLICATION_OBJECT_ID}={APP_OBJECT}\n{APPLICATION_CLIENT_ID}={APP_CLIENT}\n")
 }
 const EMIT: &str = concat!(
     "[Console]::Out.WriteLine('",
@@ -514,6 +514,7 @@ fn capture(fixture: &Fixture, script: impl Into<String>) -> (Capture, oneshot::R
             arm_result(&output.workflow_resource_id)
                 .to_string()
                 .into_bytes(),
+            workflow_identity(WORKFLOW, PRINCIPAL),
             projected_callback(&output.hostname),
         ],
     });
@@ -567,8 +568,9 @@ fn projected_callback(host: &str) -> Vec<u8> {
 }
 
 fn replace_arm_response(candidate: &mut Capture, workflow: &str) {
-    candidate.readback.fixture.as_mut().unwrap().responses[1] =
-        arm_result(workflow).to_string().into_bytes();
+    let responses = &mut candidate.readback.fixture.as_mut().unwrap().responses;
+    responses[1] = arm_result(workflow).to_string().into_bytes();
+    responses[2] = workflow_identity(workflow, PRINCIPAL);
 }
 
 fn arm_result(workflow_id: &str) -> Value {
@@ -577,10 +579,17 @@ fn arm_result(workflow_id: &str) -> Value {
         "properties": {
             "provisioningState": "Succeeded",
             "outputs": {
-                (WORKFLOW_ID): { "type": "String", "value": workflow_id }
+                (WORKFLOW_ID): { "type": "String", "value": workflow_id },
+                (WORKFLOW_PRINCIPAL): { "type": "String", "value": PRINCIPAL }
             }
         }
     })
+}
+
+fn workflow_identity(workflow: &str, principal: &str) -> Vec<u8> {
+    json!({"id": workflow, "principalId": principal})
+        .to_string()
+        .into_bytes()
 }
 
 #[test]
@@ -766,14 +775,15 @@ async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow()
     let fixture = Fixture::new();
     let context = fixture.persistence().context.unwrap();
     let deployment = DEPLOYMENT.to_ascii_lowercase();
-    let query = |deployment_result: Value, callback: Vec<u8>| {
+    let query = |deployment_result: Value, identity: Vec<u8>| {
         let context = &context;
         let deployment = &deployment;
         async move {
             let mut responses = [
                 subscription_result().to_string().into_bytes(),
                 deployment_result.to_string().into_bytes(),
-                callback,
+                identity,
+                projected_callback("example.logic.azure.com"),
             ]
             .into_iter();
             let mut specs = Vec::new();
@@ -785,16 +795,14 @@ async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow()
             (result, specs)
         }
     };
-    let (result, commands) = query(
-        arm_result(WORKFLOW),
-        projected_callback("example.logic.azure.com"),
-    )
-    .await;
-    let proof = result.unwrap();
+    let (result, commands) =
+        query(arm_result(WORKFLOW), workflow_identity(WORKFLOW, PRINCIPAL)).await;
+    let (proof, principal) = result.unwrap();
+    assert_eq!(principal, Uuid::parse_str(PRINCIPAL).unwrap());
     assert_eq!(proof.workflow_resource_id, WORKFLOW.to_ascii_lowercase());
     assert_eq!(proof.hostname, "example.logic.azure.com");
-    let [_, _, callback] = commands.as_slice() else {
-        panic!("expected the two readbacks and one callback metadata request");
+    let [_, _, _, callback] = commands.as_slice() else {
+        panic!("expected subscription, deployment and workflow reads before callback metadata");
     };
     let url = format!(
         "https://management.azure.com{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
@@ -825,11 +833,18 @@ async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow()
 
     let (result, calls) = query(
         arm_result(&WORKFLOW.replace("rg-fixture", "rg-foreign")),
-        projected_callback("example.logic.azure.com"),
+        workflow_identity(WORKFLOW, PRINCIPAL),
     )
     .await;
     assert!(result.is_err());
     assert_eq!(calls.len(), 2);
+    let (result, calls) = query(
+        arm_result(WORKFLOW),
+        workflow_identity(WORKFLOW, APP_OBJECT),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(calls.len(), 3);
 }
 
 #[test]
@@ -862,14 +877,13 @@ fn callback_hostname_rejects_signed_ambiguous_or_unbounded_output() {
 }
 
 #[tokio::test]
-async fn archived_deployment_requires_the_exact_principal_output() {
+async fn deployment_requires_a_typed_nonempty_principal_output() {
     let fixture = Fixture::new();
     let context = fixture.persistence().context.unwrap();
-    let expected = Uuid::parse_str(PRINCIPAL).unwrap();
     let context = &context;
     let read = |deployment: Value| async move {
         let mut replies = [subscription_result(), deployment].into_iter();
-        read_arm_workflow(context, DEPLOYMENT, Some(expected), |spec| {
+        read_arm_workflow(context, DEPLOYMENT, |spec| {
             if replies.len() == 1 {
                 assert!(spec.args[11].contains(&format!(
                     "{WORKFLOW_PRINCIPAL}:properties.outputs.{WORKFLOW_PRINCIPAL}"
@@ -884,14 +898,17 @@ async fn archived_deployment_requires_the_exact_principal_output() {
         })
         .await
     };
-    assert!(read(arm_result(WORKFLOW)).await.is_err());
     let mut deployment = arm_result(WORKFLOW);
-    let outputs = &mut deployment["properties"]["outputs"];
-    outputs[WORKFLOW_PRINCIPAL] = json!({"type":"String", "value":expected});
-    assert_eq!(
-        read(deployment.clone()).await.unwrap(),
-        WORKFLOW.to_ascii_lowercase()
-    );
+    let output = deployment["properties"]["outputs"]
+        .as_object_mut()
+        .unwrap()
+        .remove(WORKFLOW_PRINCIPAL)
+        .unwrap();
+    assert!(read(deployment.clone()).await.is_err());
+    deployment["properties"]["outputs"][WORKFLOW_PRINCIPAL] = output;
+    let workflow = read(deployment.clone()).await.unwrap();
+    assert_eq!(workflow.id, WORKFLOW.to_ascii_lowercase());
+    assert_eq!(workflow.principal_id, Uuid::parse_str(PRINCIPAL).unwrap());
     deployment["properties"]["outputs"][WORKFLOW_PRINCIPAL]["value"] = json!(Uuid::nil());
     assert!(read(deployment).await.is_err());
 }
@@ -905,7 +922,7 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
     let read = |account: Value, arm: Vec<u8>| async move {
         let mut replies = [account.to_string().into_bytes(), arm].into_iter();
         let mut specs = Vec::new();
-        let output = read_arm_workflow(context, &DEPLOYMENT.to_ascii_lowercase(), None, |spec| {
+        let output = read_arm_workflow(context, &DEPLOYMENT.to_ascii_lowercase(), |spec| {
             specs.push(spec);
             std::future::ready(replies.next().ok_or_else(invalid))
         })
@@ -914,7 +931,7 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
     };
 
     let (result, commands) = read(subscription_result(), response.to_string().into_bytes()).await;
-    assert_eq!(result.unwrap(), WORKFLOW.to_ascii_lowercase());
+    assert_eq!(result.unwrap().id, WORKFLOW.to_ascii_lowercase());
     let [subscription_read, arm] = commands.as_slice() else {
         panic!("Expected two bounded reads.");
     };
@@ -958,7 +975,7 @@ async fn deployment_readback_scopes_the_two_reads_and_rejects_other_results() {
             "--query"
         ]
     );
-    assert_eq!(arm.args[11], "{id:id,properties:{provisioningState:properties.provisioningState,outputs:{AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID}}}");
+    assert_eq!(arm.args[11], "{id:id,properties:{provisioningState:properties.provisioningState,outputs:{AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID,AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID:properties.outputs.AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID}}}");
 
     for (field, value) in [
         ("subscriptionId", "66666666-6666-4666-8666-666666666666"),
@@ -1024,7 +1041,6 @@ async fn windows_cli_unsafe_name_is_rejected_before_starting_any_read() {
     let result = read_arm_workflow(
         &context,
         &id,
-        None,
         |_| -> std::future::Ready<AppResult<Vec<u8>>> {
             panic!("an unsafe Windows CLI command reached the read boundary")
         },
@@ -1246,7 +1262,7 @@ async fn freshly_written_application_outputs_must_be_a_complete_pair_of_valid_id
     let fixture = Fixture::new();
     let path = fixture.saved();
     for final_body in [
-        format!("{SAVED_TARGET}{WORKFLOW_ID}={WORKFLOW}\n{APPLICATION_OBJECT_ID}={APP_OBJECT}\n"),
+        format!("{SAVED_TARGET}{WORKFLOW_ID}={WORKFLOW}\n{WORKFLOW_PRINCIPAL}={PRINCIPAL}\n{APPLICATION_OBJECT_ID}={APP_OBJECT}\n"),
         format!(
             "{SAVED_TARGET}{}",
             saved_outputs().replace(APP_CLIENT, "not-an-app-id")
@@ -1691,6 +1707,7 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
         "unassigned",
         "deferred",
         "no-locator",
+        "recreated-workflow",
         "failed",
         "replaced",
         "cancelled",
@@ -1715,7 +1732,9 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
         let write_ids = if scenario == "unassigned" {
             fs::write(
                 fixture.saved(),
-                format!("{SAVED_TARGET}{WORKFLOW_ID}={WORKFLOW}\n"),
+                format!(
+                    "{SAVED_TARGET}{WORKFLOW_ID}={WORKFLOW}\n{WORKFLOW_PRINCIPAL}={PRINCIPAL}\n"
+                ),
             )
             .unwrap();
             format!(
@@ -1735,14 +1754,19 @@ async fn reviewed_deployment_captures_only_the_locator_from_its_own_azd_process(
             path("deployment-operation"),
             path("hook-ran")
         );
-        let (candidate, receiver) = capture(&fixture, script);
+        let (mut candidate, receiver) = capture(&fixture, script);
+        if scenario == "recreated-workflow" {
+            candidate.readback.fixture.as_mut().unwrap().responses[2] =
+                workflow_identity(WORKFLOW, APP_OBJECT);
+        }
         let child_path = project.join("locator-path");
         let shim_dir = tempfile::tempdir().unwrap();
         let shim = shim_dir.path().join("azd");
         let locator = json!({"deploymentId": DEPLOYMENT, "layer": ""});
         let write_locator = format!("printf '%s\\n' '{locator}' > \"$AZD_DEPLOYMENT_ID_FILE\"");
         let action = match scenario {
-            "success" | "unassigned" | "deferred" | "registered-hook" | "late-hook" => write_locator,
+            "success" | "unassigned" | "deferred" | "registered-hook" | "late-hook"
+            | "recreated-workflow" => write_locator,
             "no-locator" => ":".into(),
             "failed" => format!("{write_locator}; exit 9"),
             "replaced" => format!(

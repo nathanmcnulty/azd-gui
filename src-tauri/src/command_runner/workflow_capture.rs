@@ -162,7 +162,7 @@ struct ArmDeploymentOutputs {
     #[serde(rename = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID")]
     workflow: ArmStringOutput,
     #[serde(rename = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID")]
-    principal: Option<ArmStringOutput>,
+    principal: ArmStringOutput,
 }
 
 #[derive(Deserialize)]
@@ -174,7 +174,7 @@ struct ArmStringOutput {
 
 #[cfg(test)]
 struct ReadbackFixture {
-    responses: [Vec<u8>; 3],
+    responses: [Vec<u8>; 4],
 }
 
 pub(super) struct PreparedCapture {
@@ -189,6 +189,7 @@ pub(super) struct VerifiedCapture {
     saved: SavedEnvironment,
     deployment_id: String,
     workflow: Observation,
+    workflow_principal: Uuid,
 }
 
 // Validate before constructing an ARM request. This is a resource ID path,
@@ -307,9 +308,8 @@ struct ArmSubscription {
 async fn read_arm_workflow<F, T>(
     context: &OperationEvidenceContext,
     deployment_id: &str,
-    expected_principal: Option<Uuid>,
     mut query: F,
-) -> AppResult<String>
+) -> AppResult<WorkflowIdentity>
 where
     F: FnMut(CommandSpec) -> T,
     T: Future<Output = AppResult<Vec<u8>>>,
@@ -325,14 +325,8 @@ where
     let subscription_arg = subscription.to_string();
     let deployment_url =
         format!("https://management.azure.com{deployment_id}?api-version=2025-04-01");
-    let mut outputs = format!("{WORKFLOW_ID}:properties.outputs.{WORKFLOW_ID}");
-    if expected_principal.is_some() {
-        outputs.push_str(&format!(
-            ",{WORKFLOW_PRINCIPAL}:properties.outputs.{WORKFLOW_PRINCIPAL}"
-        ));
-    }
     let deployment_projection = format!(
-        "{{id:id,properties:{{provisioningState:properties.provisioningState,outputs:{{{outputs}}}}}}}"
+        "{{id:id,properties:{{provisioningState:properties.provisioningState,outputs:{{{WORKFLOW_ID}:properties.outputs.{WORKFLOW_ID},{WORKFLOW_PRINCIPAL}:properties.outputs.{WORKFLOW_PRINCIPAL}}}}}}}"
     );
     let deployment = arm_get(&subscription_arg, &deployment_url, &deployment_projection);
     deployment.validate().map_err(|_| {
@@ -375,22 +369,14 @@ where
     {
         return Err(invalid());
     }
-    // An old deployment can point at the same resource ID after recreation.
-    // Bind the archived output to the saved principal before querying the live workflow.
-    if let Some(expected) = expected_principal {
-        let output = deployment
-            .properties
-            .outputs
-            .principal
-            .ok_or_else(invalid)?;
-        if expected.is_nil()
-            || !output.kind.eq_ignore_ascii_case("string")
-            || Uuid::parse_str(&output.value).ok() != Some(expected)
-        {
-            return Err(invalid());
-        }
+    let principal = deployment.properties.outputs.principal;
+    if !principal.kind.eq_ignore_ascii_case("string") {
+        return Err(invalid());
     }
-    Ok(workflow_resource_id)
+    Ok(WorkflowIdentity {
+        id: workflow_resource_id,
+        principal_id: required_id(Some(&principal.value))?,
+    })
 }
 
 #[derive(Deserialize)]
@@ -435,13 +421,18 @@ async fn read_pre_hook_workflow<F, T>(
     context: &OperationEvidenceContext,
     deployment_id: &str,
     mut query: F,
-) -> AppResult<Observation>
+) -> AppResult<(Observation, Uuid)>
 where
     F: FnMut(CommandSpec) -> T,
     T: Future<Output = AppResult<Vec<u8>>>,
 {
-    let workflow_resource_id = read_arm_workflow(context, deployment_id, None, &mut query).await?;
-    read_callback(context, workflow_resource_id, query).await
+    let workflow = read_arm_workflow(context, deployment_id, &mut query).await?;
+    let principal =
+        read_workflow_principal(context, &workflow.id, async |spec| query(spec).await).await?;
+    if principal != workflow.principal_id {
+        return Err(invalid());
+    }
+    Ok((read_callback(context, workflow.id, query).await?, principal))
 }
 
 async fn read_callback<F, T>(
@@ -864,21 +855,21 @@ impl PriorTarget {
         current: impl Fn() -> bool,
     ) -> AppResult<String> {
         let id = self.deployment_id(deployment)?;
-        let workflow = read_arm_workflow(&self.context, &id, Some(self.principal), |spec| {
+        let workflow = read_arm_workflow(&self.context, &id, |spec| {
             self.query(database, &id, spec, &current)
         })
         .await?;
-        if workflow != self.workflow_id {
+        if workflow.id != self.workflow_id || workflow.principal_id != self.principal {
             return Err(invalid());
         }
-        let principal = read_workflow_principal(&self.context, &workflow, async |spec| {
+        let principal = read_workflow_principal(&self.context, &workflow.id, async |spec| {
             self.query(database, &id, spec, &current).await
         })
         .await?;
         if principal != self.principal {
             return Err(invalid());
         }
-        Ok(read_callback(&self.context, workflow, |spec| {
+        Ok(read_callback(&self.context, workflow.id, |spec| {
             self.query(database, &id, spec, &current)
         })
         .await?
@@ -892,7 +883,7 @@ impl PreparedCapture {
         persistence: &OperationPersistence,
     ) -> AppResult<VerifiedCapture> {
         #[cfg(test)]
-        let workflow = {
+        let (workflow, workflow_principal) = {
             let mut responses = self.fixture.ok_or_else(invalid)?.responses.into_iter();
             read_pre_hook_workflow(&self.context, &self.deployment_id, |_| {
                 std::future::ready(responses.next().ok_or_else(invalid))
@@ -900,7 +891,7 @@ impl PreparedCapture {
             .await?
         };
         #[cfg(not(test))]
-        let workflow =
+        let (workflow, workflow_principal) =
             read_pre_hook_workflow(&self.context, &self.deployment_id, capture_arm).await?;
 
         if saved_environment(
@@ -917,6 +908,7 @@ impl PreparedCapture {
             saved: self.admitted,
             deployment_id: self.deployment_id,
             workflow,
+            workflow_principal,
         })
     }
 }
@@ -1364,6 +1356,7 @@ impl Capture {
             .matches_final(&saved_environment.inputs)
             || saved_environment.workflow_resource_id.as_deref()
                 != Some(prepared.workflow.workflow_resource_id.as_str())
+            || saved_environment.workflow_principal_id != Some(prepared.workflow_principal)
         {
             return;
         }

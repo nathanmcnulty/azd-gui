@@ -408,10 +408,13 @@ unique locator that the owned azd process emits to a private
 `AZD_DEPLOYMENT_ID_FILE`. Azd 1.40.0 emits it just before Bicep submission and
 omits it on its cached or canceled path. The native binder accepts exactly one
 locator for the selected subscription and resource group. It then checks the exact deployment ID,
-successful provisioning state and string workflow output in the bounded ARM
-response. The workflow must be in the admitted resource group. A successful
+successful provisioning state, workflow resource ID and managed identity principal
+in the bounded ARM response. The workflow must be in the admitted resource group.
+The native reader checks the live workflow principal against the deployment output
+before reading callback metadata or dispatching the hook. A successful
 readback is consumed once and binds to the full admitted operation context.
-Only the normalized deployment and workflow IDs move forward in capture.
+Capture retains the normalized deployment and workflow IDs, verified principal,
+and callback hostname.
 
 The binder reads through the original native-owned handle. The capture checks
 the selected tenant and enabled subscription with a live public Azure ARM read
@@ -431,9 +434,9 @@ producer's known deployment outputs. Every other saved value must match the
 admitted inputs. The application object and client IDs are also legacy selectors.
 Each nonempty admitted ID must remain the same. A missing ID may be filled by a
 successful producer, which must write a complete pair of valid IDs. The final
-saved workflow ID must match both the independent
-native ID and the child observation. The saved file corroborates that match
-without supplying hostname provenance. Failure, cancellation or incomplete
+saved workflow ID must match both the independent native ID and the child
+observation. The saved principal must match ARM readback. The saved file
+corroborates those IDs without supplying hostname provenance. Failure, cancellation or incomplete
 output leaves the capture unavailable.
 
 The receipt binds the exact final environment snapshot and the native project's
