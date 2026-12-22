@@ -2026,6 +2026,7 @@ mod tests {
             crate::application_ownership::tests::selection::typed::probe_inputs();
         for mode in [
             "ok",
+            "missingWorkflow",
             "armForeignSubject",
             "armForeignScope",
             "armConsentRequired",
@@ -2049,7 +2050,8 @@ mod tests {
             let lease = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
             let retained = PriorArmSession::enroll(&candidate, &binding.tenant_id).unwrap();
             assert!(Arc::ptr_eq(&lease, &retained));
-            fixture.control(mode, 0);
+            let missing_workflow = mode == "missingWorkflow";
+            fixture.control(if missing_workflow { "ok" } else { mode }, 0);
             std::fs::write(
                 fixture.root.path().join("arm.json"),
                 json!({
@@ -2062,7 +2064,7 @@ mod tests {
                 "subscription": "22222222-2222-4222-8222-222222222222",
                 "group": "rg-fixture",
                 "deployment": "dev-fixture",
-                "workflow": "fixture",
+                "workflow": if missing_workflow { "" } else { "fixture" },
                 "operation": "callback"
             });
             let response = lease.read(parameters.clone(), || true).await;
@@ -2084,6 +2086,7 @@ mod tests {
                 assert_eq!(reads[0]["path"], "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/fixture/triggers/manual/listCallbackUrl");
                 let arm_fixture = fixture.root.path().join("arm.json");
                 let mut deployment_request = parameters.clone();
+                deployment_request["workflow"] = json!("");
                 deployment_request["operation"] = json!("deployment");
                 let principal_output = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID";
                 let deployment = json!({

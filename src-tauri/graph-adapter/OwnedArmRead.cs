@@ -23,7 +23,8 @@ public sealed partial class OwnedGraphSession
             if (!options.SavedReview || !verified || account is null || reviewSubject is null ||
                 applicationReadCredential is not { } graph || !Guid.TryParseExact(subscription, "D", out var sub) ||
                 sub == Guid.Empty || !ArmGroup.IsMatch(group) || group.EndsWith('.') ||
-                !ArmDeployment.IsMatch(deployment) || deployment is "." or ".." || !ArmWorkflow.IsMatch(workflow))
+                !ArmDeployment.IsMatch(deployment) || deployment is "." or ".." ||
+                (workflow.Length != 0 ? !ArmWorkflow.IsMatch(workflow) : operation is "workflow" or "callback"))
                 throw new GraphBoundaryException("ArmReviewUnavailable");
             Validate(graph);
 

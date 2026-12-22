@@ -801,34 +801,23 @@ async fn pre_hook_host_uses_only_the_projected_callback_of_the_scoped_workflow()
     assert_eq!(principal, Uuid::parse_str(PRINCIPAL).unwrap());
     assert_eq!(proof.workflow_resource_id, WORKFLOW.to_ascii_lowercase());
     assert_eq!(proof.hostname, "example.logic.azure.com");
-    let [_, _, _, callback] = commands.as_slice() else {
-        panic!("expected subscription, deployment and workflow reads before callback metadata");
+    let expected = |operation, workflow| {
+        json!({
+            "subscription": context.subscription_id.as_deref().unwrap(),
+            "group": "rg-fixture",
+            "deployment": "dev-fixture-01",
+            "workflow": workflow,
+            "operation": operation,
+        })
     };
-    let url = format!(
-        "https://management.azure.com{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
-        WORKFLOW.to_ascii_lowercase()
-    );
     assert_eq!(
-        callback.args,
+        commands,
         [
-            "rest",
-            "--method",
-            "POST",
-            "--url",
-            &url,
-            "--subscription",
-            context.subscription_id.as_deref().unwrap(),
-            "--output",
-            "json",
-            "--only-show-errors",
-            "--query",
-            "{basePath:basePath}"
+            expected("subscription", ""),
+            expected("deployment", ""),
+            expected("workflow", "pim-revoke-sessions-example"),
+            expected("callback", "pim-revoke-sessions-example"),
         ]
-    );
-
-    assert_eq!(
-        callback.environment,
-        [("AZURE_LOGGING_ENABLE_LOG_FILE".into(), "false".into())]
     );
 
     let (result, calls) = query(
