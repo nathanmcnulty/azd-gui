@@ -107,6 +107,7 @@
   import {
     previewConnectedProvider,
     refreshConnectionList,
+    unverifiedConnections,
     verifyConnectionContext
   } from "./lib/controllers/connection-controller";
   import {
@@ -1250,23 +1251,29 @@
     await refreshTargetConnections(connectionTarget ?? undefined);
   }
 
-  async function refreshTargetConnections(target?: ConnectionTarget) {
+  async function refreshTargetConnections(target?: ConnectionTarget, provider?: ConnectionStatus) {
     const request = ++connectionCheckRequest;
     const session = wizardSession;
     const currentConnections = data.connections;
     verifiedConnectionTargetKey = "";
     try {
       const connections = await refreshConnectionList(currentConnections, target);
-      if (request !== connectionCheckRequest || session !== wizardSession) return;
+      if (request !== connectionCheckRequest || session !== wizardSession) return false;
       verifiedConnectionTargetKey = target ? checkedConnectionTargetKey : "";
       data = {
         ...data,
         connections
       };
+      if (!provider) return true;
+      const status = connections.find(connection => connection.id === provider.id);
+      if (!status) return false;
+      const observed = { ...status, scopes: provider.scopes };
+      return target ? connectionMeetsTarget(observed, target) : connectionMeetsRequirements(observed);
     } catch (error) {
-      if (request !== connectionCheckRequest || session !== wizardSession) return;
-      data = { ...data, connections: currentConnections.map((connection) => ({ ...connection, state: "unknown" })) };
+      if (request !== connectionCheckRequest || session !== wizardSession) return false;
+      data = { ...data, connections: unverifiedConnections(currentConnections) };
       addSystemLog(`Connection check failed: ${String(error)}`, "error");
+      return false;
     } finally {
       if (request === connectionCheckRequest && session === wizardSession) reviewSessionChanged();
     }
@@ -1281,17 +1288,19 @@
       connection.id === provider.id ? { ...connection, state: "checking" as const } : connection
     );
     data = { ...data, connections: checkingConnections };
-    const result = await verifyConnectionContext(provider, checkingConnections, target);
-    if (request !== connectionCheckRequest || session !== wizardSession || targetGeneration !== azureTargetGeneration) return;
+    const isCurrent = () => request === connectionCheckRequest && session === wizardSession && targetGeneration === azureTargetGeneration;
+    const result = await verifyConnectionContext(provider, checkingConnections, target, undefined, isCurrent);
+    if (!result || !isCurrent()) return false;
     verifiedConnectionTargetKey = target ? checkedConnectionTargetKey : "";
     data = { ...data, connections: result.connections };
-    if (result.connected) return;
+    if (result.connected) return true;
     addSystemLog(
       target
         ? `${provider.name} sign-in completed, but tenant ${target.tenantId} and subscription ${target.subscriptionId} are not visible yet. Use Check all to retry.`
         : `${provider.name} sign-in completed, but its saved context is not visible yet. Use Check all to retry.`,
       "warning"
     );
+    return false;
   }
 
   async function connect(provider: ConnectionStatus, target?: ConnectionTarget) {
@@ -1299,8 +1308,9 @@
       const review = requirementReview;
       if (!review || !graphExpectedAccount || !graphExpectedClientId) {
         addSystemLog("Enter the exact Graph account, application client ID and tenant before approving an owned session.", "error");
-        return;
+        return false;
       }
+      const request = ++connectionCheckRequest;
       const session = wizardSession;
       const context = prerequisiteEvaluationKey;
       const epoch = graphSessionEpoch;
@@ -1309,23 +1319,24 @@
       graphSessionOpening = true;
       try {
         await graphSessionDisposal;
-        if (epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return;
+        if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
         await requestGraphSession(review.selection, review.snapshot, expectedAccount, expectedClientId);
-        if (epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return;
-        await refreshTargetConnections(target);
+        if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
+        return await refreshTargetConnections(target, provider);
       } catch (error) {
-        if (epoch === graphSessionEpoch && session === wizardSession) addSystemLog(`Owned Graph session failed: ${String(error)}`, "error");
+        if (request === connectionCheckRequest && epoch === graphSessionEpoch && session === wizardSession) addSystemLog(`Owned Graph session failed: ${String(error)}`, "error");
+        return false;
       } finally {
         if (epoch === graphSessionEpoch) {
           graphSessionOpening = false;
           reviewSessionChanged();
         }
       }
-      return;
     }
+    const request = ++connectionCheckRequest;
     const session = wizardSession;
     const targetGeneration = azureTargetGeneration;
-    connectionCheckRequest += 1;
+    const isCurrent = () => request === connectionCheckRequest && session === wizardSession && targetGeneration === azureTargetGeneration;
     verifiedConnectionTargetKey = "";
     data = { ...data, connections: data.connections.map((connection) => ({ ...connection, state: "checking", grantedScopes: [] })) };
     addSystemLog(
@@ -1339,44 +1350,30 @@
       const operationId = await login(provider.id, provider.scopes ?? [], target);
       if (data.isNative) {
         await waitForOperation(operationId);
-        if (session !== wizardSession || targetGeneration !== azureTargetGeneration) return;
-        await verifyConnection(provider, target);
-      } else {
-        if (session !== wizardSession || targetGeneration !== azureTargetGeneration) return;
-        data = {
-          ...data,
-          connections: previewConnectedProvider(data.connections, provider, target)
-        };
+        return isCurrent() && await verifyConnection(provider, target);
       }
+      if (!isCurrent()) return false;
+      data = { ...data, connections: previewConnectedProvider(data.connections, provider, target) };
+      return true;
     } catch (error) {
-      if (session !== wizardSession || targetGeneration !== azureTargetGeneration) return;
-      data = { ...data, connections: data.connections.map((connection) => ({ ...connection, state: "unknown", grantedScopes: [] })) };
+      if (!isCurrent()) return false;
+      data = { ...data, connections: unverifiedConnections(data.connections) };
       addSystemLog(`Sign-in failed: ${String(error)}`, "error");
+      return false;
     }
   }
 
   async function connectRequired() {
     const target = connectionTarget ?? undefined;
-    const requestedConfiguration = JSON.stringify([selectedEntry, wizardValues]);
+    const session = wizardSession;
+    const generation = wizardEditGeneration;
     for (const connection of requiredConnections.filter(
       (item) =>
         item.required && (!connectionMeetsRequirements(item) ||
         Boolean(target && !connectionMeetsTarget(item, target)))
     )) {
-      if (requestedConfiguration !== JSON.stringify([selectedEntry, wizardValues])) break;
-      await connect(connection, target);
-    }
-  }
-
-  async function alignRequiredConnections() {
-    const target = connectionTarget;
-    if (!target) return;
-    for (const connection of requiredConnections.filter(
-      (item) =>
-        item.required &&
-        !connectionMeetsTarget(item, target)
-    )) {
-      await connect(connection, target);
+      if (session !== wizardSession || generation !== wizardEditGeneration) break;
+      if (!await connect(connection, target)) break;
     }
   }
 
@@ -3198,7 +3195,7 @@
               <div class="callout warning">
                 <Icon name="warning" size={18} />
                 <div><strong>Selected target does not match</strong><p>Reconnect the required tools to the selected tenant and subscription, or choose their connected target.</p></div>
-                <button class="secondary" on:click={alignRequiredConnections}>Reconnect required tools</button>
+                <button class="secondary" on:click={connectRequired}>Reconnect required tools</button>
               </div>
             {/if}
             <div class="form-grid">

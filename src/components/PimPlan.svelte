@@ -50,10 +50,15 @@
     catalog = null;
     selectedMetadata = {};
     roleNotice = 'Identity changed. Selected IDs are retained and must be checked against this tenant before planning.';
-    if (!/^[a-f0-9-]{36}$/i.test(tenantId.trim())) return;
+    const tenant = tenantId.trim().toLowerCase();
+    if (!/^[a-f0-9-]{36}$/.test(tenant)) return;
     try {
-      const cached = await cachedPimRoles(tenantId.trim());
-      if (generation === identityGeneration) catalog = cached;
+      const cached = await cachedPimRoles(tenant);
+      if (generation !== identityGeneration) return;
+      if (cached && (cached.tenantId.toLowerCase() !== tenant || cached.source !== 'cached')) {
+        throw new Error('Saved role list tenant or source mismatch.');
+      }
+      catalog = cached;
     } catch { if (generation === identityGeneration) roleNotice = 'Saved role list could not be read. Refresh tenant roles or use manual IDs.'; }
   }
   function rememberSelectedRoles() {

@@ -1751,19 +1751,49 @@ impl GraphSessions {
         crate::application_ownership::ApplicationRead::from_worker(session, response)
     }
 
-    pub async fn verified_binding(&self) -> AppResult<Option<(GraphBinding, ContextEvidence)>> {
+    pub async fn verified_binding(
+        &self,
+        tenant: Option<&str>,
+        on_failure: impl FnOnce() -> AppResult<()>,
+    ) -> AppResult<Option<(GraphBinding, ContextEvidence)>> {
         let (worker, ticket) = {
             let registry = self
                 .current
                 .lock()
                 .map_err(|_| invalid("Graph sessions unavailable."))?;
-            let Some(worker) = registry.worker.as_ref().filter(|w| !w.saved_review) else {
+            let Some(worker) = registry.worker.as_ref().filter(|worker| {
+                !worker.saved_review
+                    && tenant
+                        .is_none_or(|tenant| worker.binding.tenant_id.eq_ignore_ascii_case(tenant))
+            }) else {
                 return Ok(None);
             };
             (worker.clone(), registry.generation)
         };
-        let observation = self.probe_exact(ticket, &worker, None).await?;
-        Ok(Some((worker.binding.clone(), observation)))
+        let result = worker
+            .checked_probe(|| self.ensure_current(ticket, &worker))
+            .await;
+        let mut registry = self
+            .current
+            .lock()
+            .map_err(|_| invalid("Graph sessions unavailable."))?;
+        if registry.generation != ticket
+            || !registry
+                .worker
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &worker))
+        {
+            return Ok(None);
+        }
+        match result {
+            Ok(observation) => Ok(Some((worker.binding.clone(), observation))),
+            Err(_) => {
+                // Keep revocation and approval clearing in the same registry generation.
+                registry.revoke();
+                on_failure()?;
+                Ok(None)
+            }
+        }
     }
 
     pub(crate) async fn probe_selected(
@@ -2401,7 +2431,18 @@ mod tests {
         worker.authenticate().await.unwrap();
         let sessions = GraphSessions::default();
         sessions.replace(worker.clone()).await.unwrap();
-        let (binding, _) = sessions.verified_binding().await.unwrap().unwrap();
+        assert!(sessions
+            .verified_binding(Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), || {
+                panic!("a foreign target must not invalidate approvals")
+            })
+            .await
+            .unwrap()
+            .is_none());
+        let (binding, _) = sessions
+            .verified_binding(Some(&worker.binding.tenant_id), || Ok(()))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(binding, worker.binding);
         assert_eq!(
             fixture
@@ -2411,6 +2452,24 @@ mod tests {
                 .count(),
             1
         );
+        fixture.control("applicationExpired", 0);
+        let mut revoked = false;
+        assert!(sessions
+            .verified_binding(Some(&worker.binding.tenant_id), || {
+                revoked = true;
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .is_none());
+        assert!(revoked);
+        assert!(sessions
+            .verified_binding(Some(&worker.binding.tenant_id), || {
+                panic!("an already revoked session must not clear approvals again")
+            })
+            .await
+            .unwrap()
+            .is_none());
         worker.close().await;
     }
 
