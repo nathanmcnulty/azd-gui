@@ -1,10 +1,13 @@
-//! Private prior-deployment transport bound to the owned Graph worker.
+//! Private deployment-read transport bound to the owned Graph worker.
 //! An installed Azure CLI or ambient account context supplies no authority.
 use super::{invalid, AppResult, OperationEvidenceContext};
 use crate::graph_session::ApplicationWorker;
 
 #[cfg(not(test))]
-pub(super) struct Lease(std::sync::Arc<crate::graph_session::PriorArmSession>);
+pub(super) struct Lease {
+    session: std::sync::Arc<crate::graph_session::PriorArmSession>,
+    target: OperationEvidenceContext,
+}
 
 #[cfg(not(test))]
 impl Lease {
@@ -21,20 +24,31 @@ impl Lease {
         }
         let tenant = target.tenant_id.as_deref().ok_or_else(invalid)?;
         crate::graph_session::PriorArmSession::enroll(worker, tenant)
-            .map(Self)
+            .map(|session| Self {
+                session,
+                target: target.clone(),
+            })
             .ok_or_else(invalid)
     }
 
     pub(super) fn guard<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
-        self.0.guard(action)
+        self.session.guard(action)
+    }
+
+    pub(super) fn matches_target(&self, target: &OperationEvidenceContext) -> bool {
+        &self.target == target
     }
 
     pub(super) async fn read(
         &self,
+        target: &OperationEvidenceContext,
         parameters: serde_json::Value,
         current: impl Fn() -> bool,
     ) -> AppResult<Vec<u8>> {
-        self.0.read(parameters, current).await
+        if !self.matches_target(target) {
+            return Err(invalid());
+        }
+        self.session.read(parameters, current).await
     }
 }
 

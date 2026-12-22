@@ -416,16 +416,15 @@ readback is consumed once and binds to the full admitted operation context.
 Capture retains the normalized deployment and workflow IDs, verified principal,
 and callback hostname.
 
-The binder reads through the original native-owned handle. The capture checks
-the selected tenant and enabled subscription with a live public Azure ARM read
-before a second GET to the exact resource-group deployment. The runner rejects
-identifiers that the Windows Azure CLI wrapper cannot pass safely. Both requests limit captured output,
-and the deployment query returns only the deployment ID, status and workflow
-output. Before starting the reviewed hook, the native reader obtains the
-existing workflow trigger's hostname from ARM's `listCallbackUrl` metadata
-action. The CLI projects `basePath` alone and disables file logging for that
-child. The native reader validates the unsigned HTTPS path and retains only
-the DNS hostname. The later hook
+The binder reads through the original native-owned handle. Same-invocation
+readback requires the owned Graph worker's same-user ARM lease. It checks the
+enabled subscription and exact resource-group deployment before requesting the
+workflow named in the deployment output. The ARM adapter projects only the
+required fields, including the unsigned callback base path. Native code
+validates that path and retains only its DNS hostname. The readback does not
+invoke Azure CLI or use an ambient account. Production admission still
+requires a lifecycle issuer to supply the worker lease.
+The later hook
 observation must agree on both the workflow ID and hostname. This later capture cannot establish authority for the wizard's
 pre-lifecycle review. The private locator is issued too late for that purpose.
 

@@ -1,7 +1,5 @@
 //! Native-only evidence for the registered azd-pim workflow producer.
 //! Generic azd output and saved artifacts never enter this channel.
-#[cfg(not(test))]
-use super::capture_raw;
 use super::workflow_producer::ProvisionProject;
 use super::{read_bounded_output, CommandSpec, Executable, OperationPersistence};
 use crate::{
@@ -37,8 +35,6 @@ const LIMIT: usize = 1024;
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
 const AZD_DEPLOYMENT_ID_FILE: &str = "AZD_DEPLOYMENT_ID_FILE";
 const ARM_READBACK_LIMIT: usize = 64 * 1024;
-#[cfg(not(test))]
-const ARM_READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const WORKFLOW_ID: &str = "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID";
 const WORKFLOW_PRINCIPAL: &str = "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID";
 const APPLICATION_OBJECT_ID: &str = "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID";
@@ -121,6 +117,8 @@ pub(super) struct Capture {
     // registered project remains the authority for saved inputs and history.
     provision_project: Option<ProvisionProject>,
     readback: DeploymentReadback,
+    #[cfg(not(test))]
+    arm: Option<arm::Lease>,
     completion: oneshot::Sender<Receipt>,
     #[cfg(all(test, windows))]
     offline_powershell: Option<std::path::PathBuf>,
@@ -181,6 +179,8 @@ pub(super) struct PreparedCapture {
     admitted: SavedEnvironment,
     deployment_id: String,
     context: OperationEvidenceContext,
+    #[cfg(not(test))]
+    arm: arm::Lease,
     #[cfg(test)]
     fixture: Option<ReadbackFixture>,
 }
@@ -423,16 +423,27 @@ async fn read_pre_hook_workflow<F, T>(
     mut query: F,
 ) -> AppResult<(Observation, Uuid)>
 where
-    F: FnMut(CommandSpec) -> T,
+    F: FnMut(serde_json::Value) -> T,
     T: Future<Output = AppResult<Vec<u8>>>,
 {
-    let workflow = read_arm_workflow(context, deployment_id, &mut query).await?;
-    let principal =
-        read_workflow_principal(context, &workflow.id, async |spec| query(spec).await).await?;
+    let mut read = |workflow, spec| {
+        let request = owned_arm_parameters(context, deployment_id, workflow, spec);
+        let reply = request.map(&mut query);
+        async move { reply?.await }
+    };
+    let workflow = read_arm_workflow(context, deployment_id, |spec| read(None, spec)).await?;
+    let principal = read_workflow_principal(context, &workflow.id, async |spec| {
+        read(Some(&workflow.id), spec).await
+    })
+    .await?;
     if principal != workflow.principal_id {
         return Err(invalid());
     }
-    Ok((read_callback(context, workflow.id, query).await?, principal))
+    let observation = read_callback(context, workflow.id.clone(), |spec| {
+        read(Some(&workflow.id), spec)
+    })
+    .await?;
+    Ok((observation, principal))
 }
 
 async fn read_callback<F, T>(
@@ -533,15 +544,69 @@ fn arm_read(method: &str, subscription: &str, url: &str, projection: &str) -> Co
     )
 }
 
-#[cfg(not(test))]
-async fn capture_arm(spec: CommandSpec) -> AppResult<Vec<u8>> {
-    let output = capture_raw(spec, ARM_READBACK_TIMEOUT, ARM_READBACK_LIMIT + 1)
-        .await
-        .map_err(|_| invalid())?;
-    if !output.success {
+// Only the worker's fixed projections cross its RPC. No CLI process is
+// started, and initial reads do not require a guessed workflow name.
+fn owned_arm_parameters(
+    context: &OperationEvidenceContext,
+    deployment: &str,
+    workflow: Option<&str>,
+    spec: CommandSpec,
+) -> AppResult<serde_json::Value> {
+    let sub = context
+        .subscription_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(invalid)?
+        .to_string();
+    let group = context.resource_group.as_deref().ok_or_else(invalid)?;
+    let deployment = scoped_deployment_id(deployment, context)?;
+    let deployment_name = deployment.rsplit('/').next().ok_or_else(invalid)?;
+    if context.azure_cloud.as_deref() != Some("AzureCloud")
+        || workflow.is_some_and(|id| !scoped_workflow_id(id, context))
+        || !matches!(spec.executable, Executable::AzureCli)
+        || spec
+            .args
+            .get(6)
+            .is_none_or(|arg| !arg.eq_ignore_ascii_case(&sub))
+    {
         return Err(invalid());
     }
-    Ok(output.stdout)
+    let prefix = "https://management.azure.com";
+    let matches = |method: &str, url: String| {
+        spec.args.get(2).is_some_and(|arg| arg == method) && spec.args.get(4) == Some(&url)
+    };
+    let (operation, workflow_name) = if matches(
+        "GET",
+        format!("{prefix}/subscriptions/{sub}?api-version=2022-12-01"),
+    ) {
+        ("subscription", "")
+    } else if matches(
+        "GET",
+        format!("{prefix}{deployment}?api-version=2025-04-01"),
+    ) {
+        ("deployment", "")
+    } else {
+        let workflow = workflow.ok_or_else(invalid)?;
+        let name = workflow.rsplit('/').next().ok_or_else(invalid)?;
+        if matches("GET", format!("{prefix}{workflow}?api-version=2019-05-01")) {
+            ("workflow", name)
+        } else if matches(
+            "POST",
+            format!("{prefix}{workflow}/triggers/manual/listCallbackUrl?api-version=2019-05-01"),
+        ) {
+            ("callback", name)
+        } else {
+            return Err(invalid());
+        }
+    };
+    Ok(serde_json::json!({
+        "subscription": sub,
+        "group": group,
+        "deployment": deployment_name,
+        "workflow": workflow_name,
+        "operation": operation,
+    }))
 }
 
 mod arm;
@@ -789,62 +854,9 @@ impl PriorTarget {
         }
         #[cfg(not(test))]
         {
-            let sub = self
-                .context
-                .subscription_id
-                .as_deref()
-                .ok_or_else(invalid)?;
-            let group = self.context.resource_group.as_deref().ok_or_else(invalid)?;
-            let deployment = scoped_deployment_id(_deployment, &self.context)?;
-            let deployment_name = deployment.rsplit('/').next().ok_or_else(invalid)?;
-            let workflow_name = self.workflow_id.rsplit('/').next().ok_or_else(invalid)?;
-            let prefix = "https://management.azure.com";
-            let candidates = [
-                (
-                    "subscription",
-                    "GET",
-                    format!("{prefix}/subscriptions/{sub}?api-version=2022-12-01"),
-                ),
-                (
-                    "deployment",
-                    "GET",
-                    format!("{prefix}{deployment}?api-version=2025-04-01"),
-                ),
-                (
-                    "workflow",
-                    "GET",
-                    format!("{prefix}{}?api-version=2019-05-01", self.workflow_id),
-                ),
-                (
-                    "callback",
-                    "POST",
-                    format!(
-                        "{prefix}{}/triggers/manual/listCallbackUrl?api-version=2019-05-01",
-                        self.workflow_id
-                    ),
-                ),
-            ];
-            let (operation, _, _) = candidates
-                .iter()
-                .find(|(_, method, url)| {
-                    matches!(spec.executable, Executable::AzureCli)
-                        && spec.args.get(2).is_some_and(|value| value == method)
-                        && spec.args.get(4) == Some(url)
-                        && spec.args.get(6).is_some_and(|value| value == sub)
-                })
-                .ok_or_else(invalid)?;
-            self.arm
-                .read(
-                    serde_json::json!({
-                        "subscription": sub,
-                        "group": group,
-                        "deployment": deployment_name,
-                        "workflow": workflow_name,
-                        "operation": operation,
-                    }),
-                    current,
-                )
-                .await
+            let parameters =
+                owned_arm_parameters(&self.context, _deployment, Some(&self.workflow_id), spec)?;
+            self.arm.read(&self.context, parameters, current).await
         }
     }
 
@@ -882,6 +894,18 @@ impl PreparedCapture {
         self,
         persistence: &OperationPersistence,
     ) -> AppResult<VerifiedCapture> {
+        let current = || {
+            saved_environment(
+                &persistence.database,
+                &persistence.project_path,
+                &self.context,
+            )
+            .as_ref()
+                == Some(&self.admitted)
+        };
+        if !current() {
+            return Err(invalid());
+        }
         #[cfg(test)]
         let (workflow, workflow_principal) = {
             let mut responses = self.fixture.ok_or_else(invalid)?.responses.into_iter();
@@ -892,16 +916,11 @@ impl PreparedCapture {
         };
         #[cfg(not(test))]
         let (workflow, workflow_principal) =
-            read_pre_hook_workflow(&self.context, &self.deployment_id, capture_arm).await?;
-
-        if saved_environment(
-            &persistence.database,
-            &persistence.project_path,
-            &self.context,
-        )
-        .as_ref()
-            != Some(&self.admitted)
-        {
+            read_pre_hook_workflow(&self.context, &self.deployment_id, |parameters| {
+                self.arm.read(&self.context, parameters, &current)
+            })
+            .await?;
+        if !current() {
             return Err(invalid());
         }
         Ok(VerifiedCapture {
@@ -1218,7 +1237,16 @@ impl Capture {
             return Err(invalid());
         }
         #[cfg(not(test))]
-        require_owned_hook_authentication(self.producer_revision)?;
+        {
+            require_owned_hook_authentication(self.producer_revision)?;
+            if self
+                .arm
+                .as_ref()
+                .is_none_or(|lease| !lease.matches_target(context))
+            {
+                return Err(invalid());
+            }
+        }
         #[cfg(test)]
         if self.readback.fixture.is_none() {
             require_owned_hook_authentication(self.producer_revision)?;
@@ -1288,6 +1316,8 @@ impl Capture {
     ) -> AppResult<(CommandSpec, PreparedCapture)> {
         let persistence = persistence.ok_or_else(invalid)?;
         let context = self.admitted_context(kind, persistence)?;
+        #[cfg(not(test))]
+        let arm = self.arm.take().ok_or_else(invalid)?;
         let deployment_id = self.readback.take_locator(context)?;
         let saved = saved_environment(&persistence.database, &persistence.project_path, context)
             .ok_or_else(invalid)?;
@@ -1318,6 +1348,8 @@ impl Capture {
                 admitted: saved,
                 deployment_id,
                 context: context.clone(),
+                #[cfg(not(test))]
+                arm,
                 #[cfg(test)]
                 fixture: self.readback.fixture.take(),
             },
