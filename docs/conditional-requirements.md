@@ -151,5 +151,7 @@ out-of-classification IDs. IDs are normalized and sorted before serialization.
 The fixture supports offline configuration only. GUI preparation and lifecycle
 execution reject synthetic declarations. CLI operators can use their
 template's documented GUID inputs. An earlier GUI can use a separately reviewed
-legacy manifest with manual fields. The live PIM provider and its Graph
-permissions are tracked in #155, with native tenant qualification in #162.
+legacy manifest with manual fields. The [PIM role picker](PIM-READ-ONLY-PLAN.md#tenant-role-choices)
+is shipped separately from this synthetic manifest provider. Windows qualification
+of the PIM picker and its owned tenant session remains open in
+[#162](https://github.com/nathanmcnulty/azd-gui/issues/162).

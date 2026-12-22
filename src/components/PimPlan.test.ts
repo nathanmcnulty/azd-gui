@@ -317,6 +317,22 @@ describe('tenant role selection and refresh', () => {
     expect(screen.getAllByLabelText('Role definition IDs')[0]).toHaveValue('');
     expect(screen.queryByRole('region', { name: 'PIM plan review' })).not.toBeInTheDocument();
   });
+  it.each(['foreign tenant', 'live label'] as const)('ignores a cached reply with a %s and keeps manual IDs', async problem => {
+    vi.mocked(rolesApi.cachedPimRoles).mockResolvedValue({
+      tenantId: problem === 'foreign tenant' ? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' : review.binding.tenantId,
+      source: problem === 'live label' ? 'live' : 'cached',
+      retrievedAt: '2026-11-04T00:00:00Z',
+      roles: [{ id: review.configuration.privilegedRoleIds[0], displayName: 'Unverified cached role',
+        isPrivileged: true, isEnabled: true, isBuiltIn: false }]
+    });
+
+    await prepare();
+
+    expect(screen.queryByLabelText(/Unverified cached role/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Saved role list could not be read/)).toBeInTheDocument();
+    expect(screen.getAllByLabelText('Role definition IDs')[0]).toHaveValue(review.configuration.privilegedRoleIds[0]);
+    expect(api.connectPimPlan).not.toHaveBeenCalled();
+  });
   it('keeps a complete cache and timestamp after a failed refresh', async () => {
     await prepare(); await connect();
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh tenant roles' }));

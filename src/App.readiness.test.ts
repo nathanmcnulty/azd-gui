@@ -220,6 +220,42 @@ it('distinguishes a connected account with the wrong target from a verified acco
   expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
 });
 
+it.each(['success', 'error'] as const)('ignores a superseded reconnect %s for the same target', async outcome => {
+  const old = deferred<string>();
+  const login = vi.spyOn(bridge, 'login').mockImplementationOnce(() => old.promise).mockResolvedValue('new-operation');
+  render(App);
+  await fireEvent.click(await screen.findByRole('button', { name: /^Connections,/i }));
+  const azd = screen.getByRole('heading', { name: 'Azure Developer CLI' }).closest('article')!;
+  const azure = screen.getByRole('heading', { name: 'Azure CLI' }).closest('article')!;
+  await fireEvent.click(within(azd).getByRole('button', { name: /connect/i }));
+  await fireEvent.click(within(azure).getByRole('button', { name: /connect/i }));
+  await within(azure).findByText('connected');
+  await act(() => outcome === 'success' ? old.resolve('old-operation') : old.reject(new Error('superseded reconnect')));
+
+  expect(login).toHaveBeenCalledTimes(2);
+  expect(within(azure).getByText('connected')).toBeInTheDocument();
+  expect(within(azd).queryByText('connected')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Sign-in failed:.*superseded reconnect/)).not.toBeInTheDocument();
+});
+
+it('stops a reconnect batch before prompting the next provider if the target changes', async () => {
+  const connections = (await bridge.refreshConnections()).map(connection => ({
+    ...connection, state: 'connected' as const, tenantId: otherSubscription, subscriptionId: otherSubscription
+  }));
+  vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
+  vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections);
+  const first = deferred<string>();
+  const login = vi.spyOn(bridge, 'login').mockImplementationOnce(() => first.promise).mockResolvedValue('unexpected-next');
+  await environment();
+  await fireEvent.click(await screen.findByRole('button', { name: 'Reconnect required tools' }));
+  expect(login).toHaveBeenCalledTimes(1);
+  await fireEvent.input(screen.getByPlaceholderText('Subscription ID'), { target: { value: otherSubscription } });
+  await act(() => first.resolve('old-target-operation'));
+
+  expect(login).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
+});
+
 it('keeps the new target unverified when an old target check finishes late', async () => {
   const connections = await bridge.refreshConnections();
   vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });

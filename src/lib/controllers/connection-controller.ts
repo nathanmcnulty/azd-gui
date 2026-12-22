@@ -1,5 +1,5 @@
 import { refreshConnections } from "../bridge";
-import { connectionMeetsTarget } from "../connections";
+import { connectionMeetsRequirements, connectionMeetsTarget } from "../connections";
 import type { ConnectionStatus, ConnectionTarget } from "../types";
 
 export async function refreshConnectionList(
@@ -9,29 +9,40 @@ export async function refreshConnectionList(
   return refreshConnections(target);
 }
 
+export function unverifiedConnections(connections: ConnectionStatus[]): ConnectionStatus[] {
+  return connections.map(connection => ({
+    ...connection,
+    state: "unknown",
+    grantedScopes: [],
+    wrongActiveAccount: undefined,
+    detail: "Connection status could not be verified."
+  }));
+}
+
 export async function verifyConnectionContext(
   provider: ConnectionStatus,
   current: ConnectionStatus[],
   target?: ConnectionTarget,
-  delays = [0, 400, 1200]
-): Promise<{ connections: ConnectionStatus[]; connected: boolean }> {
+  delays = [0, 400, 1200],
+  isCurrent = () => true
+): Promise<{ connections: ConnectionStatus[]; connected: boolean } | null> {
   let connections = current;
   for (const [attempt, delay] of delays.entries()) {
+    if (!isCurrent()) return null;
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (!isCurrent()) return null;
     try {
       connections = await refreshConnectionList(connections, target);
+      if (!isCurrent()) return null;
       const refreshed = connections.find((connection) => connection.id === provider.id);
-      if (refreshed?.state === "connected" && (!target || connectionMeetsTarget(refreshed, target))) {
+      if (refreshed && (target
+        ? connectionMeetsTarget(refreshed, target)
+        : connectionMeetsRequirements(refreshed))) {
         return { connections, connected: true };
       }
-    } catch (error) {
-      if (attempt === delays.length - 1) {
-        connections = connections.map((connection) =>
-          connection.id === provider.id
-            ? { ...connection, state: "unknown", detail: `Status check failed: ${String(error)}` }
-            : connection
-        );
-      }
+    } catch {
+      if (!isCurrent()) return null;
+      if (attempt === delays.length - 1) connections = unverifiedConnections(connections);
     }
   }
   return { connections, connected: false };

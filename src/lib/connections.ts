@@ -11,7 +11,7 @@ export function missingRequestedScopes(connection: ConnectionStatus): string[] {
 }
 
 export function connectionMeetsRequirements(connection: ConnectionStatus): boolean {
-  return connection.state === "connected" && (!connection.azureCloud || connection.azureCloud === "AzureCloud") && missingRequestedScopes(connection).length === 0;
+  return connection.state === "connected" && !connection.wrongActiveAccount && (!connection.azureCloud || connection.azureCloud === "AzureCloud") && missingRequestedScopes(connection).length === 0;
 }
 
 export function connectionMeetsTarget(
