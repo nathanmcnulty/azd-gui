@@ -351,18 +351,43 @@ it('clears provider readiness when the native login operation is cancelled', asy
   expect(refresh).not.toHaveBeenCalled();
 });
 
-it.each(['displayed', 'pending', 'completed preview', 'pending preview'] as const)('invalidates %s readiness when the verified credential expires', async mode => {
+it('stops the native wizard reconnect batch on cancellation', async () => {
+  const data = await bridge.bootstrap();
+  data.isNative = true;
+  vi.spyOn(bridge, 'bootstrap').mockResolvedValue(data);
+  vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
+  let emit!: Parameters<typeof bridge.onOperationEvent>[0];
+  vi.spyOn(bridge, 'onOperationEvent').mockImplementation(async listener => { emit = listener; return () => {}; });
+  const connections = (await bridge.refreshConnections()).map(connection => ({ ...connection, tenantId: otherSubscription, subscriptionId: otherSubscription }));
+  const refresh = vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections);
+  const login = vi.spyOn(bridge, 'login').mockResolvedValue('cancelled-batch-sign-in');
+  await environment();
+  await screen.findByText('Selected target does not match');
+  const checks = refresh.mock.calls.length;
+  await fireEvent.click(screen.getByRole('button', { name: 'Reconnect required tools' }));
+  expect(login).toHaveBeenCalledOnce();
+  await act(() => emit({
+    operationId: 'cancelled-batch-sign-in', kind: 'login', state: 'cancelled', timestamp: new Date().toISOString(),
+    stream: 'system', level: 'warning', message: 'Cancelled at the native sign-in window.'
+  }));
+  expect(screen.getByText(/Sign-in cancelled. Check the connection/)).toBeInTheDocument();
+  expect(login).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledTimes(checks);
+  expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
+});
+
+it.each(['displayed', 'pending', 'completed preview', 'pending preview', 'expired Continue'] as const)('invalidates %s readiness when the verified credential expires', async mode => {
   vi.setSystemTime(new Date('2026-12-23T10:00:00Z'));
   const data = await bridge.bootstrap();
   data.isNative = true;
   let emit!: Parameters<typeof bridge.onOperationEvent>[0];
   vi.spyOn(bridge, 'onOperationEvent').mockImplementation(async listener => { emit = listener; return () => {}; });
-  const start = vi.spyOn(bridge, 'startAzdOperation').mockResolvedValue('expiry-preview');
+  const start = vi.spyOn(bridge, 'startAzdOperation').mockResolvedValueOnce('expiry-preview').mockResolvedValue('fresh-preview');
   data.catalog.entries.find(entry => entry.id === 'maester-automation')!.manifest!.requiresInteractiveTerminal = false;
   vi.spyOn(bridge, 'bootstrap').mockResolvedValue(data);
   vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
   const connections = await bridge.refreshConnections();
-  vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections.map(connection => connection.id === 'azd'
+  const refresh = vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections.map(connection => connection.id === 'azd'
     ? { ...connection, expiresOn: '2026-12-23T10:01:00Z' } : connection));
   const result = deferred<PermissionCheckResult[]>();
   const proof = vi.spyOn(bridge, 'checkRequirementPermissions').mockImplementation(() => result.promise);
@@ -378,8 +403,8 @@ it.each(['displayed', 'pending', 'completed preview', 'pending preview'] as cons
   }));
   expect(results.length).toBeGreaterThan(0);
   const resultsRegion = () => screen.queryByRole('region', { name: 'Permission check results' });
-  const completePreview = () => emit({
-    operationId: 'expiry-preview', kind: 'preview', state: 'succeeded', timestamp: new Date().toISOString(),
+  const completePreview = (operationId = 'expiry-preview') => emit({
+    operationId, kind: 'preview', state: 'succeeded', timestamp: new Date().toISOString(),
     stream: 'system', level: 'success', message: 'Fixture preview completed.'
   });
   if (mode !== 'pending') {
@@ -387,26 +412,43 @@ it.each(['displayed', 'pending', 'completed preview', 'pending preview'] as cons
     expect(resultsRegion()).toHaveTextContent('Fixture permission evidence');
     if (mode !== 'displayed') await waitFor(() => expect(start).toHaveBeenCalledOnce());
   }
+  if (mode === 'completed preview' || mode === 'expired Continue') await act(() => completePreview());
   if (mode === 'completed preview') {
-    await act(completePreview);
     await next();
     expect(screen.getByRole('button', { name: 'Deploy with azd up' })).toBeEnabled();
   }
   vi.setSystemTime(new Date('2026-12-23T10:01:00Z'));
-  await act(() => document.dispatchEvent(new Event('visibilitychange')));
+  if (mode === 'expired Continue') {
+    const advance = screen.getByRole('button', { name: /^continue$/i });
+    expect(advance).toBeEnabled();
+    await fireEvent.click(advance);
+    expect(screen.queryByRole('button', { name: 'Deploy with azd up' })).not.toBeInTheDocument();
+  } else await act(() => document.dispatchEvent(new Event('visibilitychange')));
   if (mode === 'pending') {
     await act(() => result.resolve(results));
     expect(screen.getByText(/Connection changed during permission checks/i)).toBeInTheDocument();
   }
-  if (mode === 'pending preview') await act(completePreview);
+  if (mode === 'pending preview') await act(() => completePreview());
   expect(resultsRegion()).toBeNull();
   if (mode === 'completed preview') {
     expect(screen.getByRole('button', { name: 'Deploy with azd up' })).toBeDisabled();
     expect(screen.getByText(/run readiness checks and preview again/i)).toBeInTheDocument();
     expect(start).toHaveBeenCalledOnce();
+    const back = () => screen.getByRole('button', { name: 'Back' });
+    await fireEvent.click(back());
+    await fireEvent.click(back());
+    refresh.mockResolvedValue(connections);
+    await fireEvent.click(screen.getByRole('button', { name: 'Check accounts again' }));
+    await screen.findByText(/Verified for tenant/);
+    await next();
+    await fireEvent.click(screen.getByRole('button', { name: /^run checks and preview$/i }));
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    await act(() => completePreview('fresh-preview'));
+    await next();
+    expect(screen.getByRole('button', { name: 'Deploy with azd up' })).toBeEnabled();
   } else {
     expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
-    if (mode !== 'pending preview') expect(prepare).not.toHaveBeenCalled();
+    if (mode === 'displayed' || mode === 'pending') expect(prepare).not.toHaveBeenCalled();
   }
 });
 

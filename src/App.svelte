@@ -1036,6 +1036,7 @@
 
   async function nextStep() {
     if (!wizardPlan) return;
+    if (activePage?.kind === "preflight" && (updateConnectionExpiry() || !preflightRan)) return;
     if (activePage?.kind === "connections" && !requiredConnections.filter(connection => connection.required).every(connectionMeetsRequirements)) return;
     if (activePage?.kind === "environment" && (!connectionTarget || !requiredConnections.filter(connection => connection.required)
       .every(connection => connectionMeetsTarget(connection, connectionTarget!)))) return;
@@ -3504,7 +3505,7 @@
               <div class={`deployment-orb ${wizardDeploymentState}`}>
                 {#if wizardDeploymentState === "running"}<span class="spinner"></span>{:else if wizardDeploymentState === "succeeded"}<Icon name="check" size={38} />{:else if wizardDeploymentState === "failed" || wizardDeploymentState === "cancelled"}<Icon name="warning" size={38} />{:else}<Icon name="cloud" size={38} />{/if}
               </div>
-              <h2>{wizardDeploymentState === "succeeded" ? "Deployment complete" : wizardDeploymentState === "failed" ? "Deployment needs attention" : wizardDeploymentState === "cancelled" ? "Deployment cancelled" : wizardDeploymentState === "running" ? "Deploying with azd" : "Ready for azd up"}</h2>
+              <h2>{wizardDeploymentState === "succeeded" ? "Deployment complete" : wizardDeploymentState === "failed" ? "Deployment needs attention" : wizardDeploymentState === "cancelled" ? "Deployment cancelled" : wizardDeploymentState === "running" ? "Deploying with azd" : !requiresInteractiveTerminal && !preflightRan ? "Readiness check required" : "Ready for azd up"}</h2>
               <p>{wizardDeploymentState === "running" ? "You can continue using the app while the operation runs." : requiresInteractiveTerminal ? "This template needs interactive input that the output-only panel cannot provide yet." : currentWizardDeployment?.error ?? wizardDeploymentEvent?.outcome?.summary ?? "The complete guided deployment runs without CLI prompts."}</p>
               {#if wizardDeploymentState === "running"}
                 <button class="danger" disabled={!currentWizardDeployment?.operationId} on:click={stopWizardDeployment}><Icon name="stop" size={15} /> Cancel deployment</button>
