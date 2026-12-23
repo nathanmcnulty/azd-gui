@@ -285,17 +285,17 @@ it.each(['timer', 'resume', 'late response'] as const)('expires target readiness
   const refresh = vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections);
   const login = vi.spyOn(bridge, 'login');
   await environment();
-  await screen.findByText(/Verified for target/);
+  await screen.findByText(/Verified for tenant/);
 
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(new Date('2026-12-23T10:00:00Z'));
-  const expiring = connections.map(connection => connection.id === 'azureCli'
+  const expiring = connections.map(connection => connection.id === 'azd'
     ? { ...connection, expiresOn: '2026-12-23 15:30:01.000000001+05:30' } : connection);
   const pending = deferred<typeof connections>();
   refresh.mockImplementationOnce(() => mode === 'late response' ? pending.promise : Promise.resolve(expiring));
   await fireEvent.click(screen.getByRole('button', { name: 'Check accounts again' }));
   if (mode === 'timer') {
-    expect(screen.getByText(/Verified for target/)).toBeInTheDocument();
+    expect(screen.getByText(/Verified for tenant/)).toBeInTheDocument();
     await act(() => vi.advanceTimersByTimeAsync(1000));
     expect(screen.getByRole('button', { name: /^continue$/i })).toBeEnabled();
     await act(() => vi.advanceTimersByTimeAsync(1));
@@ -305,12 +305,12 @@ it.each(['timer', 'resume', 'late response'] as const)('expires target readiness
     else await act(() => pending.resolve(expiring));
   }
 
-  expect(screen.queryByText(/Verified for target/)).not.toBeInTheDocument();
-  expect(screen.getByText('Azure CLI account').parentElement).toHaveTextContent('Expired');
+  expect(screen.queryByText(/Verified for tenant/)).not.toBeInTheDocument();
+  expect(screen.getByText('Azure Developer CLI account').parentElement).toHaveTextContent('Expired');
   expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
   expect(login).not.toHaveBeenCalled();
   await fireEvent.click(screen.getByRole('button', { name: 'Check accounts again' }));
-  expect(screen.getByText(/Verified for target/)).toBeInTheDocument();
+  expect(screen.getByText(/Verified for tenant/)).toBeInTheDocument();
 });
 
 it.each(['wrong account', 'unavailable target'] as const)('blocks target readiness after %s is observed', async mode => {
@@ -358,7 +358,7 @@ it.each(['displayed', 'pending'] as const)('invalidates %s permission evidence w
   vi.spyOn(bridge, 'bootstrap').mockResolvedValue(data);
   vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
   const connections = await bridge.refreshConnections();
-  vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections.map(connection => connection.id === 'azureCli'
+  vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections.map(connection => connection.id === 'azd'
     ? { ...connection, expiresOn: '2026-12-23T10:01:00Z' } : connection));
   const result = deferred<PermissionCheckResult[]>();
   const proof = vi.spyOn(bridge, 'checkRequirementPermissions').mockImplementation(() => result.promise);

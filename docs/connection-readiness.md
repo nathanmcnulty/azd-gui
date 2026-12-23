@@ -12,7 +12,8 @@ A known credential deadline is applied to incoming status and to the
 displayed status while the app stays open. The renderer reevaluates absolute
 time when the timer wakes or the window resumes. It interprets explicit UTC
 offsets and expires at the first wall-clock millisecond at or after the
-native deadline. A provider that supplies no deadline retains its reported
+native deadline. For a verified azd tenant, the deadline is the earlier of
+the current-account and target-bound probe expiries. A provider that supplies no deadline retains its reported
 status until the next check. Expiry clears the displayed scope evidence
 and invalidates current wizard permission and preview evidence when the
 expired provider is required.
