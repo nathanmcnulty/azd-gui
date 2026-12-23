@@ -971,7 +971,7 @@ pub(super) async fn adopt_existing_application(
     state: &crate::AppState,
     request: &ReviewRequest,
     displayed_digest: &str,
-    enroll: impl Future<Output = Option<Provision>>,
+    enroll: impl std::future::Future<Output = Option<Provision>>,
     confirm: impl AsyncFnOnce(String) -> bool,
 ) -> AppResult<Outcome> {
     let provision = enroll
