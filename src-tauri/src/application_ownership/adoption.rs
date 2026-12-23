@@ -965,31 +965,19 @@ async fn adopt_held(
     .await
 }
 
-// The command wrapper supplies only a native installer provision and a stale-check digest.
-#[cfg(not(test))]
-pub(crate) async fn adopt_existing_application(
-    app: &tauri::AppHandle,
+// The IPC wrapper supplies only the native installer enrollment and OS dialog.
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+pub(super) async fn adopt_existing_application(
     state: &crate::AppState,
     request: &ReviewRequest,
     displayed_digest: &str,
-    provision: Option<Provision>,
-) -> Outcome {
-    adopt_held(
-        state,
-        request,
-        displayed_digest,
-        provision,
-        async |message| {
-            admission::picker::confirm(
-                app,
-                "Confirm local application adoption",
-                "Record explicit ownership",
-                message,
-            )
-            .await
-        },
-    )
-    .await
+    enroll: impl Future<Output = Option<Provision>>,
+    confirm: impl AsyncFnOnce(String) -> bool,
+) -> AppResult<Outcome> {
+    let provision = enroll
+        .await
+        .ok_or_else(|| invalid("The reviewed application adoption runtime is unavailable."))?;
+    Ok(adopt_held(state, request, displayed_digest, Some(provision), confirm).await)
 }
 
 pub(super) fn compatible(root: &str, target: &Target, host: Option<&str>) -> Option<()> {

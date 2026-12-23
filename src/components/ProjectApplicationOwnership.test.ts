@@ -10,6 +10,7 @@ vi.mock("../lib/application-ownership", () => ({
   selectProjectApplicationDeployment: vi.fn(),
   verifyProjectApplication: vi.fn(),
   confirmProjectApplicationReview: vi.fn(),
+  adoptProjectApplicationOwnership: vi.fn(),
   hasPendingApplicationCheckpoint: vi.fn(),
   inspectPendingApplicationCheckpoint: vi.fn(),
   resolvePendingApplicationCheckpoint: vi.fn(),
@@ -172,6 +173,64 @@ const historical = {
   verifiedAt: checkedAt, recordedAt: fixture.recordedAt, verificationDigest: verified.verificationDigest,
   receiptDigest: "b".repeat(64), ownershipSource: "verifiedLegacyMigration"
 } as const;
+
+const adoptionOutcome = {
+  outcome: "ownershipRecorded",
+  historicalReceipt: { ...historical, ownershipSource: "explicitlyAdopted" },
+  receipt: {
+    operationId: fixture.binding.objectId,
+    scopeDigest: "e".repeat(64),
+    applicationObjectId: properties.objectId,
+    applicationClientId: properties.applicationId,
+    ownershipSource: "explicitAdoption",
+    stateSha256: "f".repeat(64)
+  }
+} satisfies service.ApplicationAdoptionOutcome;
+
+it.each([false, true])("requests adoption only after a separate click and handles target changes (%s)", async stale => {
+  const selected = { ...target, contextDigest: "d".repeat(64), reviewSignInVerified: true };
+  const load = vi.mocked(service.getProjectApplicationReviewContext);
+  load.mockResolvedValueOnce({ ...target, reviewSignInVerified: true }).mockResolvedValue(selected);
+  vi.mocked(service.selectProjectApplicationDeployment).mockResolvedValue({ state: "selected", contextDigest: selected.contextDigest });
+  vi.mocked(service.verifyProjectApplication).mockResolvedValue(verified);
+  vi.mocked(service.confirmProjectApplicationReview).mockResolvedValue(receipt);
+  const adopt = vi.mocked(service.adoptProjectApplicationOwnership);
+  let finish!: (response: service.ApplicationAdoptionOutcome) => void;
+  adopt.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const gated = { ...props, requiresEnabledContext: true };
+  const view = render(ProjectApplicationOwnership, { props: gated });
+  const adoptionButton = () => screen.queryByRole("button", { name: "Request ownership adoption" });
+
+  await ready();
+  expect(adoptionButton()).toBeNull();
+  await fireEvent.click(verifyButton());
+  await acknowledge();
+  expect(adoptionButton()).toBeNull();
+  expect(adopt).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Record review decision" }));
+  expect(await screen.findByText("Review decision recorded for this session. Ownership is unchanged.")).toBeInTheDocument();
+  expect(adopt).not.toHaveBeenCalled();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Request ownership adoption" }));
+  expect(adopt).toHaveBeenCalledExactlyOnceWith({ ...request, contextDigest: selected.contextDigest }, receipt.receiptDigest);
+  expect(adoptionButton()).toBeDisabled();
+  if (stale) {
+    const fresh = { ...selected, environment: "other", contextDigest: "e".repeat(64) };
+    load.mockResolvedValue(fresh);
+    await view.rerender({ ...gated, environment: fresh.environment });
+    await ready();
+  }
+  await act(() => finish(adoptionOutcome));
+  const success = "Explicit ownership was recorded in the local PIM checkpoint.";
+  if (stale) {
+    expect(screen.queryByText(success)).toBeNull();
+    expect(screen.queryByText("Explicit adoption")).toBeNull();
+  } else {
+    expect(screen.getByText(success)).toBeInTheDocument();
+  }
+  expect(adopt).toHaveBeenCalledOnce();
+  expect(adoptionButton()).toBeNull();
+});
 
 async function chooseReceipt(contents: string) {
   const file = new File([contents], "receipt.json", { type: "application/json" });

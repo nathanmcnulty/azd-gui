@@ -1419,20 +1419,27 @@ pub(crate) async fn adopt_project_application_ownership(
     #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
     {
         let host = app.clone();
-        let unavailable = || invalid("The reviewed application adoption runtime is unavailable.");
-        let provision =
-            tauri::async_runtime::spawn_blocking(move || adoption::Provision::enroll(&host))
-                .await
-                .map_err(|_| unavailable())?
-                .ok_or_else(unavailable)?;
         let outcome = adoption::adopt_existing_application(
-            &app,
             state.inner(),
             &request,
             &receipt_digest,
-            Some(provision),
+            async move {
+                tauri::async_runtime::spawn_blocking(move || adoption::Provision::enroll(&host))
+                    .await
+                    .ok()
+                    .flatten()
+            },
+            async |message| {
+                admission::picker::confirm(
+                    &app,
+                    "Confirm local application adoption",
+                    "Record explicit ownership",
+                    message,
+                )
+                .await
+            },
         )
-        .await;
+        .await?;
         Ok(serde_json::to_value(outcome)?)
     }
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64", not(test))))]
