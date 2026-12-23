@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -140,7 +141,7 @@ public sealed partial class OwnedGraphSession : IDisposable
                 using var page = JsonDocument.Parse(ReadPimJson(next));
                 rows.AddRange(page.RootElement.GetProperty("value").EnumerateArray().Select(x => x.Clone()));
                 if (rows.Count > 5000) throw new GraphBoundaryException("InvalidPimResponse");
-                next = page.RootElement.TryGetProperty("@odata.nextLink", out var link) && link.ValueKind != JsonValueKind.Null ? link.GetString() : null;
+                next = page.RootElement.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
             }
             return rows;
         }
@@ -227,6 +228,8 @@ public sealed partial class OwnedGraphSession : IDisposable
             Progress("readStarted", grants);
             using var response = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).GetAwaiter().GetResult();
             RequireReadSuccess(response);
+            if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.Contains("Content-Range"))
+                throw new GraphBoundaryException("InvalidPimResponse");
             using var stream = response.Content.ReadAsStreamAsync(timeout.Token).GetAwaiter().GetResult();
             using var bytes = new MemoryStream();
             var buffer = new byte[8192];
@@ -238,13 +241,16 @@ public sealed partial class OwnedGraphSession : IDisposable
                     throw new GraphBoundaryException("PimResponseLimitExceeded");
                 bytes.Write(buffer, 0, count);
             }
-            using var json = JsonDocument.Parse(bytes.ToArray());
+            using var json = ParsePimPage(bytes.ToArray());
             if (json.RootElement.ValueKind != JsonValueKind.Object ||
                 !json.RootElement.TryGetProperty("value", out var values) || values.ValueKind != JsonValueKind.Array)
                 throw new GraphBoundaryException("InvalidPimResponse");
-            if (json.RootElement.TryGetProperty("@odata.nextLink", out var next) && next.ValueKind != JsonValueKind.Null)
+            RequireUnambiguousPimMembers(json.RootElement, envelope: true);
+            if (json.RootElement.TryGetProperty("@odata.nextLink", out var next))
             {
-                var link = next.GetString() ?? throw new GraphBoundaryException("InvalidPimResponse");
+                if (next.ValueKind != JsonValueKind.String)
+                    throw new GraphBoundaryException("InvalidPimResponse");
+                var link = next.GetString()!;
                 var current = new Uri(uri);
                 if (link.Length > 8192 || !Uri.TryCreate(link, UriKind.Absolute, out var target) ||
                     target.Scheme != "https" || target.Host != "graph.microsoft.com" || target.Port != 443 ||
@@ -261,6 +267,35 @@ public sealed partial class OwnedGraphSession : IDisposable
             body = json.RootElement.GetRawText();
         });
         return body!;
+    }
+
+    private static JsonDocument ParsePimPage(byte[] bytes)
+    {
+        try { return JsonDocument.Parse(bytes); }
+        catch (JsonException) { throw new GraphBoundaryException("InvalidPimResponse"); }
+    }
+
+    private static void RequireUnambiguousPimMembers(JsonElement element, bool envelope = false)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+                RequireUnambiguousPimMembers(item);
+        }
+        else if (element.ValueKind == JsonValueKind.Object)
+        {
+            // The managed and PowerShell consumers can resolve casing differently.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var member in element.EnumerateObject())
+            {
+                if (!names.Add(member.Name) || (envelope && (
+                    string.Equals(member.Name, "error", StringComparison.OrdinalIgnoreCase) ||
+                    (member.Name != "@odata.nextLink" &&
+                     string.Equals(member.Name, "@odata.nextLink", StringComparison.OrdinalIgnoreCase)))))
+                    throw new GraphBoundaryException("InvalidPimResponse");
+                RequireUnambiguousPimMembers(member.Value);
+            }
+        }
     }
 
     private bool pilotWritesArmed;

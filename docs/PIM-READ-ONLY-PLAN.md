@@ -73,7 +73,10 @@ read-only review choice, not adoption or a way to authorize enforcement.
 The registered provider shipped in [PR #176](https://github.com/nathanmcnulty/azd-gui/pull/176).
 It reads role definitions within the owned tenant session and offers stable IDs.
 A complete bounded response can update the tenant-specific local cache.
-Incomplete or denied reads leave the previous list explicitly historical.
+Each page must return HTTP 200 without a content range. Pages with an error
+envelope, duplicate JSON members, or an invalid or ambiguously spelled
+continuation are rejected. Graph omits the continuation on the final page. Incomplete or denied reads leave the previous list explicitly
+historical.
 Manual IDs remain available and require native revalidation before planning.
 Refresh rechecks selected role identity, classification and enabled state.
 Changed selections or metadata require a fresh review.

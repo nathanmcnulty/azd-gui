@@ -105,7 +105,8 @@ public static class PimReaderChecks
             (400, "GraphReadBadRequest"), (401, "GraphReadDenied"), (403, "GraphReadDenied"),
             (404, "GraphReadNotFound"), (429, "GraphReadThrottled"),
             (300, "GraphRedirectRejected"), (302, "GraphRedirectRejected"), (307, "GraphRedirectRejected"), (399, "GraphRedirectRejected"),
-            (409, "GraphReadFailed"), (500, "GraphReadFailed"), (503, "GraphReadFailed")
+            (409, "GraphReadFailed"), (500, "GraphReadFailed"), (503, "GraphReadFailed"),
+            (201, "InvalidPimResponse"), (204, "InvalidPimResponse"), (206, "InvalidPimResponse")
         })
         {
             var content = new ErrorBodyTripwire();
@@ -210,6 +211,52 @@ public static class PimReaderChecks
             }
             checks++;
         }
+        // A valid first page must not make a later malformed page usable.
+        var unexpected = new List<string>();
+        var goodNext = "{\"value\":[" + metadataRow + "],\"@odata.nextLink\":\"" + OwnedGraphSession.RoleDefinitionsUri + "?$skiptoken=page2\"}";
+        var caseLink = "\"@odata.nextlink\":\"" + OwnedGraphSession.RoleDefinitionsUri + "?$skiptoken=omitted\"";
+        foreach (var (name, body, status, contentRange) in new (string, string, HttpStatusCode, bool)[] {
+            ("error-and-value", "{\"error\":{\"message\":\"offline-private-sentinel\"},\"value\":[]}", HttpStatusCode.OK, false),
+            ("case-error-and-value", "{\"Error\":null,\"value\":[]}", HttpStatusCode.OK, false),
+            ("duplicate-value", "{\"value\":[" + metadataRow + "],\"value\":[]}", HttpStatusCode.OK, false),
+            ("duplicate-row-member", Page(Row(customId, "Custom role", false).Insert(1, "\"\\u0069d\":\"" + unknownId + "\",")), HttpStatusCode.OK, false),
+            ("case-colliding-row-member", Page(Row(customId, "Custom role", false).Insert(1, "\"ID\":\"" + unknownId + "\",")), HttpStatusCode.OK, false),
+            ("case-next-link", "{\"value\":[]," + caseLink + "}", HttpStatusCode.OK, false),
+            ("conflicting-next-links", "{\"value\":[],\"@odata.nextLink\":null," + caseLink + "}", HttpStatusCode.OK, false),
+            ("duplicate-next-links", "{\"value\":[],\"@odata.nextLink\":null,\"@odata.nextLink\":null}", HttpStatusCode.OK, false),
+            ("null-next-link", "{\"value\":[],\"@odata.nextLink\":null}", HttpStatusCode.OK, false),
+            ("nonstring-next-link", "{\"value\":[],\"@odata.nextLink\":false}", HttpStatusCode.OK, false),
+            ("malformed-json", "{\"value\":[],\"private-offline-sentinel\":", HttpStatusCode.OK, false),
+            ("partial-status", Page(), HttpStatusCode.PartialContent, false),
+            ("other-2xx-status", Page(), HttpStatusCode.Created, false),
+            ("partial-range", Page(), HttpStatusCode.OK, true)
+        })
+        foreach (int badPage in new[] { 1, 2 })
+        {
+            using var fixture = new Fixture(root, n =>
+            {
+                if (n != badPage) return Json(n == 1 ? goodNext : Page());
+                var response = new HttpResponseMessage(status) { Content = new StringContent(body) };
+                if (contentRange) response.Content.Headers.ContentRange = new(0, 10, 30);
+                return response;
+            });
+            string label = name + "/page" + badPage;
+            try
+            {
+                fixture.Session.ReadRoleCatalogJson();
+                unexpected.Add(label);
+                continue;
+            }
+            catch (GraphBoundaryException failure)
+            {
+                Check(failure.Code == "InvalidPimResponse" && failure.Message == failure.Code && failure.InnerException is null,
+                    "Malformed page exposed details or used the wrong category.");
+            }
+            Reject(() => fixture.Session.ReadRoleCatalogJson());
+            Check(fixture.Http.Calls == badPage, "Malformed page permitted a later request or retry.");
+            checks++;
+        }
+        Check(unexpected.Count == 0, "Malformed catalog accepted as complete: " + string.Join(", ", unexpected));
         return checks;
     }
 }
