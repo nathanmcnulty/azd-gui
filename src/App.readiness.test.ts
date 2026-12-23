@@ -439,7 +439,7 @@ it.each(['displayed', 'pending', 'completed preview', 'pending preview', 'expire
     await fireEvent.click(back());
     refresh.mockResolvedValue(connections);
     await fireEvent.click(screen.getByRole('button', { name: 'Check accounts again' }));
-    await screen.findByText(/Verified for tenant/);
+    await waitFor(() => expect(screen.getByText("Azure Developer CLI account").parentElement).toHaveTextContent("Verified for tenant"));
     await next();
     await fireEvent.click(screen.getByRole('button', { name: /^run checks and preview$/i }));
     await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
