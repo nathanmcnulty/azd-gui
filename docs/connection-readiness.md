@@ -16,7 +16,8 @@ native deadline. For a verified azd tenant, the deadline is the earlier of
 the current-account and target-bound probe expiries. A provider that supplies no deadline retains its reported
 status until the next check. Expiry clears the displayed scope evidence
 and invalidates current wizard permission and preview evidence when the
-expired provider is required.
+expired provider is required. A completed preview loses its readiness when the
+connection proof changes, even if the operator already reached the Deploy page.
 
 A new connection check or sign-in invalidates the wizard's earlier permission
 results. Pending checks are bound to the selected configuration and connection
@@ -28,6 +29,7 @@ a credential cache.
 The #151 offline cases use synthetic provider responses, a canceled native
 operation event, and a fake clock. They cover target and account mismatches,
 a timer at the exact deadline, a late wake and a delayed status or permission
-response. The clean-profile Windows broker/browser and multi-account
+response. The [historical Windows record](windows-acceptance-status.md) distinguishes cached
+tenant-probe evidence from a clean-profile mismatch trial. The clean-profile Windows broker/browser and multi-account
 qualification tracked in [#143](https://github.com/nathanmcnulty/azd-gui/issues/143)
 remains separate.

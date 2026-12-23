@@ -35,7 +35,7 @@ describe("credential deadline", () => {
     expect(connectionExpiryTime(graphConnection({ expiresOn }))).toBe(Date.parse(expected));
   });
 
-  it.each(["2026-11-22X12:34:56Z", "2026-11-31T12:34:56Z", "2026-11-22T12:34:56+24:00"])(
+  it.each(["2026-11-22X12:34:56Z", "2026-11-31T12:34:56Z", "2026-11-22T12:34:56+24:00", "2026-11-22T12:34:56Z\n"])(
     "does not use an invalid native timestamp %s", expiresOn => {
       expect(connectionExpiryTime(graphConnection({ expiresOn }))).toBe(Infinity);
     }

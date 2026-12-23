@@ -1754,8 +1754,8 @@
 
   async function runDeployment(action: "up" | "provision" | "deploy" = "up") {
     if (selectedEntry?.id === "pim-application-adoption") return;
-    if (updateConnectionExpiry() || !requiredConnectionsReady || !requiredConnectionsMatchTarget) {
-      addSystemLog("Check the required connections for the current target before deploying.", "warning");
+    if (updateConnectionExpiry() || !preflightRan || !requiredConnectionsReady || !requiredConnectionsMatchTarget) {
+      addSystemLog("Run readiness checks and preview again for the current target before deploying.", "warning");
       return;
     }
     if (!selectedEntry || activeOperationId || preflightStarting || operationState === "running") return;
@@ -3512,7 +3512,8 @@
                 {#if requiresInteractiveTerminal}
                   <button class="primary large" disabled={terminalOpening || interactivePreparing || regionalRetryBlocked} on:click={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
                 {:else}
-                  <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0} on:click={() => runDeployment("up")}><Icon name="play" size={16} /> {wizardDeploymentState === "succeeded" ? "Deploy again" : wizardDeploymentEvent?.outcome?.retryable ? "Retry azd up" : "Deploy with azd up"}</button>
+                  {#if !preflightRan}<p>Go back to run readiness checks and preview again for the current target.</p>{/if}
+                  <button class="primary large" disabled={!preflightRan || !requiredConnectionsMatchTarget || wizardAcknowledgementIssues.length > 0} on:click={() => runDeployment("up")}><Icon name="play" size={16} /> {wizardDeploymentState === "succeeded" ? "Deploy again" : wizardDeploymentEvent?.outcome?.retryable ? "Retry azd up" : "Deploy with azd up"}</button>
                 {/if}
               {/if}
             </div>

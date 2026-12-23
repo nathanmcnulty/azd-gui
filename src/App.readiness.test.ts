@@ -351,9 +351,13 @@ it('clears provider readiness when the native login operation is cancelled', asy
   expect(refresh).not.toHaveBeenCalled();
 });
 
-it.each(['displayed', 'pending'] as const)('invalidates %s permission evidence when the verified credential expires', async mode => {
+it.each(['displayed', 'pending', 'completed preview', 'pending preview'] as const)('invalidates %s readiness when the verified credential expires', async mode => {
   vi.setSystemTime(new Date('2026-12-23T10:00:00Z'));
   const data = await bridge.bootstrap();
+  data.isNative = true;
+  let emit!: Parameters<typeof bridge.onOperationEvent>[0];
+  vi.spyOn(bridge, 'onOperationEvent').mockImplementation(async listener => { emit = listener; return () => {}; });
+  const start = vi.spyOn(bridge, 'startAzdOperation').mockResolvedValue('expiry-preview');
   data.catalog.entries.find(entry => entry.id === 'maester-automation')!.manifest!.requiresInteractiveTerminal = false;
   vi.spyOn(bridge, 'bootstrap').mockResolvedValue(data);
   vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
@@ -374,9 +378,19 @@ it.each(['displayed', 'pending'] as const)('invalidates %s permission evidence w
   }));
   expect(results.length).toBeGreaterThan(0);
   const resultsRegion = () => screen.queryByRole('region', { name: 'Permission check results' });
-  if (mode === 'displayed') {
+  const completePreview = () => emit({
+    operationId: 'expiry-preview', kind: 'preview', state: 'succeeded', timestamp: new Date().toISOString(),
+    stream: 'system', level: 'success', message: 'Fixture preview completed.'
+  });
+  if (mode !== 'pending') {
     await act(() => result.resolve(results));
     expect(resultsRegion()).toHaveTextContent('Fixture permission evidence');
+    if (mode !== 'displayed') await waitFor(() => expect(start).toHaveBeenCalledOnce());
+  }
+  if (mode === 'completed preview') {
+    await act(completePreview);
+    await next();
+    expect(screen.getByRole('button', { name: 'Deploy with azd up' })).toBeEnabled();
   }
   vi.setSystemTime(new Date('2026-12-23T10:01:00Z'));
   await act(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -384,9 +398,16 @@ it.each(['displayed', 'pending'] as const)('invalidates %s permission evidence w
     await act(() => result.resolve(results));
     expect(screen.getByText(/Connection changed during permission checks/i)).toBeInTheDocument();
   }
+  if (mode === 'pending preview') await act(completePreview);
   expect(resultsRegion()).toBeNull();
-  expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
-  expect(prepare).not.toHaveBeenCalled();
+  if (mode === 'completed preview') {
+    expect(screen.getByRole('button', { name: 'Deploy with azd up' })).toBeDisabled();
+    expect(screen.getByText(/run readiness checks and preview again/i)).toBeInTheDocument();
+    expect(start).toHaveBeenCalledOnce();
+  } else {
+    expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
+    if (mode !== 'pending preview') expect(prepare).not.toHaveBeenCalled();
+  }
 });
 
 it('does not show an unusable retry on the existing-project wizard route', async () => {
