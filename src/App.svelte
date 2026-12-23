@@ -99,9 +99,11 @@
     AcknowledgementProof
   } from "./lib/types";
   import {
+    connectionExpiryTime,
     connectionMeetsRequirements,
     connectionMeetsTarget,
     connectionTargetAssessment,
+    expireConnections,
     missingRequestedScopes
   } from "./lib/connections";
   import {
@@ -200,6 +202,7 @@
     if (graphInUse) {
       connectionCheckRequest += 1;
       verifiedConnectionTargetKey = "";
+      invalidateConnectionProof();
     }
     data = { ...data, connections: data.connections.map((connection) => connection.id === "graphPowerShell" ? { ...connection, grantedScopes: [] } : connection) };
     graphSessionDisposal = graphSessionDisposal.then(disposeGraphSession).catch(() => {}).finally(reviewSessionChanged);
@@ -223,7 +226,9 @@
   let permissionChecksRunning = false;
   let permissionCheckResults: PermissionCheckResult[] = [];
   let preflightOperationId: string | null = null;
-  let preflightContext: { session: number; generation: number } | null = null;
+  let preflightContext: { session: number; generation: number; connectionProof: number } | null = null;
+  let connectionProof = 0;
+  let connectionExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   let activeOperationId: string | null = null;
   let activeOperationKind: string | null = null;
   let operationEvents: OperationEvent[] = [];
@@ -320,6 +325,7 @@
   let sourceTrustAccepted = false;
   let hookExecutionAccepted = false;
   let requiresInteractiveTerminal = false;
+  class OperationCancelled extends Error {}
   const operationResolvers = new Map<
     string,
     { resolve: (event: OperationEvent) => void; reject: (error: Error) => void }
@@ -669,11 +675,41 @@
     startupUpdates = byProject;
   }
 
+  function invalidateConnectionProof() {
+    connectionProof += 1;
+    permissionCheckResults = [];
+    preflightRan = false;
+  }
+
+  function updateConnectionExpiry(): boolean {
+    const revision = connectionProof;
+    clearTimeout(connectionExpiryTimer);
+    const now = Date.now();
+    const current = data.connections;
+    const connections = expireConnections(current, now);
+    if (connections !== current) {
+      if (requiredConnections.some(required => required.required &&
+        connections.some((connection, index) => connection.id === required.id && connection !== current[index]))) {
+        invalidateConnectionProof();
+      }
+      data = { ...data, connections };
+    }
+    const next = Math.min(...connections.map(connectionExpiryTime));
+    if (Number.isFinite(next)) {
+      connectionExpiryTimer = setTimeout(updateConnectionExpiry, Math.min(next - now, 2_147_483_647));
+    }
+    return revision !== connectionProof;
+  }
+
+  $: if (data.connections) updateConnectionExpiry();
+
   onMount(() => {
     void checkComponentUpdates();
     let mounted = true;
     document.addEventListener("keydown", handleGlobalKeydown);
     window.addEventListener("resize", constrainOutputHeight);
+    window.addEventListener("focus", updateConnectionExpiry);
+    document.addEventListener("visibilitychange", updateConnectionExpiry);
     let unlisten: () => void = () => {};
     void (async () => {
       try {
@@ -692,6 +728,9 @@
     return () => {
       mounted = false;
       clearInterval(providerPoll);
+      clearTimeout(connectionExpiryTimer);
+      window.removeEventListener("focus", updateConnectionExpiry);
+      document.removeEventListener("visibilitychange", updateConnectionExpiry);
       providerRequest += 1;
       document.removeEventListener("keydown", handleGlobalKeydown);
       window.removeEventListener("resize", constrainOutputHeight);
@@ -997,6 +1036,9 @@
 
   async function nextStep() {
     if (!wizardPlan) return;
+    if (activePage?.kind === "connections" && !requiredConnections.filter(connection => connection.required).every(connectionMeetsRequirements)) return;
+    if (activePage?.kind === "environment" && (!connectionTarget || !requiredConnections.filter(connection => connection.required)
+      .every(connection => connectionMeetsTarget(connection, connectionTarget!)))) return;
     const session = wizardSession;
     const generation = wizardEditGeneration;
     if (activePage?.kind === "source" && ["github", "localTemplate", "existingProject"].includes(String(wizardValues.sourceMode))) {
@@ -1256,6 +1298,7 @@
     const session = wizardSession;
     const currentConnections = data.connections;
     verifiedConnectionTargetKey = "";
+    invalidateConnectionProof();
     try {
       const connections = await refreshConnectionList(currentConnections, target);
       if (request !== connectionCheckRequest || session !== wizardSession) return false;
@@ -1317,6 +1360,8 @@
       const expectedAccount = graphExpectedAccount;
       const expectedClientId = graphExpectedClientId;
       graphSessionOpening = true;
+      verifiedConnectionTargetKey = "";
+      invalidateConnectionProof();
       try {
         await graphSessionDisposal;
         if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
@@ -1324,7 +1369,11 @@
         if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
         return await refreshTargetConnections(target, provider);
       } catch (error) {
-        if (request === connectionCheckRequest && epoch === graphSessionEpoch && session === wizardSession) addSystemLog(`Owned Graph session failed: ${String(error)}`, "error");
+        if (request === connectionCheckRequest && epoch === graphSessionEpoch && session === wizardSession) {
+          data = { ...data, connections: data.connections.map(connection =>
+            connection.id === "graphPowerShell" ? unverifiedConnections([connection])[0] : connection) };
+          addSystemLog(`Owned Graph session failed: ${String(error)}`, "error");
+        }
         return false;
       } finally {
         if (epoch === graphSessionEpoch) {
@@ -1338,6 +1387,7 @@
     const targetGeneration = azureTargetGeneration;
     const isCurrent = () => request === connectionCheckRequest && session === wizardSession && targetGeneration === azureTargetGeneration;
     verifiedConnectionTargetKey = "";
+    invalidateConnectionProof();
     data = { ...data, connections: data.connections.map((connection) => ({ ...connection, state: "checking", grantedScopes: [] })) };
     addSystemLog(
       target
@@ -1358,7 +1408,8 @@
     } catch (error) {
       if (!isCurrent()) return false;
       data = { ...data, connections: unverifiedConnections(data.connections) };
-      addSystemLog(`Sign-in failed: ${String(error)}`, "error");
+      if (error instanceof OperationCancelled) addSystemLog("Sign-in cancelled. Check the connection or reconnect to continue.", "warning");
+      else addSystemLog(`Sign-in failed: ${String(error)}`, "error");
       return false;
     }
   }
@@ -1378,6 +1429,7 @@
   }
 
   async function runPreflight() {
+    if (updateConnectionExpiry()) return;
     if (!selectedEntry || activeOperationId || preflightStarting || operationState === "running") return;
     if (requiresInteractiveTerminal) {
       addSystemLog("This template requires interactive terminal input. Use Prepare and open terminal to continue.", "warning");
@@ -1422,10 +1474,12 @@
     }
     const session = wizardSession;
     const generation = wizardEditGeneration;
-    const isCurrent = () => session === wizardSession && generation === wizardEditGeneration;
+    const requestedProof = connectionProof;
+    const isCurrent = () => !updateConnectionExpiry() && requestedProof === connectionProof
+      && session === wizardSession && generation === wizardEditGeneration;
     preflightStarting = true;
     try {
-      if (!(await runRegisteredPermissionChecks())) return;
+      if (!(await runRegisteredPermissionChecks()) || !isCurrent()) return;
       addSystemLog("Validated template manifest and pinned source revision.", "success");
       addSystemLog("Checked required tools, connection state, and environment inputs.", "success");
       const projectPath = await materializeProject();
@@ -1448,7 +1502,7 @@
         isCurrent
       );
       preflightOperationId = operationId;
-      preflightContext = { session, generation };
+      preflightContext = { session, generation, connectionProof: requestedProof };
       operationProjectPaths.set(operationId, projectPath);
       operationEnvironments.set(operationId, String(wizardValues.environmentName || "dev"));
       activeOperationId = operationId;
@@ -1563,6 +1617,7 @@
     }
     const checks = review.snapshot.requirements.permissionChecks;
     const requestedConfiguration = JSON.stringify([selectedEntry, wizardValues]);
+    const requestedProof = connectionProof;
     permissionCheckResults = [];
     if (checks.length === 0) return true;
     permissionChecksRunning = true;
@@ -1579,8 +1634,9 @@
         return false;
       }
       const results = await checkRequirementPermissions(review.selection, review.snapshot);
-      if (review !== requirementReview || requestedConfiguration !== JSON.stringify([selectedEntry, wizardValues])) {
-        addSystemLog("Configuration changed during permission checks. Run checks again for the current choices.", "warning");
+      updateConnectionExpiry();
+      if (requestedProof !== connectionProof || review !== requirementReview || requestedConfiguration !== JSON.stringify([selectedEntry, wizardValues])) {
+        addSystemLog("Configuration or connection changed during permission checks. Run checks again for the current choices.", "warning");
         return false;
       }
       permissionCheckResults = results;
@@ -1604,9 +1660,11 @@
   }
 
   async function openExistingProjectTerminal() {
+    if (updateConnectionExpiry()) return;
     if (!selectedEntry || interactivePreparing || terminalOpening) return;
     const session = wizardSession;
     const generation = wizardEditGeneration;
+    const requestedProof = connectionProof;
     const path = String(wizardValues.projectPath);
     const environment = String(wizardValues.environmentName || "dev");
     if (!selectedPlatformSupported || !requiredToolsReady || !requiredConnectionsReady || requiredTenantMismatch) {
@@ -1617,7 +1675,7 @@
     if (!(await runRegisteredPermissionChecks())) return;
     outputOpen = true;
     try {
-      if (session !== wizardSession || generation !== wizardEditGeneration) return;
+      if (updateConnectionExpiry() || requestedProof !== connectionProof || session !== wizardSession || generation !== wizardEditGeneration) return;
       await launchExternalTerminal(path, environment);
     } catch (error) {
       addSystemLog(`Could not open the project terminal: ${String(error)}`, "error");
@@ -1625,6 +1683,7 @@
   }
 
   async function prepareAndOpenInteractiveTerminal() {
+    if (updateConnectionExpiry()) return;
     if (!selectedEntry || activeOperationId || interactivePreparing) return;
     if (regionalRetryBlocked) {
       addSystemLog("Choose a different subscription or region and rerun readiness before preparing a new terminal handoff. The failed target will not be replayed.", "warning");
@@ -1632,6 +1691,7 @@
     }
     const session = wizardSession;
     const generation = wizardEditGeneration;
+    const requestedProof = connectionProof;
     const environment = String(wizardValues.environmentName || "dev");
     if (!selectedEntry.trusted && !sourceTrustAccepted) {
       addSystemLog("Review and approve this source before opening the terminal.", "error");
@@ -1682,7 +1742,7 @@
     addSystemLog("Preparing the approved project before opening an interactive terminal.", "info");
     try {
       const projectPath = await materializeProject();
-      if (session !== wizardSession || generation !== wizardEditGeneration) return;
+      if (updateConnectionExpiry() || requestedProof !== connectionProof || session !== wizardSession || generation !== wizardEditGeneration) return;
       await launchExternalTerminal(projectPath, environment);
     } catch (error) {
       if (session === wizardSession) invalidateAcknowledgements();
@@ -1694,6 +1754,10 @@
 
   async function runDeployment(action: "up" | "provision" | "deploy" = "up") {
     if (selectedEntry?.id === "pim-application-adoption") return;
+    if (updateConnectionExpiry() || !requiredConnectionsReady || !requiredConnectionsMatchTarget) {
+      addSystemLog("Check the required connections for the current target before deploying.", "warning");
+      return;
+    }
     if (!selectedEntry || activeOperationId || preflightStarting || operationState === "running") return;
     if (!hookExecutionAccepted) {
       addSystemLog("Review and approve pinned template code execution before deployment.", "error");
@@ -1706,7 +1770,9 @@
     }
     const session = wizardSession;
     const generation = wizardEditGeneration;
-    const isCurrent = () => session === wizardSession && generation === wizardEditGeneration;
+    const requestedProof = connectionProof;
+    const isCurrent = () => !updateConnectionExpiry() && requestedProof === connectionProof
+      && session === wizardSession && generation === wizardEditGeneration;
     const environment = String(wizardValues.environmentName || "dev");
     const entry = selectedEntry;
     if (action === "up") wizardDeployment = {
@@ -1718,7 +1784,7 @@
     addSystemLog(`Starting azd ${action} --no-prompt`, "info");
     try {
       const projectPath = await materializeProject();
-      if (session !== wizardSession) return;
+      if (!isCurrent()) throw new Error("The connection or deployment configuration changed. Check readiness again.");
       if (action === "up" && wizardDeployment) wizardDeployment = { ...wizardDeployment, projectPath };
       const operationId = await startApprovedDeploymentOperation(
         action,
@@ -1816,7 +1882,7 @@
       if (waiter) {
         operationResolvers.delete(event.operationId);
         if (event.state === "succeeded") waiter.resolve(event);
-        else waiter.reject(new Error(event.message));
+        else waiter.reject(operationFailure(event));
       }
       const projectPath = operationProjectPaths.get(event.operationId);
       const operationEnvironment = operationEnvironments.get(event.operationId);
@@ -1885,7 +1951,8 @@
       preflightOperationId === event.operationId &&
       (event.state === "succeeded" || event.state === "failed" || event.state === "cancelled")
     ) {
-      preflightRan = event.state === "succeeded" &&
+      updateConnectionExpiry();
+      preflightRan = event.state === "succeeded" && preflightContext?.connectionProof === connectionProof &&
         preflightContext?.session === wizardSession &&
         preflightContext?.generation === wizardEditGeneration;
       preflightOperationId = null;
@@ -1934,13 +2001,17 @@
     }
   }
 
+  function operationFailure(event: OperationEvent) {
+    return event.state === "cancelled" ? new OperationCancelled(event.message) : new Error(event.message);
+  }
+
   function waitForOperation(operationId: string): Promise<OperationEvent> {
     const completed = completedOperations.get(operationId);
     if (completed) {
       completedOperations.delete(operationId);
       return completed.state === "succeeded"
         ? Promise.resolve(completed)
-        : Promise.reject(new Error(completed.message));
+        : Promise.reject(operationFailure(completed));
     }
     return new Promise((resolve, reject) => {
       operationResolvers.set(operationId, { resolve, reject });
@@ -2333,6 +2404,7 @@
   }
 
   async function retryTerminalHandoff() {
+    if (updateConnectionExpiry()) return;
     // Re-enter the current handoff guards, never project preparation. Saved
     // instructions confer no source approval or authority to execute a lifecycle.
     const handoff = terminalLaunch;

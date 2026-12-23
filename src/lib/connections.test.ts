@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  connectionExpiryTime,
   connectionMeetsRequirements,
   connectionMeetsTarget,
   connectionTargetAssessment,
@@ -22,6 +23,24 @@ function graphConnection(overrides: Partial<ConnectionStatus> = {}): ConnectionS
     ...overrides
   };
 }
+
+describe("credential deadline", () => {
+  it.each([
+    ["2026-11-22t12:34:56.123400z", "2026-11-22T12:34:56.124Z"],
+    ["2026-11-22 12:34:56.1234567-00:30", "2026-11-22T13:04:56.124Z"],
+    ["2026-11-22T12:34:56.000000001+05:30", "2026-11-22T07:04:56.001Z"],
+    ["2016-12-31T23:59:60.1Z", "2017-01-01T00:00:00Z"],
+    ["2017-01-01T05:29:60.1+05:30", "2017-01-01T00:00:00Z"]
+  ])("uses the first observable millisecond at or after %s", (expiresOn, expected) => {
+    expect(connectionExpiryTime(graphConnection({ expiresOn }))).toBe(Date.parse(expected));
+  });
+
+  it.each(["2026-11-22X12:34:56Z", "2026-11-31T12:34:56Z", "2026-11-22T12:34:56+24:00"])(
+    "does not use an invalid native timestamp %s", expiresOn => {
+      expect(connectionExpiryTime(graphConnection({ expiresOn }))).toBe(Infinity);
+    }
+  );
+});
 
 describe("connection scope requirements", () => {
   const target = { tenantId: "11111111-1111-1111-1111-111111111111", subscriptionId: "22222222-2222-2222-2222-222222222222" };

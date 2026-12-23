@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import * as bridge from './lib/bridge';
-import type { ToolStatus } from './lib/types';
+import type { PermissionCheckResult, ToolStatus } from './lib/types';
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); window.localStorage.clear(); });
 const tenantId = '72f988bf-86f1-41af-91ab-2d7cd011db47';
 const subscriptionId = '11111111-1111-1111-1111-111111111111';
 const otherSubscription = '22222222-2222-2222-2222-222222222222';
@@ -277,6 +277,116 @@ it('keeps the new target unverified when an old target check finishes late', asy
   expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
   await act(() => finishNew(connections));
   await screen.findByText(/Wrong target/);
+});
+
+it.each(['timer', 'resume', 'late response'] as const)('expires target readiness after a %s', async mode => {
+  vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
+  const connections = await bridge.refreshConnections();
+  const refresh = vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections);
+  const login = vi.spyOn(bridge, 'login');
+  await environment();
+  await screen.findByText(/Verified for target/);
+
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2026-12-23T10:00:00Z'));
+  const expiring = connections.map(connection => connection.id === 'azureCli'
+    ? { ...connection, expiresOn: '2026-12-23 15:30:01.000000001+05:30' } : connection);
+  const pending = deferred<typeof connections>();
+  refresh.mockImplementationOnce(() => mode === 'late response' ? pending.promise : Promise.resolve(expiring));
+  await fireEvent.click(screen.getByRole('button', { name: 'Check accounts again' }));
+  if (mode === 'timer') {
+    expect(screen.getByText(/Verified for target/)).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByRole('button', { name: /^continue$/i })).toBeEnabled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+  } else {
+    vi.setSystemTime(new Date('2026-12-23T10:02:00Z'));
+    if (mode === 'resume') await act(() => window.dispatchEvent(new Event('focus')));
+    else await act(() => pending.resolve(expiring));
+  }
+
+  expect(screen.queryByText(/Verified for target/)).not.toBeInTheDocument();
+  expect(screen.getByText('Azure CLI account').parentElement).toHaveTextContent('Expired');
+  expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
+  expect(login).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole('button', { name: 'Check accounts again' }));
+  expect(screen.getByText(/Verified for target/)).toBeInTheDocument();
+});
+
+it.each(['wrong account', 'unavailable target'] as const)('blocks target readiness after %s is observed', async mode => {
+  vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
+  const connections = await bridge.refreshConnections();
+  const refresh = vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections);
+  await environment();
+  await screen.findByText(/Verified for target/);
+  refresh.mockResolvedValue(connections.map(connection => connection.id === 'azureCli'
+    ? { ...connection, ...(mode === 'wrong account' ? { wrongActiveAccount: true } : { subscriptionId: undefined }) }
+    : connection));
+  await fireEvent.click(screen.getByRole('button', { name: 'Check accounts again' }));
+  await waitFor(() => expect(screen.getByText('Azure CLI account').parentElement)
+    .toHaveTextContent(mode === 'wrong account' ? 'Wrong active account' : 'Unverified'));
+  expect(screen.queryByText(/Verified for target/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
+});
+
+it('clears provider readiness when the native login operation is cancelled', async () => {
+  const data = await bridge.bootstrap();
+  data.isNative = true;
+  vi.spyOn(bridge, 'bootstrap').mockResolvedValue(data);
+  let emit!: Parameters<typeof bridge.onOperationEvent>[0];
+  vi.spyOn(bridge, 'onOperationEvent').mockImplementation(async listener => { emit = listener; return () => {}; });
+  const refresh = vi.spyOn(bridge, 'refreshConnections');
+  vi.spyOn(bridge, 'login').mockResolvedValue('cancelled-sign-in');
+  render(App);
+  await fireEvent.click(await screen.findByRole('button', { name: /^Connections,/i }));
+  const azd = screen.getByRole('heading', { name: 'Azure Developer CLI' }).closest('article')!;
+  expect(within(azd).getByText('connected')).toBeInTheDocument();
+  await fireEvent.click(within(azd).getByRole('button', { name: /connect/i }));
+  await act(() => emit({
+    operationId: 'cancelled-sign-in', kind: 'login', state: 'cancelled', timestamp: new Date().toISOString(),
+    stream: 'system', level: 'warning', message: 'Cancelled at the native sign-in window.'
+  }));
+  expect(within(azd).getByText('unknown')).toBeInTheDocument();
+  expect(screen.getByText(/Sign-in cancelled. Check the connection/)).toBeInTheDocument();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it.each(['displayed', 'pending'] as const)('invalidates %s permission evidence when the verified credential expires', async mode => {
+  vi.setSystemTime(new Date('2026-12-23T10:00:00Z'));
+  const data = await bridge.bootstrap();
+  data.catalog.entries.find(entry => entry.id === 'maester-automation')!.manifest!.requiresInteractiveTerminal = false;
+  vi.spyOn(bridge, 'bootstrap').mockResolvedValue(data);
+  vi.spyOn(bridge, 'loadWizardDraft').mockResolvedValue({ tenantId, subscriptionId });
+  const connections = await bridge.refreshConnections();
+  vi.spyOn(bridge, 'refreshConnections').mockResolvedValue(connections.map(connection => connection.id === 'azureCli'
+    ? { ...connection, expiresOn: '2026-12-23T10:01:00Z' } : connection));
+  const result = deferred<PermissionCheckResult[]>();
+  const proof = vi.spyOn(bridge, 'checkRequirementPermissions').mockImplementation(() => result.promise);
+  const prepare = vi.spyOn(bridge, 'prepareDeployment');
+  await environment();
+  for (let step = 0; step < 8 && !screen.queryByRole('heading', { name: /review deployment/i }); step += 1) await next();
+  await fireEvent.click(screen.getByRole('checkbox', { name: /approve pinned template code execution/i }));
+  await next();
+  await fireEvent.click(screen.getByRole('button', { name: /^run checks and preview$/i }));
+  await waitFor(() => expect(proof).toHaveBeenCalledOnce());
+  const results = proof.mock.calls[0][1].requirements.permissionChecks.map(check => ({
+    ...check, state: 'passed' as const, blocking: mode === 'displayed', detail: 'Fixture permission evidence'
+  }));
+  expect(results.length).toBeGreaterThan(0);
+  const resultsRegion = () => screen.queryByRole('region', { name: 'Permission check results' });
+  if (mode === 'displayed') {
+    await act(() => result.resolve(results));
+    expect(resultsRegion()).toHaveTextContent('Fixture permission evidence');
+  }
+  vi.setSystemTime(new Date('2026-12-23T10:01:00Z'));
+  await act(() => document.dispatchEvent(new Event('visibilitychange')));
+  if (mode === 'pending') {
+    await act(() => result.resolve(results));
+    expect(screen.getByText(/Connection changed during permission checks/i)).toBeInTheDocument();
+  }
+  expect(resultsRegion()).toBeNull();
+  expect(screen.getByRole('button', { name: /^continue$/i })).toBeDisabled();
+  expect(prepare).not.toHaveBeenCalled();
 });
 
 it('does not show an unusable retry on the existing-project wizard route', async () => {

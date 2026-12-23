@@ -1,5 +1,29 @@
 import type { ConnectionStatus, ConnectionTarget } from "./types";
 
+// Native Timestamp uses offset-aware RFC3339 and compares expiry inclusively.
+// Round a sub-millisecond deadline up to the first representable wall-clock tick.
+export function connectionExpiryTime(connection: ConnectionStatus): number {
+  if (connection.state !== "connected" || !connection.expiresOn) return Infinity;
+  const match = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/.exec(connection.expiresOn);
+  if (!match) return Infinity;
+  const [, date, time, second, fraction = "", zone] = match;
+  const leap = second === "60";
+  const local = `${date}T${time}:${leap ? "59" : second}`;
+  const calendarTime = Date.parse(`${local}Z`);
+  if (!Number.isFinite(calendarTime) || new Date(calendarTime).toISOString().slice(0, 19) !== local) return Infinity;
+  const instant = Date.parse(`${local}${zone.toUpperCase()}`);
+  if (!Number.isFinite(instant)) return Infinity;
+  // A leap second sorts after every fraction of :59, before the next second.
+  return instant + (leap ? 1000 : Math.ceil(Number(fraction.slice(0, 9).padEnd(9, "0")) / 1_000_000));
+}
+
+export function expireConnections(connections: ConnectionStatus[], now = Date.now()): ConnectionStatus[] {
+  const updated = connections.map(connection => connectionExpiryTime(connection) <= now
+    ? { ...connection, state: "expired" as const, grantedScopes: [], detail: "The cached credential has expired. Reconnect before deployment." }
+    : connection);
+  return updated.some((connection, index) => connection !== connections[index]) ? updated : connections;
+}
+
 export function missingRequestedScopes(connection: ConnectionStatus): string[] {
   if (connection.id !== "graphPowerShell" || connection.state !== "connected") return [];
   const granted = new Set(
@@ -11,7 +35,7 @@ export function missingRequestedScopes(connection: ConnectionStatus): string[] {
 }
 
 export function connectionMeetsRequirements(connection: ConnectionStatus): boolean {
-  return connection.state === "connected" && !connection.wrongActiveAccount && (!connection.azureCloud || connection.azureCloud === "AzureCloud") && missingRequestedScopes(connection).length === 0;
+  return connection.state === "connected" && connectionExpiryTime(connection) > Date.now() && !connection.wrongActiveAccount && (!connection.azureCloud || connection.azureCloud === "AzureCloud") && missingRequestedScopes(connection).length === 0;
 }
 
 export function connectionMeetsTarget(
