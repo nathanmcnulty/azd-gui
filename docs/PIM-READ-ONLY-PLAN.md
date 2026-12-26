@@ -144,7 +144,7 @@ a rejected read.
 
 ## Offline verification
 
-Use the workspace's Windows build environment, Node 22, .NET 8 and PowerShell 7.6.
+Use the workspace's Windows build environment, Node.js 26.x LTS, .NET 8 and PowerShell 7.6.
 `npm run check`, `npm test`, `npm run build`, native formatting, Clippy and native tests
 cover the app regressions, configuration digests and pinned module hashes.
 

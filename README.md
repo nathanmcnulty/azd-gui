@@ -31,7 +31,7 @@ The planned beta supports Windows 11 on x64. Windows 10, macOS, and Linux are ou
 
 Prerequisites:
 
-- Node.js 22.22.2+ on the 22.x line, 24.15.0+ on the 24.x line, or 26.0.0+
+- Node.js 26.x LTS (Lithium) with its bundled npm. Use the latest 26.x patch. The `.nvmrc` file selects this major.
 - Rust stable (1.94 or newer)
 - PowerShell 7.6 or newer for maintained tooling and PowerShell-based template operations
 - Pester 6.2.0 (stable release) for offline signing and verifier tests
@@ -41,7 +41,7 @@ Prerequisites:
 - Linux: the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
 
 ```powershell
-npm install
+npm ci
 npm run dev
 ```
 
@@ -57,7 +57,7 @@ Build the portable application:
 npm run tauri build
 ```
 
-The Windows build uses the installed WebView2 runtime and does not install a fixed runtime into the bundle.
+Node.js is required for frontend development, tests and builds. The installed Windows application uses the system WebView2 runtime and requires no Node.js installation.
 
 Native builds restore the pinned public MSAL dependencies in locked mode and embed the managed Graph adapter DLLs. End users do not need the .NET SDK; Graph sessions require PowerShell 7.4 or newer. See [the Graph session boundary](docs/graph-session-boundary.md) for supported reads, explicit sign-in and execution limits. Templates declaring Graph requirements stay blocked at initialization, lifecycle execution and terminal handoff until their protected operations adopt a reviewed execution adapter.
 
@@ -92,7 +92,7 @@ See [docs/actions-policy.md](docs/actions-policy.md) for the hosted-runner budge
 Use [docs/windows-beta-acceptance.md](docs/windows-beta-acceptance.md) for the required clean-VM release acceptance and publication gate.
 The [Windows readiness roadmap](docs/windows-readiness-roadmap.md) tracks template adoption and remaining acceptance work.
 
-Use a build directory specific to the checkout when working across drives or worktrees. Tauri-generated build metadata contains absolute paths; copying an existing `target` directory can retain references to a previous checkout. Set `$env:CARGO_TARGET_DIR` to a fresh directory on a drive with sufficient space, then rerun validation. Release-equivalent validation uses Node.js 22.
+Use a build directory specific to the checkout when working across drives or worktrees. Tauri-generated build metadata contains absolute paths; copying an existing `target` directory can retain references to a previous checkout. Set `$env:CARGO_TARGET_DIR` to a fresh directory on a drive with sufficient space, then rerun validation. Manual validation and signed Windows builds select the latest Node.js 26.x patch. Record `node --version` and `npm --version` with the build evidence.
 
 ## Catalog contracts
 

@@ -10,7 +10,7 @@ record says so explicitly.
 
 ## Before tagging
 
-- Start from a clean worktree and run `npm ci`, `npm run verify`, and `npm run audit:dependencies` with Node.js 22, Rust stable, and the Windows C++ build tools.
+- Start from a clean worktree and run `npm ci`, `npm run verify`, and `npm run audit:dependencies` with the latest Node.js 26.x LTS patch, Rust stable, and the Windows C++ build tools.
 - Confirm `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` contain the same release version.
 - Review every lifecycle hook in each bundled pinned template.
 - Record the tester, intended tag, source commit, clean-VM image/version, test subscription, and cleanup owner.
