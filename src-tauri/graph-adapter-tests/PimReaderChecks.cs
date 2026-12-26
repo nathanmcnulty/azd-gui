@@ -105,7 +105,8 @@ public static class PimReaderChecks
             (400, "GraphReadBadRequest"), (401, "GraphReadDenied"), (403, "GraphReadDenied"),
             (404, "GraphReadNotFound"), (429, "GraphReadThrottled"),
             (300, "GraphRedirectRejected"), (302, "GraphRedirectRejected"), (307, "GraphRedirectRejected"), (399, "GraphRedirectRejected"),
-            (409, "GraphReadFailed"), (500, "GraphReadFailed"), (503, "GraphReadFailed")
+            (409, "GraphReadFailed"), (500, "GraphReadFailed"), (503, "GraphReadFailed"),
+            (201, "InvalidPimResponse"), (204, "InvalidPimResponse"), (206, "InvalidPimResponse")
         })
         {
             var content = new ErrorBodyTripwire();
@@ -137,7 +138,7 @@ public static class PimReaderChecks
             checks++;
         }
         {
-            var body = "{\"value\":[\"" + new string('x', 3 * 1024 * 1024) + "\"]}";
+            var body = JsonSerializer.Serialize(new { value = new[] { new { isPrivileged = true, description = new string('x', 3 * 1024 * 1024) } } });
             using var fixture = new Fixture(root, _ => Json(body));
             for (int i = 0; i < 5; i++) fixture.Session.ReadPimJson(Initial);
             Reject(() => fixture.Session.ReadPimJson(Initial));
@@ -175,6 +176,32 @@ public static class PimReaderChecks
             Check(evidence.PimReadsAttempted == 1 && evidence.PimReadsCompleted == 1 && evidence.VerificationReads == 1, "Read counters did not reflect completed protected dispatch.");
             checks++;
         }
+        foreach (bool privileged in new[] { true, false })
+        foreach (int badPage in new[] { 1, 2 })
+        foreach (var row in new object[] {
+            new { isPrivileged = !privileged }, new { isPrivileged = "true" },
+            new { isPrivileged = (bool?)null }, new { }, 42 })
+        {
+            var initial = privileged ? Initial : Initial.Replace("true", "false");
+            var next = initial + "&$skiptoken=fixture";
+            using var fixture = new Fixture(root, n => Json(n == badPage
+                ? JsonSerializer.Serialize(new { value = new[] { row } })
+                : JsonSerializer.Serialize(new Dictionary<string, object> {
+                    ["value"] = new[] { new { isPrivileged = privileged } }, ["@odata.nextLink"] = next })));
+            if (badPage == 2) fixture.Session.ReadPimJson(initial);
+            try
+            {
+                fixture.Session.ReadPimJson(badPage == 1 ? initial : next);
+                throw new InvalidOperationException("Invalid classification reached the planner.");
+            }
+            catch (GraphBoundaryException failure)
+            {
+                Check(failure.Code == "InvalidPimResponse", "Wrong classification failure category.");
+            }
+            Reject(() => fixture.Session.ReadPimJson(initial));
+            Check(fixture.Http.Calls == badPage, "Invalid tier permitted a retry.");
+            checks++;
+        }
         // Real catalog join: stable metadata paginates, custom and unknown roles
         // remain visible, and later-page failure yields no usable result.
         const string roleId = "33333333-3333-4333-8333-333333333333";
@@ -210,6 +237,52 @@ public static class PimReaderChecks
             }
             checks++;
         }
+        // A valid first page must not make a later malformed page usable.
+        var unexpected = new List<string>();
+        var goodNext = "{\"value\":[" + metadataRow + "],\"@odata.nextLink\":\"" + OwnedGraphSession.RoleDefinitionsUri + "?$skiptoken=page2\"}";
+        var caseLink = "\"@odata.nextlink\":\"" + OwnedGraphSession.RoleDefinitionsUri + "?$skiptoken=omitted\"";
+        foreach (var (name, body, status, contentRange) in new (string, string, HttpStatusCode, bool)[] {
+            ("error-and-value", "{\"error\":{\"message\":\"offline-private-sentinel\"},\"value\":[]}", HttpStatusCode.OK, false),
+            ("case-error-and-value", "{\"Error\":null,\"value\":[]}", HttpStatusCode.OK, false),
+            ("duplicate-value", "{\"value\":[" + metadataRow + "],\"value\":[]}", HttpStatusCode.OK, false),
+            ("duplicate-row-member", Page(Row(customId, "Custom role", false).Insert(1, "\"\\u0069d\":\"" + unknownId + "\",")), HttpStatusCode.OK, false),
+            ("case-colliding-row-member", Page(Row(customId, "Custom role", false).Insert(1, "\"ID\":\"" + unknownId + "\",")), HttpStatusCode.OK, false),
+            ("case-next-link", "{\"value\":[]," + caseLink + "}", HttpStatusCode.OK, false),
+            ("conflicting-next-links", "{\"value\":[],\"@odata.nextLink\":null," + caseLink + "}", HttpStatusCode.OK, false),
+            ("duplicate-next-links", "{\"value\":[],\"@odata.nextLink\":null,\"@odata.nextLink\":null}", HttpStatusCode.OK, false),
+            ("null-next-link", "{\"value\":[],\"@odata.nextLink\":null}", HttpStatusCode.OK, false),
+            ("nonstring-next-link", "{\"value\":[],\"@odata.nextLink\":false}", HttpStatusCode.OK, false),
+            ("malformed-json", "{\"value\":[],\"private-offline-sentinel\":", HttpStatusCode.OK, false),
+            ("partial-status", Page(), HttpStatusCode.PartialContent, false),
+            ("other-2xx-status", Page(), HttpStatusCode.Created, false),
+            ("partial-range", Page(), HttpStatusCode.OK, true)
+        })
+        foreach (int badPage in new[] { 1, 2 })
+        {
+            using var fixture = new Fixture(root, n =>
+            {
+                if (n != badPage) return Json(n == 1 ? goodNext : Page());
+                var response = new HttpResponseMessage(status) { Content = new StringContent(body) };
+                if (contentRange) response.Content.Headers.ContentRange = new(0, 10, 30);
+                return response;
+            });
+            string label = name + "/page" + badPage;
+            try
+            {
+                fixture.Session.ReadRoleCatalogJson();
+                unexpected.Add(label);
+                continue;
+            }
+            catch (GraphBoundaryException failure)
+            {
+                Check(failure.Code == "InvalidPimResponse" && failure.Message == failure.Code && failure.InnerException is null,
+                    "Malformed page exposed details or used the wrong category.");
+            }
+            Reject(() => fixture.Session.ReadRoleCatalogJson());
+            Check(fixture.Http.Calls == badPage, "Malformed page permitted a later request or retry.");
+            checks++;
+        }
+        Check(unexpected.Count == 0, "Malformed catalog accepted as complete: " + string.Join(", ", unexpected));
         return checks;
     }
 }

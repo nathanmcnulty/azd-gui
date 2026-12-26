@@ -3064,17 +3064,21 @@ mod tests {
             .unwrap();
         assert_eq!(saved.source, "cached");
         assert_eq!(saved.retrieved_at, catalog.retrieved_at);
-        // Second-page failure must retain the prior complete cache and close the worker.
-        responses[format!("{URI}?$skiptoken=roles")] = json!({"invalid":[]});
+        // A contradictory second page must retain the complete cache and close the worker.
+        responses[format!("{URI}?$skiptoken=roles")] = json!({
+            "value": [],
+            "error": {"message": "offline-private-catalog-sentinel"}
+        });
         std::fs::write(
             fixture.root.path().join("responses.json"),
             responses.to_string(),
         )
         .unwrap();
-        assert!(sessions
+        let failure = sessions
             .refresh_pim_roles(&review.binding.requirements_digest, &cache)
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(!format!("{failure:?}").contains("offline-private-catalog-sentinel"));
         assert!(sessions.acknowledgement_catalog().is_none());
         let retained = crate::pim_roles::Catalog::load(&cache, &review.binding.tenant_id)
             .unwrap()

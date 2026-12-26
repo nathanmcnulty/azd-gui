@@ -333,16 +333,23 @@ describe('tenant role selection and refresh', () => {
     expect(screen.getAllByLabelText('Role definition IDs')[0]).toHaveValue(review.configuration.privilegedRoleIds[0]);
     expect(api.connectPimPlan).not.toHaveBeenCalled();
   });
-  it('keeps a complete cache and timestamp after a failed refresh', async () => {
+  it('keeps the complete cache and allows manual IDs after a malformed refresh', async () => {
     await prepare(); await connect();
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh tenant roles' }));
     await screen.findByText(/Live complete role list/);
-    vi.mocked(rolesApi.refreshPimRoles).mockRejectedValueOnce(new Error('Read permission denied'));
+    vi.mocked(rolesApi.refreshPimRoles).mockRejectedValueOnce(new Error('InvalidPimResponse'));
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh tenant roles' }));
     await screen.findByRole('alert');
     expect(screen.getByText(/Cached complete role list/)).toHaveTextContent('2026-11-05T00:00:00Z');
     expect(screen.getByText(/Refresh failed or was incomplete/)).toBeInTheDocument();
     expect(screen.getAllByLabelText('Role definition IDs')[0]).toHaveValue(review.configuration.privilegedRoleIds[0]);
+    expect(screen.queryByText(/Live complete role list/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Fixture role — Privileged/)).toBeInTheDocument();
+    const manual = screen.getAllByLabelText('Role definition IDs')[0];
+    const enteredId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    await fireEvent.input(manual, { target: { value: enteredId } });
+    expect(manual).toHaveValue(enteredId);
+    expect(api.runPimPlan).not.toHaveBeenCalled();
   });
   it('ignores late refreshes after identity changes', async () => {
     await prepare(); await connect();

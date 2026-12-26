@@ -80,6 +80,25 @@ try {
     if (@($reads | Where-Object uri -eq 'https://graph.microsoft.com/v1.0/policies/authenticationStrengthPolicies').Count -ne 1) {
         throw 'Planner did not use the documented strength-list request.'
     }
+    # A wrong-tier extra row can survive selected-ID checks after the pinned
+    # planner merges the two inventories. Reject the page before that merge.
+    $responses[$continuation].value += @{
+        id = '44444444-4444-4444-8444-444444444444'; displayName = 'Wrong tier'
+        description = ''; isBuiltIn = $true; isEnabled = $true; isPrivileged = $false
+    }
+    $responses | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $fixtures 'responses.json')
+    $rejected = [AzdGui.GraphAdapter.Tests.TestFactory]::Create($binding, $control)
+    try {
+        $rejected.Authenticate()
+        $rejected.Probe()
+        try {
+            $null = New-AzdPimReadPlan -Configuration $configuration -ReadContext $rejected
+            throw 'Planner accepted a wrong-tier role on the continuation page.'
+        } catch {
+            if ($_.Exception.Message -notlike '*InvalidPimResponse*') { throw }
+        }
+    } finally { $rejected.Dispose() }
+    Write-Host 'Pinned planner rejected a wrong-tier role on page two.'
     try { $owned.ReadPimJson('https://graph.microsoft.com/v1.0/users'); throw 'Unregistered endpoint accepted.' }
     catch { if ($_.Exception.Message -notlike '*UnregisteredPimRead*') { throw } }
     Write-Host 'Real planner, managed credential validation, same-process GETs, pagination and endpoint rejection passed without cloud access.'
