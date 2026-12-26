@@ -94,6 +94,10 @@ impl Node {
     }
 }
 
+pub(super) fn unique(bytes: &[u8]) -> bool {
+    Node::parse(bytes).is_some()
+}
+
 fn section<'a>(parent: &'a mut Object, key: &str) -> Option<&'a mut Object> {
     if parent
         .keys()
@@ -117,6 +121,20 @@ pub(super) fn projected(
     target: &Target,
     client: Uuid,
     host: &str,
+) -> Option<String> {
+    projection(initial, target, client, host, "explicitAdoption")
+}
+
+pub(super) fn legacy_projection(target: &Target, client: Uuid, host: &str) -> Option<String> {
+    projection(&[], target, client, host, "legacyEnvironmentValidated")
+}
+
+fn projection(
+    initial: &[u8],
+    target: &Target,
+    client: Uuid,
+    host: &str,
+    source: &str,
 ) -> Option<String> {
     let tenant = target.tenant_id.to_string();
     let mut state = if initial.is_empty() {
@@ -155,7 +173,7 @@ pub(super) fn projected(
         &serde_json::to_vec(&json!({
             "objectId":target.object_id, "clientId":client,
             "identifierUri":format!("api://{host}/{client}"),
-            "configurationState":"configured", "ownershipSource":"explicitAdoption"
+            "configurationState":"configured", "ownershipSource":source
         }))
         .ok()?,
     )?;
@@ -198,8 +216,21 @@ pub(super) fn readback(bytes: &[u8]) -> Option<String> {
 // A matching explicit record can be reviewed. The insertion path still
 // refuses any existing application, including a matching record.
 pub(super) fn compatible(bytes: &[u8], target: &Target, host: Option<&str>) -> Option<()> {
+    check_application(bytes, target, host, None)
+}
+
+pub(super) fn has_application(bytes: &[u8], target: &Target, source: &str) -> bool {
+    check_application(bytes, target, None, Some(source)).is_some()
+}
+
+fn check_application(
+    bytes: &[u8],
+    target: &Target,
+    host: Option<&str>,
+    required: Option<&str>,
+) -> Option<()> {
     if bytes.is_empty() {
-        return Some(());
+        return required.is_none().then_some(());
     }
     let mut state = Node::parse(bytes)?;
     let client = target.expected_application_id?;
@@ -217,7 +248,7 @@ pub(super) fn compatible(bytes: &[u8], target: &Target, host: Option<&str>) -> O
         .keys()
         .any(|k| k.eq_ignore_ascii_case("application"))
     {
-        return Some(());
+        return required.is_none().then_some(());
     }
     let record = session.get_mut("application")?.object()?;
     let text = |name: &str| match record.get(name)? {
@@ -229,7 +260,7 @@ pub(super) fn compatible(bytes: &[u8], target: &Target, host: Option<&str>) -> O
         .strip_suffix(&format!("/{client}"))?;
     (text("objectId")? == target.object_id.to_string()
         && text("clientId")? == client.to_string()
-        && text("ownershipSource")? == "explicitAdoption"
+        && text("ownershipSource")? == required.unwrap_or("explicitAdoption")
         && text("configurationState")? == "configured"
         && valid_endpoint_host(uri)
         && host.is_none_or(|value| value == uri))

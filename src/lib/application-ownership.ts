@@ -26,6 +26,26 @@ export interface ApplicationReviewRequest {
   contextDigest: string;
 }
 
+export type LegacyApplicationContext =
+  | { state: "complete"; target: ApplicationTarget; historicalReceipt: HistoricalApplicationOwnershipReceipt }
+  | { state: "incomplete" | "blocked" | "pending" | "unproven" | "unsupported" }
+  | { state: "eligible"; target: ApplicationReviewContext; enabled: boolean; available: boolean; explicitReview: boolean };
+
+export async function getProjectLegacyApplicationContext(
+  projectPath: string, environment: string
+): Promise<LegacyApplicationContext | null> {
+  if (!isTauri()) return null;
+  return invoke("get_project_legacy_application_context", { projectPath, environment });
+}
+
+export async function verifyAndSaveLegacyApplication(request: ApplicationReviewRequest): Promise<
+  | { outcome: "ownershipRecorded"; historicalReceipt: HistoricalApplicationOwnershipReceipt }
+  | { outcome: "declined" | "failedBeforeCommit" | "commitUncertain" }
+> {
+  if (!isTauri()) throw new Error("Native legacy application verification is unavailable.");
+  return invoke("verify_and_save_legacy_application", { request });
+}
+
 export type ApplicationVerification =
   | { state: "unknown"; reason: "unavailable" | "providerUnavailable" | "accessDenied" | "incomplete" | "cancelled" }
   | { state: "foreign"; reason: "differentTenant" | "differentOperator" }

@@ -616,6 +616,7 @@ pub(crate) use arm::Replies as ArmReplies;
 /// Bound prior-deployment reads only. This path does not consume an azd
 /// lifecycle locator or authorize checkpoint changes.
 pub(crate) struct PriorTarget {
+    legacy: bool,
     arm: arm::Lease,
     path: String,
     context: OperationEvidenceContext,
@@ -628,6 +629,7 @@ pub(crate) struct PriorTarget {
 }
 
 impl PriorTarget {
+    #[cfg(test)]
     pub(crate) fn capture(
         database: &Database,
         path: &str,
@@ -635,7 +637,30 @@ impl PriorTarget {
         worker: &crate::graph_session::ApplicationWorker,
         #[cfg(test)] responses: ArmReplies,
     ) -> AppResult<Self> {
-        let saved = saved_environment(database, path, &context).ok_or_else(invalid)?;
+        Self::capture_for(
+            database,
+            path,
+            context,
+            worker,
+            false,
+            #[cfg(test)]
+            responses,
+        )
+    }
+
+    pub(crate) fn capture_for(
+        database: &Database,
+        path: &str,
+        context: OperationEvidenceContext,
+        worker: &crate::graph_session::ApplicationWorker,
+        legacy: bool,
+        #[cfg(test)] responses: ArmReplies,
+    ) -> AppResult<Self> {
+        let (saved, _) =
+            verified_environment_for(database, path, &context, legacy).ok_or_else(invalid)?;
+        if legacy && saved.review.is_none() {
+            return Err(invalid());
+        }
         let application = match saved.review {
             Some(binding) if binding.enabled => binding.ids,
             Some(_) => return Err(invalid()),
@@ -656,6 +681,7 @@ impl PriorTarget {
             &responses,
         )?;
         Ok(Self {
+            legacy,
             arm,
             path: path.into(),
             context,
@@ -719,7 +745,8 @@ impl PriorTarget {
                         && self.saved.inputs.application_client_id == client
                 }
             }
-            && saved_environment(database, path, &self.context).as_ref() == Some(&self.saved)
+            && verified_environment_for(database, path, &self.context, self.legacy)
+                .is_some_and(|(s, _)| s == self.saved)
     }
 
     // A retained prior can only inspect the same pending operation after
@@ -763,6 +790,23 @@ impl PriorTarget {
     }
 
     async fn query(
+        &self,
+        database: &Database,
+        deployment: &str,
+        spec: CommandSpec,
+        current: &impl Fn() -> bool,
+    ) -> AppResult<Vec<u8>> {
+        let bytes = self
+            .query_inner(database, deployment, spec, current)
+            .await?;
+        #[cfg(target_os = "linux")]
+        if self.legacy && !crate::application_ownership::adoption::legacy::unique(&bytes) {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    }
+
+    async fn query_inner(
         &self,
         database: &Database,
         _deployment: &str,
@@ -991,6 +1035,15 @@ fn verified_saved_environment(
     path: &str,
     expected: &OperationEvidenceContext,
 ) -> Option<(SavedEnvironment, EnvironmentSnapshot)> {
+    verified_environment_for(database, path, expected, false)
+}
+
+fn verified_environment_for(
+    database: &Database,
+    path: &str,
+    expected: &OperationEvidenceContext,
+    legacy: bool,
+) -> Option<(SavedEnvironment, EnvironmentSnapshot)> {
     let selection_revision = database.project_selection_revision(path).ok()??;
     let project = database
         .projects()
@@ -1063,7 +1116,11 @@ fn verified_saved_environment(
             .filter(|(k, _)| k.as_str() != review_profile::SWITCH)
             .collect();
         Some(ReviewBinding {
-            ids: review_profile::ids(&saved.values)?,
+            ids: if legacy {
+                review_profile::legacy_ids(&saved.values)?
+            } else {
+                review_profile::ids(&saved.values)?
+            },
             enabled: review_profile::enabled(&saved.values)?,
             except_switch: Sha256::digest(serde_json::to_vec(&stable).ok()?).into(),
         })

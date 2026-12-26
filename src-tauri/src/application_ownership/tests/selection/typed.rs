@@ -389,12 +389,230 @@ pub(crate) async fn dispatch_case(
     let state = &w.fixture.state;
     let path = &w.fixture.project;
     let sessions = &state.graph_sessions;
+    let env = if case.starts_with("legacy") {
+        // Open a saved, registered review project. The original profile
+        // revision remains distinct from the measured local writer.
+        let db = &state.database;
+        let source = ProjectTemplateSnapshot::new(
+            crate::catalog::entry_by_id(review_profile::PRODUCTION_PROFILE).unwrap(),
+        )
+        .unwrap();
+        let mut project = db.project_by_path(path).unwrap().unwrap();
+        project.template_id = Some(source.entry.id.clone());
+        project.revision = Some(source.entry.commit.clone());
+        db.upsert_project(&project).unwrap();
+        db.save_project_template(&project, &source).unwrap();
+        let legacy = env.replace(
+            "AZD_GUI_PIM_REVIEW_APPLICATION_",
+            "AZD_PIM_REVOCATION_APPLICATION_",
+        );
+        fs::write(&file, &legacy).unwrap();
+        assert_eq!(
+            adoption::legacy::context(state, path, "dev").unwrap()["state"],
+            "unsupported"
+        );
+        adoption::legacy::writer::fixture(path);
+        let common = Path::new(path).join("scripts/AzdPim.Common.psm1");
+        let guard = fs::read(&common).unwrap();
+        fs::write(&common, b"old standalone writer").unwrap();
+        assert_eq!(
+            adoption::legacy::context(state, path, "dev").unwrap()["state"],
+            "unsupported"
+        );
+        assert_eq!(adoption::legacy::attempts(path), 0);
+        fs::write(common, guard).unwrap();
+        let local = adoption::legacy::context(state, path, "dev").unwrap();
+        assert_eq!(local["state"], "eligible");
+        assert_eq!(local["available"], false);
+        assert_eq!(local["target"]["reviewSignInVerified"], false);
+        assert!(registered_target(&state.database, path, "dev").is_err());
+        assert_eq!(counts(), (0, 0));
+        legacy
+    } else {
+        env
+    };
     let request = binding(&w).unwrap();
     let worker = start(request.clone(), requirements(&w).unwrap()).await;
     let ticket = sessions.begin(&request).unwrap();
     sessions.install(ticket, worker.clone()).await.unwrap();
     let drift = || fs::write(file.with_file_name("azd-pim-state.json"), b"{}").unwrap();
     let off = env.replace(ENABLED, "AZD_GUI_PIM_REVIEW_ENABLED=false\n");
+    if case.starts_with("legacy") {
+        let selection = crate::requirements::RequirementSelection {
+            project_path: Some(path.clone()),
+            environment: "dev".into(),
+            reviewed_contract_digest: None,
+            environment_values: None,
+            target: None,
+        };
+        assert!(crate::complete_graph_sign_in(
+            state,
+            ticket,
+            &worker,
+            &selection,
+            &request.requirements_digest
+        )
+        .await
+        .unwrap()
+        .is_none());
+        let local = adoption::legacy::context(state, path, "dev").unwrap();
+        assert_eq!(local["target"]["reviewSignInVerified"], true);
+        let request = ReviewRequest {
+            project_path: path.clone(),
+            environment: "dev".into(),
+            context_digest: local["target"]["contextDigest"].as_str().unwrap().into(),
+        };
+        let checkpoint = file.with_file_name("azd-pim-state.json");
+        if case == "legacy-refusals" {
+            for fault in [
+                "missing",
+                "principal",
+                "decline",
+                "concurrent",
+                "writer",
+                "stale",
+                "override",
+            ] {
+                let local = adoption::legacy::context(state, path, "dev").unwrap();
+                let input = ReviewRequest {
+                    project_path: path.clone(),
+                    environment: "dev".into(),
+                    context_digest: local["target"]["contextDigest"].as_str().unwrap().into(),
+                };
+                w.queue(if matches!(fault, "missing" | "principal") {
+                    fault
+                } else {
+                    "ok"
+                });
+                let result = admission::legacy::run(
+                    state,
+                    &input,
+                    async || Some(w.id.clone()),
+                    async |_| {
+                        match fault {
+                            "decline" => return false,
+                            "concurrent" => {
+                                fs::write(&checkpoint, b"competing checkpoint").unwrap()
+                            }
+                            "writer" => fs::write(
+                                Path::new(path).join("scripts/AzdPim.Common.psm1"),
+                                b"changed",
+                            )
+                            .unwrap(),
+                            "stale" => state.application_reviews.invalidate(),
+                            "override" => {
+                                fs::write(&file, format!("{env}AZD_PIM_STATE_PATH=elsewhere\n"))
+                                    .unwrap()
+                            }
+                            _ => panic!("unexpected confirmation"),
+                        }
+                        true
+                    },
+                    adoption::Provision::migration_fixture(),
+                    w.replies.clone(),
+                )
+                .await;
+                if fault == "decline" {
+                    assert_eq!(result.unwrap(), json!({"outcome":"declined"}));
+                } else {
+                    assert!(result.is_err(), "{fault}");
+                }
+                if fault == "concurrent" {
+                    assert_eq!(fs::read(&checkpoint).unwrap(), b"competing checkpoint");
+                    fs::remove_file(&checkpoint).unwrap();
+                }
+                if fault == "writer" {
+                    let src =
+                        PathBuf::from(std::env::var_os("AZD_GUI_TEST_LEGACY_PIN_DIR").unwrap());
+                    fs::copy(
+                        src.join("AzdPim.Common.psm1"),
+                        Path::new(path).join("scripts/AzdPim.Common.psm1"),
+                    )
+                    .unwrap();
+                }
+                assert!(!checkpoint.exists());
+                assert_eq!(adoption::legacy::attempts(path), 0);
+            }
+            return;
+        }
+        let mut confirmations = 0;
+        w.queue("ok");
+        let result = admission::legacy::run(
+            state,
+            &request,
+            async || Some(w.id.clone()),
+            async |message: String| {
+                assert!(
+                    message.contains(OBJECT)
+                        && message.contains(APPLICATION)
+                        && message.contains(TENANT)
+                        && message.contains(WORKFLOW_HOST)
+                        && message.contains(PRINCIPAL)
+                );
+                assert_eq!(counts(), (1, 1));
+                assert_eq!(adoption::legacy::attempts(path), 0);
+                assert!(!checkpoint.exists());
+                confirmations += 1;
+                w.queue("ok");
+                true
+            },
+            adoption::Provision::migration_fixture(),
+            w.replies.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmations, 1);
+        assert_eq!(adoption::legacy::attempts(path), 1);
+        assert_eq!(counts(), (1, 2));
+        assert!(w.replies.lock().unwrap().is_empty());
+        assert_eq!(result["outcome"], "ownershipRecorded");
+        assert_eq!(
+            result["historicalReceipt"]["ownershipSource"],
+            "verifiedLegacyMigration"
+        );
+        assert_eq!(result["historicalReceipt"]["applicationId"], APPLICATION);
+        for private in [
+            "stateSha256",
+            "operatorAccount",
+            "projectRoot",
+            "selectionRevision",
+            "expectedStateSha256",
+        ] {
+            assert!(!result.to_string().contains(private));
+        }
+        let bytes = fs::read(&checkpoint).unwrap();
+        let record: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(record["tenantId"], TENANT);
+        assert_eq!(
+            record["optionalResources"]["sessionRevocation"]["application"]["ownershipSource"],
+            "legacyEnvironmentValidated"
+        );
+        assert_eq!(
+            fs::metadata(&checkpoint).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), env);
+        assert_eq!(
+            adoption::legacy::context(state, path, "dev").unwrap()["state"],
+            "complete"
+        );
+        assert!(admission::legacy::run(
+            state,
+            &request,
+            async || panic!(),
+            async |_| panic!(),
+            adoption::Provision::migration_fixture(),
+            w.replies.clone()
+        )
+        .await
+        .is_err());
+        assert_eq!(adoption::legacy::attempts(path), 1);
+        assert_eq!(fs::read(&checkpoint).unwrap(), bytes);
+        reopen_migration(&w, &env, &file, &checkpoint, &bytes, &result);
+        assert_eq!(counts(), (1, 2));
+        eprintln!("legacy PIM confirmed once, 2 exact Graph reads, 2 scoped ARM sequences, one isolated invocation, canonical 0600 checkpoint, replay refused");
+        return;
+    }
     if matches!(case, "status" | "pilot") {
         let legacy = Wizard::new();
         let ordinary = saved_review_context(&legacy.fixture.state, &legacy.fixture.project, "dev")
@@ -1101,4 +1319,242 @@ pub(crate) async fn dispatch_case(
         _ => unreachable!(),
     }
     worker.close().await;
+}
+
+#[test]
+fn legacy_private_input_admission_rejects_incomplete_ambiguous_and_existing_state() {
+    let (w, file, env) = setup();
+    let state = &w.fixture.state;
+    let path = &w.fixture.project;
+    let context = || adoption::legacy::context(state, path, "dev").unwrap();
+    assert!(context().is_null());
+    let env = env.replace(
+        "AZD_GUI_PIM_REVIEW_APPLICATION_",
+        "AZD_PIM_REVOCATION_APPLICATION_",
+    );
+    for key in [review_profile::LEGACY_CLIENT, review_profile::LEGACY_OBJECT] {
+        fs::write(
+            &file,
+            env.lines()
+                .filter(|line| !line.starts_with(key))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        assert_eq!(context()["state"], "incomplete");
+    }
+    for extra in [
+        "AZD_PIM_STATE_PATH=other",
+        "azd_pim_state_path=",
+        "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID=another",
+        "azd_pim_revocation_application_object_id=another",
+        "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID=wrong",
+    ] {
+        fs::write(&file, format!("{env}{extra}\n")).unwrap();
+        assert_eq!(context()["state"], "blocked");
+        assert!(read_bound_target(&state.database, path, "dev", false, true).is_err());
+    }
+    fs::write(&file, &env).unwrap();
+    let checkpoint = file.with_file_name("azd-pim-state.json");
+    for tenant in [TENANT, OTHER] {
+        let bytes = json!({"tenantId":tenant,"schemaVersion":"1.1","contexts":{}}).to_string();
+        fs::write(&checkpoint, &bytes).unwrap();
+        fs::set_permissions(&checkpoint, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(context()["state"], "unproven");
+        assert_eq!(fs::read_to_string(&checkpoint).unwrap(), bytes);
+    }
+    assert_eq!(adoption::legacy::attempts(path), 0);
+    assert_eq!(fs::read_to_string(file).unwrap(), env);
+}
+
+#[test]
+fn legacy_classification_preserves_matching_explicit_review_and_recovery() {
+    let (w, file, env) = setup();
+    let state = &w.fixture.state;
+    let path = &w.fixture.project;
+    let db = &state.database;
+    let local = || adoption::legacy::context(state, path, "dev").unwrap();
+    let explicit = || registered_target(db, path, "dev").and_then(Target::reviewable);
+    let partial = format!("{env}{}={OBJECT}\n", review_profile::LEGACY_OBJECT);
+    let both = format!("{partial}{}={APPLICATION}\n", review_profile::LEGACY_CLIENT);
+    for saved in [
+        &partial,
+        &both,
+        &format!("{both}AZD_PIM_STATE_PATH=other\n"),
+    ] {
+        fs::write(&file, saved).unwrap();
+        assert!(explicit().is_ok());
+        assert!(
+            local().is_null(),
+            "migration prerequisites hid ordinary review"
+        );
+    }
+    fs::write(&file, &partial).unwrap();
+    let target = explicit().unwrap();
+    let binding = target.adoption_binding(path);
+    let op = Uuid::new_v4().to_string();
+    let projected = "a".repeat(64);
+    assert!(db
+        .begin_adoption(&binding, None, &op, "absent", &projected)
+        .unwrap());
+    for saved in [
+        &partial,
+        &partial.replace(ENABLED, ""),
+        &format!("{env}{}={APPLICATION}\n", review_profile::LEGACY_CLIENT),
+    ] {
+        fs::write(&file, saved).unwrap();
+        assert!(explicit().is_err());
+        assert_eq!(
+            read_target(db, path, "dev", true)
+                .unwrap()
+                .adoption
+                .unwrap()
+                .operation,
+            op
+        );
+        assert!(local().is_null());
+    }
+    fs::write(
+        &file,
+        format!("{env}{}={OTHER}\n", review_profile::LEGACY_OBJECT),
+    )
+    .unwrap();
+    assert!(read_target(db, path, "dev", true).is_err());
+    assert_eq!(local()["state"], "incomplete");
+    fs::write(
+        &file,
+        format!("{partial}{}={OTHER}\n", review_profile::LEGACY_OBJECT),
+    )
+    .unwrap();
+    assert!(read_target(db, path, "dev", true).is_err());
+    assert_eq!(local()["state"], "blocked");
+    fs::write(&file, &partial).unwrap();
+    let key = adoption::legacy::journal(path, "dev");
+    assert!(db
+        .begin_adoption(
+            &key,
+            None,
+            &Uuid::new_v4().to_string(),
+            "absent",
+            &projected
+        )
+        .unwrap());
+    assert_eq!(local()["state"], "pending");
+    assert!(read_target(db, path, "dev", true).is_err());
+    assert_eq!(db.adoption_status(&binding).unwrap().unwrap().operation, op);
+    assert_eq!(adoption::legacy::attempts(path), 0);
+}
+
+// Start with the exact worker output, then use a new app state and a newly
+// opened database connection. No sign-in, re-enrollment or issuer survives.
+fn reopen_migration(
+    w: &Wizard,
+    env: &str,
+    file: &Path,
+    checkpoint: &Path,
+    bytes: &[u8],
+    result: &Value,
+) {
+    let db_file = w.fixture._root.path().join("test.sqlite");
+    let path = &w.fixture.project;
+    let mut restarted = Wizard::new();
+    let state = &mut restarted.fixture.state;
+    state.database = Arc::new(Database::open(&db_file).unwrap());
+    let local = || adoption::legacy::context(state, path, "dev").unwrap();
+    let loaded = local();
+    assert_eq!(loaded["state"], "complete");
+    assert_eq!(loaded["historicalReceipt"], result["historicalReceipt"]);
+    assert_eq!(loaded["target"]["objectId"], OBJECT);
+    for field in [
+        "checkpoint_sha256",
+        "projection",
+        "journal",
+        "operatorAccount",
+        "projectRoot",
+        "reviewSignInVerified",
+        "contextDigest",
+    ] {
+        assert!(!loaded.to_string().contains(field));
+    }
+    let refused = || {
+        let current = local();
+        assert!(!matches!(
+            current["state"].as_str(),
+            Some("complete" | "eligible")
+        ));
+        assert!(current.get("historicalReceipt").is_none());
+    };
+    let mut whitespace = bytes.to_vec();
+    whitespace.push(b'\n');
+    fs::write(checkpoint, whitespace).unwrap();
+    refused();
+    let mut copy: Value = serde_json::from_slice(bytes).unwrap();
+    copy["tenantId"] = json!(OTHER);
+    fs::write(checkpoint, copy.to_string()).unwrap();
+    refused();
+    fs::remove_file(checkpoint).unwrap();
+    refused();
+    fs::write(checkpoint, bytes).unwrap();
+    fs::set_permissions(checkpoint, fs::Permissions::from_mode(0o600)).unwrap();
+    for saved in [
+        env.replace(OBJECT, OTHER),
+        env.replace("rg-fixture", "rg-other"),
+        format!("{env}{}={APPLICATION}\n", review_profile::LEGACY_CLIENT),
+    ] {
+        fs::write(file, saved).unwrap();
+        refused();
+    }
+    fs::write(file, env).unwrap();
+    assert_eq!(local(), loaded);
+
+    let key = adoption::legacy::journal(path, "dev");
+    let (op, document) = state.database.migration_completion(&key).unwrap().unwrap();
+    let sql = rusqlite::Connection::open(db_file).unwrap();
+    let replace = |value: &str| {
+        assert_eq!(
+            sql.execute(
+                "UPDATE application_ownership_receipts SET document=?1 WHERE binding=?2",
+                [value, key.as_str()]
+            )
+            .unwrap(),
+            1
+        )
+    };
+    // A previously exported public receipt cannot establish exact bytes.
+    replace(&result["historicalReceipt"].to_string());
+    refused();
+    let duplicate = format!(r#"{{"operation":"{op}",{}"#, &document[1..]);
+    replace(&duplicate);
+    refused();
+    replace(&document);
+    let other = Uuid::new_v4().to_string();
+    sql.execute(
+        "INSERT INTO application_ownership_receipts(operation,binding,document) VALUES(?1,?2,?3)",
+        [&other, &key, &document],
+    )
+    .unwrap();
+    refused();
+    sql.execute(
+        "DELETE FROM application_ownership_receipts WHERE operation=?1",
+        [&other],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE application_adoptions SET operation=?1 WHERE binding=?2",
+        [&other, &key],
+    )
+    .unwrap();
+    refused();
+    sql.execute("DELETE FROM application_adoptions WHERE binding=?1", [&key])
+        .unwrap();
+    refused();
+    sql.execute(
+        "DELETE FROM application_ownership_receipts WHERE binding=?1",
+        [&key],
+    )
+    .unwrap();
+    refused();
+    assert_eq!(fs::read(checkpoint).unwrap(), bytes);
+    assert_eq!(adoption::legacy::attempts(path), 1);
+    eprintln!("Reopened exact stored receipt. Byte drift, foreign or missing state, changed inputs, ambiguous history and copied state rejected without another invocation.");
 }

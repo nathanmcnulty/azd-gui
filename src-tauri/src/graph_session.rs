@@ -974,6 +974,10 @@ pub(crate) struct ApplicationWorker {
 }
 
 impl ApplicationWorker {
+    pub(crate) fn generation(&self) -> Uuid {
+        self.generation
+    }
+
     pub(crate) async fn revoked(&self) {
         let Some(mut cancelled) = self
             .worker
@@ -2324,7 +2328,7 @@ mod tests {
             )
             .await
             .unwrap();
-            if !matches!(case, "status" | "pilot") {
+            if !matches!(case, "status" | "pilot") && !case.starts_with("legacy") {
                 worker.authenticate().await.unwrap();
                 worker.checked_probe(|| Ok(())).await.unwrap();
             }
@@ -2351,12 +2355,33 @@ mod tests {
                 ),
             )
             .await;
+        if case.starts_with("legacy") {
+            for call in fixture.calls() {
+                assert!(!call["kind"].as_str().unwrap().contains("write"));
+                if let Some(method) = call.get("method") {
+                    assert_eq!(method, "GET");
+                }
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "offline scoped sign-in with synthetic authentication and Graph"]
     async fn saved_review_status_is_local_and_bound_to_completed_sign_in() {
         dispatch_fixture("status").await;
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "offline migration fixture only, synthetic Graph and ARM, measured PIM and PowerShell"]
+    async fn legacy_stale_cancel_conflict_and_missing_evidence() {
+        dispatch_fixture("legacy-refusals").await;
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "synthetic Graph, ARM and measured PIM process"]
+    async fn legacy_saved_project_to_pim_checkpoint() {
+        dispatch_fixture("legacy").await;
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

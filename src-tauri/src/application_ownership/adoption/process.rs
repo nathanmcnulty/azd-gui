@@ -20,6 +20,7 @@ use std::{
 use tokio::{process::Command, time::timeout};
 
 const BOOTSTRAP: &[u8] = include_bytes!("../../adoption_worker.ps1");
+const LEGACY_BOOTSTRAP: &[u8] = include_bytes!("../../legacy_worker.ps1");
 const RUNTIME_FILES: [&str; 6] = [
     "pwsh",
     "System.Management.Automation.dll",
@@ -40,6 +41,20 @@ pub(crate) struct Provision {
 }
 
 impl Provision {
+    #[cfg(test)]
+    pub(crate) fn migration_fixture() -> Self {
+        let path = PathBuf::from(std::env::var_os("AZD_GUI_TEST_LEGACY_PIN_DIR").unwrap());
+        let bytes = legacy::FIXTURE.map(|(name, len, expected)| {
+            let bytes = fs::read(path.join(name)).unwrap();
+            assert_eq!(bytes.len(), len);
+            assert_eq!(hash(&bytes), expected);
+            bytes
+        });
+        Self {
+            runtime: runtime::fixture(),
+            producer: Producer(bytes),
+        }
+    }
     fn new(runtime: Option<Arc<runtime::Runtime>>, assets: [Vec<u8>; 4]) -> Option<Self> {
         let runtime = runtime?;
         runtime.check()?;
@@ -72,7 +87,7 @@ impl Provision {
         Self::new(Some(runtime), assets.try_into().ok()?)
     }
 
-    pub(super) fn issue(self) -> Option<(Producer, Worker)> {
+    pub(in crate::application_ownership) fn issue(self) -> Option<(Producer, Worker)> {
         self.runtime.check()?;
         Some((
             self.producer,
@@ -91,7 +106,7 @@ impl Provision {
     }
 }
 
-pub(super) struct Worker {
+pub(in crate::application_ownership) struct Worker {
     runtime: Arc<runtime::Runtime>,
     used: AtomicBool,
     budget: Duration,
@@ -133,13 +148,26 @@ fn stage(root: &Path, name: &str, bytes: &[u8]) -> Option<()> {
 impl Worker {
     fn prepare(&self, producer: &Producer, decision: &Decision) -> Option<tempfile::TempDir> {
         let dir = self.runtime.workspace(Path::new(&decision.project_root))?;
-        for ((name, bytes), (_, length, expected)) in producer.files().zip(ASSETS) {
+        let pins = if decision.migration.is_some() {
+            legacy::assets()?
+        } else {
+            ASSETS
+        };
+        for ((name, bytes), (_, length, expected)) in producer.files().zip(pins) {
             if bytes.len() != length || hash(bytes) != expected {
                 return None;
             }
             stage(dir.path(), name, bytes)?;
         }
-        stage(dir.path(), "worker.ps1", BOOTSTRAP)?;
+        let bootstrap = if decision.migration.is_some() {
+            if !decision.approved || decision.expected_state_sha256 != "absent" {
+                return None;
+            }
+            LEGACY_BOOTSTRAP
+        } else {
+            BOOTSTRAP
+        };
+        stage(dir.path(), "worker.ps1", bootstrap)?;
         #[cfg(test)]
         if let Some(script) = self.fixture {
             stage(
@@ -166,7 +194,7 @@ impl Worker {
         } else {
             entry
         };
-        let (executable, dir) = self.runtime.launch(dir)?;
+        let (executable, dir) = self.runtime.launch_for(dir, decision.migration.is_some())?;
         let mut command = Command::new(executable);
         command
             .env_clear()

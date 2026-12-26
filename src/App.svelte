@@ -347,6 +347,13 @@
   $: sensitiveWizardFields = sensitiveFieldIds(selectedEntry);
   $: selectedProjectConfigurationFields = selectedProjectTemplate?.entry.manifest?.configuration.groups
     .flatMap((group) => group.fields) ?? [];
+  // Use the saved opt-in only for display. The native context still gates review.
+  $: reviewSwitch = selectedProjectConfigurationFields.find(field =>
+    field.type === "boolean" && field.id === selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy
+  )?.environmentVariable;
+  $: savedReviewEnabled = environmentConfigurationState === "ready" && projectEnvironmentValues.some(value =>
+    value.name === reviewSwitch && value.declared && value.isSet && !value.sensitive && value.value === "true"
+  );
   $: projectConfigurationWizardValues = { tenantId: projectEnvironmentValues.find((value) => value.name === "AZURE_TENANT_ID")?.value ?? "", ...Object.fromEntries(
       selectedProjectConfigurationFields.map((field) => [
         field.id,
@@ -3625,7 +3632,7 @@
               {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
                 <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
                   sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} sessionRevision={reviewSessionRevision}
-                  inputsSaved={!environmentConfigurationDirty.length && !environmentConfigurationBusy && !environmentBusy} />
+                  {savedReviewEnabled} inputsSaved={!environmentConfigurationDirty.length && !environmentConfigurationBusy && !environmentBusy} />
               {/if}
               <ProjectValidationReport project={selectedProject} reportContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate?.digest, verificationRefresh]} />
               <ProjectDeploymentReceipt project={selectedProject} reportContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate?.digest]} />

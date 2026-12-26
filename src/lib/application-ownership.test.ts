@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  confirmProjectApplicationReview, getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication
+  getProjectLegacyApplicationContext, verifyAndSaveLegacyApplication, confirmProjectApplicationReview, getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication
 } from "./application-ownership";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
@@ -27,5 +27,16 @@ it("passes only the displayed request to the picker and the refreshed digest to 
     ["select_project_application_deployment", { request }],
     ["verify_project_application_ownership", { request: fresh }],
     ["confirm_project_application_review", { request: fresh, verificationDigest }]
+  ]);
+});
+
+it("passes only a saved selection and opaque context to the native migration action", async () => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  const request = { projectPath: "/project", environment: "dev", contextDigest: "a".repeat(64) };
+  await getProjectLegacyApplicationContext(request.projectPath, request.environment);
+  await verifyAndSaveLegacyApplication(request);
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["get_project_legacy_application_context", { projectPath: "/project", environment: "dev" }],
+    ["verify_and_save_legacy_application", { request }]
   ]);
 });

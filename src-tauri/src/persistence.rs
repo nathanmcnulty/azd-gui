@@ -242,6 +242,23 @@ impl Database {
         ).optional()?)
     }
 
+    // Migration has exactly one completion per canonical project/environment.
+    // Reject orphaned, ambiguous and unresolved rows, even if a newer receipt looks valid.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn migration_completion(
+        &self,
+        binding: &str,
+    ) -> AppResult<Option<(String, String)>> {
+        Ok(self.lock()?.query_row(
+            "SELECT a.operation, r.document FROM application_adoptions a
+             JOIN application_ownership_receipts r ON r.operation=a.operation AND r.binding=a.binding
+             WHERE a.binding=?1 AND a.before_sha256 IS NULL AND a.projected_sha256 IS NULL
+               AND (SELECT COUNT(*) FROM application_ownership_receipts WHERE binding=?1)=1
+               AND length(CAST(r.document AS BLOB))<=32768",
+            [binding], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional()?)
+    }
+
     pub(crate) fn latest_application_ownership_receipt(
         &self,
         binding: &str,

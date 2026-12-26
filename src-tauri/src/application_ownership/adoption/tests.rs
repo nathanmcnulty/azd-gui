@@ -948,26 +948,34 @@ pub(in crate::application_ownership) async fn host_action(
     approve: Option<bool>,
     prompt: impl FnOnce(),
 ) {
-    let inputs = || Some(process::tests::provision());
+    let enroll = || async { Some(process::tests::provision()) };
     let root = &request.project_path;
     let env = &request.environment;
     let target = registered_target(&state.database, root, env).unwrap();
     let path = Path::new(root).join(".azure").join(env).join(STATE);
     let db = Database::open(database_path).unwrap();
     assert!(matches!(
-        adopt_held(state, request, "forged", inputs(), async |_| panic!(
+        adopt_existing_application(state, request, "forged", enroll(), async |_| panic!(
             "forged"
         ))
         .await,
-        Outcome::FailedBeforeCommit
+        Ok(Outcome::FailedBeforeCommit)
     ));
+    assert!(
+        adopt_existing_application(state, request, digest, async { None }, async |_| {
+            panic!("missing runtime reached the dialog")
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(process::tests::spawn_attempts(root), 0);
     let (opened, ready) = tokio::sync::oneshot::channel();
     let (late, response) = tokio::sync::oneshot::channel();
-    let mut action = Box::pin(adopt_held(
+    let mut action = Box::pin(adopt_existing_application(
         state,
         request,
         digest,
-        inputs(),
+        enroll(),
         async |message| {
             assert!(message.contains("Graph operator:"));
             prompt();
@@ -985,7 +993,7 @@ pub(in crate::application_ownership) async fn host_action(
     assert!(Project::acquire(root, env).is_none());
     let outcome = if let Some(decision) = approve {
         late.send(decision).unwrap();
-        Some(action.await)
+        Some(action.await.unwrap())
     } else {
         drop(action);
         assert!(late.send(true).is_err());
@@ -1033,8 +1041,9 @@ pub(in crate::application_ownership) async fn host_action(
         _ => panic!("unexpected host outcome"),
     }
     assert!(matches!(
-        adopt_held(state, request, digest, inputs(), async |_| panic!("replay")).await,
-        Outcome::FailedBeforeCommit
+        adopt_existing_application(state, request, digest, enroll(), async |_| panic!("replay"))
+            .await,
+        Ok(Outcome::FailedBeforeCommit)
     ));
     assert_eq!(
         process::tests::spawn_attempts(root),

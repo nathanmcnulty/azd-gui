@@ -296,6 +296,116 @@ describe("desktop experience", () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
+  it("opens explicit checkpoint inspection even if a legacy ID is missing", async () => {
+    const { path, snapshot } = await ownershipProjectFixture();
+    snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    vi.spyOn(applicationOwnership, "hasPendingApplicationCheckpoint").mockResolvedValue(true);
+    const legacy = vi.spyOn(applicationOwnership, "getProjectLegacyApplicationContext").mockResolvedValue({ state: "incomplete" });
+    const inspect = vi.spyOn(applicationOwnership, "inspectPendingApplicationCheckpoint").mockResolvedValue({
+      result: "unchanged", bytes: 0, checkpointSha256: "a".repeat(64)
+    });
+    const resolve = vi.spyOn(applicationOwnership, "resolvePendingApplicationCheckpoint");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Inspect pending checkpoint" }));
+    expect(await screen.findByText("Original state unchanged")).toBeVisible();
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(path, applicationOwnershipFixture.binding.environment);
+    expect(legacy).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(screen.queryByText("Verify and save")).toBeNull();
+  });
+
+  it("opens the private legacy review without invoking ordinary adoption or any automatic verification", async () => {
+    const { path, snapshot } = await ownershipProjectFixture();
+    snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    const { binding } = applicationOwnershipFixture;
+    const legacy = vi.spyOn(applicationOwnership, "getProjectLegacyApplicationContext").mockResolvedValue({
+      state: "eligible", enabled: true, available: true, explicitReview: false,
+      target: { ...binding, sourceContractDigest: snapshot.digest, reviewSignInVerified: true,
+        resourceGroup: "rg-prior", contextDigest: "a".repeat(64) }
+    });
+    const ordinary = vi.spyOn(applicationOwnership, "getProjectApplicationReviewContext");
+    const save = vi.spyOn(applicationOwnership, "verifyAndSaveLegacyApplication");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    const panel = within(await screen.findByRole("region", { name: "Application ownership review" }));
+    expect(await panel.findByRole("button", { name: "Verify and save" })).toBeEnabled();
+    expect(legacy).toHaveBeenCalledWith(path, binding.environment);
+    expect(ordinary).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(panel.queryByText("Request ownership adoption")).toBeNull();
+  });
+
+  it.each(["true", "false"])("shows saved-target remediation only for saved review opt-in %s", async enabled => {
+    const { path, snapshot } = await ownershipProjectFixture();
+    const manifest = snapshot.entry.manifest!;
+    manifest.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    const name = "AZD_GUI_PIM_REVIEW_ENABLED";
+    manifest.configuration.groups[0].fields.push({
+      id: "reviewExistingApplication", environmentVariable: name, label: "Request read-only application review",
+      type: "boolean", default: false
+    });
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    const legacy = vi.spyOn(applicationOwnership, "getProjectLegacyApplicationContext").mockResolvedValue(null);
+    const values = vi.spyOn(bridge, "getProjectEnvironmentValues").mockResolvedValue([
+      { name, value: enabled, sensitive: false, declared: true, isSet: true, required: false }
+    ]);
+    const load = vi.spyOn(applicationOwnership, "getProjectApplicationReviewContext")
+      .mockRejectedValue(new Error("private-context-error"));
+    const pending = vi.spyOn(applicationOwnership, "hasPendingApplicationCheckpoint").mockResolvedValue(false);
+    const verify = vi.spyOn(applicationOwnership, "verifyProjectApplication");
+    const adopt = vi.spyOn(applicationOwnership, "adoptProjectApplicationOwnership");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    const { binding } = applicationOwnershipFixture;
+    await waitFor(() => expect(values).toHaveBeenCalledWith(path, binding.environment));
+    await waitFor(() => expect(legacy).toHaveBeenCalledWith(path, binding.environment));
+    await waitFor(() => expect(pending).toHaveBeenCalledWith(path, binding.environment));
+    await act(async () => {
+      await Promise.all([...legacy.mock.results, ...load.mock.results, ...pending.mock.results].map(result =>
+        Promise.resolve(result.value).catch(() => undefined)));
+    });
+    const region = { name: "Application ownership review" };
+    if (enabled === "true") {
+      const panel = within(await screen.findByRole("region", region));
+      await waitFor(() => expect(panel.getByRole("status")).toHaveTextContent(/target is unavailable.*save the tenant, subscription, resource group and stable IDs, then reload/i));
+      expect(panel.getByRole("button", { name: "Verify existing application" })).toBeDisabled();
+      expect(panel.getByRole("status")).toBeVisible();
+      expect(document.body.textContent).not.toContain("private-context-error");
+      expect(panel.queryByText("Inspect pending checkpoint")).toBeNull();
+      expect(panel.queryByText("Sign in for application review")).toBeNull();
+      expect(panel.queryByText("Request ownership adoption")).toBeNull();
+      load.mockResolvedValue({ ...binding, resourceGroup: "rg-recovered", sourceContractDigest: snapshot.digest,
+        contextDigest: "c".repeat(64), reviewSignInVerified: false });
+      let finishLookup!: (result: null) => void;
+      const delayed = new Promise<null>(resolve => { finishLookup = resolve; });
+      legacy.mockReturnValueOnce(delayed);
+      const previousLoads = load.mock.calls.length;
+      await fireEvent.click(panel.getByRole("button", { name: "Reload saved application target" }));
+      expect(panel.getByRole("status")).toHaveTextContent("Loading the saved application target.");
+      expect(panel.getByRole("status")).toBeVisible();
+      expect(load.mock.calls.length).toBe(previousLoads);
+      await act(async () => { finishLookup(null); await delayed; });
+      expect(await screen.findByText("rg-recovered")).toBeVisible();
+      expect(load.mock.calls.length).toBe(previousLoads + 1);
+      expect(panel.getByText("rg-recovered")).toBeVisible();
+      expect(within(screen.getByRole("region", region)).getByRole("status")).toHaveTextContent(/Verify the saved application ID/);
+      expect(panel.queryByText(/target is unavailable/)).toBeNull();
+      expect(panel.getByRole("button", { name: "Verify existing application" })).toBeDisabled();
+    } else {
+      expect(screen.queryByRole("region", region)).toBeNull();
+      expect(screen.queryByText("Reload saved application target")).toBeNull();
+    }
+    expect(document.body.textContent).not.toContain("private-context-error");
+    expect(verify).not.toHaveBeenCalled();
+    expect(adopt).not.toHaveBeenCalled();
+  });
+
   it.each(["generic", "PIM"])("keeps disabled review hidden on the %s route", async (route) => {
     const { snapshot } = await ownershipProjectFixture();
     snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";
