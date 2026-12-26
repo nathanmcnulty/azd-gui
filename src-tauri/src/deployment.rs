@@ -576,7 +576,8 @@ pub async fn prepare(
                 .as_deref(),
         )?;
     }
-    if request.source_mode == "github" && database.project_by_path(&request.destination)?.is_some() {
+    if request.source_mode == "github" && database.project_by_path(&request.destination)?.is_some()
+    {
         return Err(AppError::Invalid(
             "Choose a fresh destination for the GitHub template. This folder is already registered."
                 .into(),

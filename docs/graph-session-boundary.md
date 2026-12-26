@@ -81,13 +81,13 @@ change tenant consent.
 
 ## Build and offline validation
 
-Native builds, lint and tests require .NET SDK **8.0.4xx**. The adapter's
+Native builds, lint and tests require .NET SDK **11.0.1xx**. The adapter's
 `global.json` selects the latest installed patch in that feature band. Cargo
 publishes the managed project with locked restore from the public NuGet feed and
 embeds its DLLs; the test assembly is excluded. MSAL is pinned in the project and
 package lock. The validation and release workflows explicitly provision this SDK.
-End users need PowerShell 7.4 or newer, which supplies the managed runtime; the
-.NET SDK is a build prerequisite only.
+End users need PowerShell 7.6 or newer to run the .NET 10 adapter. The
+.NET 11 SDK is a build prerequisite only.
 
 After loading the normal native compiler environment, run:
 

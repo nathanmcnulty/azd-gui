@@ -417,7 +417,9 @@ async fn discover_azure_scope(
 }
 
 #[tauri::command]
-async fn list_log_analytics_workspaces(subscription_id: String) -> AppResult<Vec<azure::AzureWorkspace>> {
+async fn list_log_analytics_workspaces(
+    subscription_id: String,
+) -> AppResult<Vec<azure::AzureWorkspace>> {
     azure::list_workspaces(&subscription_id).await
 }
 

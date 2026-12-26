@@ -31,11 +31,11 @@ The planned beta supports Windows 11 on x64. Windows 10, macOS, and Linux are ou
 
 Prerequisites:
 
-- Node.js 22.22.2+ on the 22.x line, 24.15.0+ on the 24.x line, or 26.0.0+
+- Node.js 26.15.1 or a later 26.x release
 - Rust stable (1.94 or newer)
 - PowerShell 7.6 or newer for maintained tooling and PowerShell-based template operations
 - Pester 6.2.0 (stable release) for offline signing and verifier tests
-- .NET SDK 8.0.4xx for native builds, tests and linting (the Graph adapter's `global.json` selects the latest installed patch in that feature band)
+- .NET SDK 11.0.101 or a later patch in the 11.0.1xx feature band for native builds, tests and linting. The Graph adapter targets .NET 10 for PowerShell 7.6 compatibility.
 - Windows: Visual Studio Build Tools with the C++ workload
 - macOS: Xcode command-line tools
 - Linux: the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
@@ -92,7 +92,7 @@ See [docs/actions-policy.md](docs/actions-policy.md) for the hosted-runner budge
 Use [docs/windows-beta-acceptance.md](docs/windows-beta-acceptance.md) for the required clean-VM release acceptance and publication gate.
 The [Windows readiness roadmap](docs/windows-readiness-roadmap.md) tracks template adoption and remaining acceptance work.
 
-Use a build directory specific to the checkout when working across drives or worktrees. Tauri-generated build metadata contains absolute paths; copying an existing `target` directory can retain references to a previous checkout. Set `$env:CARGO_TARGET_DIR` to a fresh directory on a drive with sufficient space, then rerun validation. Release-equivalent validation uses Node.js 22.
+Use a build directory specific to the checkout when working across drives or worktrees. Tauri-generated build metadata contains absolute paths; copying an existing `target` directory can retain references to a previous checkout. Set `$env:CARGO_TARGET_DIR` to a fresh directory on a drive with sufficient space, then rerun validation. Release-equivalent validation uses Node.js 26.
 
 ## Catalog contracts
 
