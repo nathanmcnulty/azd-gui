@@ -300,6 +300,11 @@ export async function listVisibleProfiles(providerId: ProfileProvider): Promise<
   return invoke<VisibleProfiles>("list_visible_profiles", { providerId });
 }
 
+export async function listLogAnalyticsWorkspaces(subscriptionId: string): Promise<{ id: string; location: string }[]> {
+  if (!isTauri()) return [];
+  return invoke("list_log_analytics_workspaces", { subscriptionId });
+}
+
 export async function discoverAzureScope(
   subscriptionId?: string,
   refresh = false

@@ -417,6 +417,11 @@ async fn discover_azure_scope(
 }
 
 #[tauri::command]
+async fn list_log_analytics_workspaces(subscription_id: String) -> AppResult<Vec<azure::AzureWorkspace>> {
+    azure::list_workspaces(&subscription_id).await
+}
+
+#[tauri::command]
 async fn search_security_groups(
     tenant_id: String,
     subscription_id: String,
@@ -3367,6 +3372,7 @@ pub fn run() {
             check_connections,
             list_visible_profiles,
             discover_azure_scope,
+            list_log_analytics_workspaces,
             search_security_groups,
             run_permission_checks,
             start_login,

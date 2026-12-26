@@ -11,8 +11,15 @@ template done and return** to remove the item. Then select **Configure next
 template** when ready. The queue lives in the current app session. Each wizard
 has its own choices, credentials, review, and execution controls.
 
-Optionally enter a shared Log Analytics workspace ARM resource ID and Azure
-region code. The wizard offers them in matching declared workspace fields when
-those fields are empty. Template defaults and choices saved for that exact
-template take precedence. Review and edit the values in each wizard. The queue
-does not change the deployment region or choose a workspace integration mode.
+For workspace discovery, enter an Azure subscription ID and select **List
+workspaces**. The app queries that subscription through the signed-in Azure CLI.
+Picking a result fills its Log Analytics workspace resource ID and location
+together. You can enter the pair manually if discovery is unavailable. Editing
+the resource ID clears the old workspace location.
+
+A wizard uses the pair after its deployment subscription matches the workspace
+subscription and both declared workspace fields are empty. Template defaults
+and saved choices take precedence. Changing the wizard subscription removes
+the shared values, and editing one of the shared fields clears its automatically
+filled counterpart. The queue leaves the deployment region and workspace
+integration mode up to each wizard.

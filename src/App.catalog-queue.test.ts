@@ -1,8 +1,9 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 
-afterEach(() => { cleanup(); window.localStorage.clear(); });
+afterEach(() => { cleanup(); clearMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); });
 
 it("opens pinned catalog choices one at a time, pauses, then routes PIM to its planner", async () => {
   render(App);
@@ -33,4 +34,51 @@ it("opens pinned catalog choices one at a time, pauses, then routes PIM to its p
   await fireEvent.click(screen.getByRole("checkbox", { name: "Queue MyWorkID" }));
   await fireEvent.click(queue().getByRole("button", { name: "Clear queue" }));
   expect(screen.getByRole("checkbox", { name: "Queue MyWorkID" })).not.toBeChecked();
+});
+
+it("lists workspaces only on request and preserves manual input after a denied lookup", async () => {
+  const subscription = "11111111-1111-1111-1111-111111111111";
+  const other = "22222222-2222-2222-2222-222222222222";
+  const resource = (scope: string) => `/subscriptions/${scope}/resourceGroups/ops/providers/Microsoft.OperationalInsights/workspaces/shared`;
+  const request = vi.fn((command: string, _payload?: unknown) => {
+    if (command !== "list_log_analytics_workspaces") throw new Error("Unexpected command");
+    if (_payload && typeof _payload === "object" && "subscriptionId" in _payload && _payload.subscriptionId === other) {
+      throw new Error("Access denied");
+    }
+    return [
+      { id: resource(subscription), location: "westus2" },
+      { id: resource(other), location: "eastus" },
+    ];
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue MyWorkID" }));
+  vi.stubGlobal("isTauri", true);
+  mockIPC(request);
+  const queue = within(screen.getByRole("region", { name: "Catalog queue" }));
+  const scope = queue.getByLabelText("Workspace discovery subscription ID");
+  await fireEvent.input(scope, { target: { value: subscription } });
+  expect(request).not.toHaveBeenCalled();
+  await fireEvent.click(queue.getByRole("button", { name: "List workspaces" }));
+  const picker = await queue.findByLabelText("Discovered Log Analytics workspace");
+  expect(within(picker as HTMLElement).getAllByRole("option")).toHaveLength(2);
+  await fireEvent.change(picker, { target: { value: resource(subscription) } });
+  const workspaceId = queue.getByLabelText("Shared Log Analytics workspace resource ID");
+  const location = queue.getByLabelText("Shared workspace location");
+  expect(workspaceId).toHaveValue(resource(subscription));
+  expect(location).toHaveValue("westus2");
+  await fireEvent.input(scope, { target: { value: other } });
+  expect(queue.queryByLabelText("Discovered Log Analytics workspace")).not.toBeInTheDocument();
+  await fireEvent.click(queue.getByRole("button", { name: "List workspaces" }));
+  expect(await queue.findByText(/Could not list workspaces/)).toBeVisible();
+  expect(request.mock.calls).toEqual([
+    ["list_log_analytics_workspaces", { subscriptionId: subscription }],
+    ["list_log_analytics_workspaces", { subscriptionId: other }]
+  ]);
+  expect(workspaceId).toHaveValue(resource(subscription));
+  expect(location).toHaveValue("westus2");
+  await fireEvent.input(workspaceId, { target: { value: resource(other) } });
+  expect(location).toHaveValue("");
+  await fireEvent.input(location, { target: { value: "eastus" } });
+  expect(location).toHaveValue("eastus");
 });

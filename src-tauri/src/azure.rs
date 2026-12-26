@@ -3,7 +3,7 @@ use crate::{
     error::{AppError, AppResult},
     models::{AzureDiscovery, AzureLocation, AzureResourceGroup, AzureSubscription, AzureTenant},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
@@ -189,6 +189,72 @@ fn location_spec(subscription_id: &str) -> CommandSpec {
     )
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct AzureWorkspace {
+    id: String,
+    location: String,
+}
+
+fn workspace_spec(subscription_id: &str) -> CommandSpec {
+    CommandSpec::new(
+        Executable::AzureCli,
+        [
+            "monitor",
+            "log-analytics",
+            "workspace",
+            "list",
+            "--subscription",
+            subscription_id,
+            "--query",
+            "[].{id:id, location:location}",
+            "--output",
+            "json",
+            "--only-show-errors",
+        ],
+    )
+}
+
+fn parse_workspaces(json: &str, subscription_id: Uuid) -> AppResult<Vec<AzureWorkspace>> {
+    let mut workspaces: Vec<AzureWorkspace> = serde_json::from_str(json)?;
+    workspaces.retain(|workspace| {
+        let parts: Vec<_> = workspace.id.split('/').collect();
+        matches!(parts.as_slice(), ["", subscriptions, sub, groups, group, providers, provider, resource_type, name]
+            if subscriptions.eq_ignore_ascii_case("subscriptions")
+                && Uuid::parse_str(sub).ok() == Some(subscription_id)
+                && groups.eq_ignore_ascii_case("resourceGroups")
+                && !group.is_empty()
+                && providers.eq_ignore_ascii_case("providers")
+                && provider.eq_ignore_ascii_case("Microsoft.OperationalInsights")
+                && resource_type.eq_ignore_ascii_case("workspaces")
+                && !name.is_empty())
+            && (1..=64).contains(&workspace.location.len())
+            && workspace.location.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    workspaces.sort_by_key(|workspace| workspace.id.to_ascii_lowercase());
+    // An ambiguous duplicate should not offer a location to the picker.
+    let mut counts = BTreeMap::new();
+    for workspace in &workspaces {
+        *counts.entry(workspace.id.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    workspaces.retain(|workspace| counts[&workspace.id.to_ascii_lowercase()] == 1);
+    Ok(workspaces)
+}
+
+pub(crate) async fn list_workspaces(subscription_id: &str) -> AppResult<Vec<AzureWorkspace>> {
+    let subscription = Uuid::parse_str(subscription_id)
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| AppError::Invalid("Subscription ID must be a UUID.".into()))?;
+    let output = capture(workspace_spec(&subscription.to_string()), DISCOVERY_TIMEOUT).await?;
+    if !output.success {
+        return Err(command_failure(
+            "list Log Analytics workspaces",
+            &output.stderr,
+        ));
+    }
+    parse_workspaces(&output.stdout, subscription)
+}
+
 pub async fn discover(subscription_id: Option<&str>, refresh: bool) -> AppResult<AzureDiscovery> {
     let mut account_args = vec![
         "account".to_string(),
@@ -330,6 +396,39 @@ mod tests {
         ]"#;
         let groups = parse_resource_groups(json).unwrap();
         assert_eq!(groups[0].name, "Alpha-rg");
+    }
+
+    #[test]
+    fn workspace_listing_binds_id_and_location_to_the_selected_subscription() {
+        let subscription = "11111111-1111-1111-1111-111111111111";
+        let id = |subscription: &str, name: &str| {
+            format!(
+            "/subscriptions/{subscription}/resourceGroups/ops/providers/Microsoft.OperationalInsights/workspaces/{name}"
+        )
+        };
+        let workspace = id(subscription, "shared");
+        let duplicate = id(subscription, "duplicate");
+        let output = serde_json::json!([
+            {"id": workspace, "location": "westus2"},
+            {"id": id("22222222-2222-2222-2222-222222222222", "other"), "location": "eastus"},
+            {"id": duplicate, "location": "eastus"},
+            {"id": duplicate.to_uppercase(), "location": "westus2"},
+            {"id": id(subscription, "invalid"), "location": "West US 2"},
+        ]);
+        let workspaces =
+            parse_workspaces(&output.to_string(), Uuid::parse_str(subscription).unwrap()).unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].id, workspace);
+        assert_eq!(workspaces[0].location, "westus2");
+        let spec = workspace_spec(subscription);
+        assert_eq!(
+            &spec.args[..4],
+            ["monitor", "log-analytics", "workspace", "list"]
+        );
+        assert!(spec
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--subscription", subscription]));
     }
 
     #[test]

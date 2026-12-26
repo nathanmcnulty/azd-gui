@@ -19,7 +19,8 @@
   import ProjectReportArtifacts from "./components/ProjectReportArtifacts.svelte";
   import ProjectComponentProvenance from "./components/ProjectComponentProvenance.svelte";
   import ProjectSolutionUpdate, { type ReleaseTemplate } from "./components/ProjectSolutionUpdate.svelte";
-  import { catalogPin, withSharedWorkspace, workspaceInputErrors, type SharedWorkspace } from "./lib/catalog-queue";
+  import SharedWorkspacePicker from "./components/SharedWorkspacePicker.svelte";
+  import { catalogPin, syncSharedWorkspace, workspaceInputErrors, type SharedWorkspace, type WorkspaceFields } from "./lib/catalog-queue";
   import CatalogComponentPins from "./components/CatalogComponentPins.svelte";
   import StatusPill from "./components/StatusPill.svelte";
   import VisibleProfiles from "./components/VisibleProfiles.svelte";
@@ -180,6 +181,9 @@
   let catalogQueue: { pin: string; title: string; commit: string }[] = [];
   let sharedWorkspace: SharedWorkspace = { id: "", location: "" };
   let queuedPin: string | null = null;
+  let wizardWorkspace: SharedWorkspace | undefined;
+  let appliedWorkspaceFields: WorkspaceFields[] = [];
+  let editedWorkspaceFields = new Set<string>();
   let pinnedRelease: ReleaseTemplate | null = null;
   $: queueHead = data.catalog.entries.find((entry) => catalogPin(entry) === catalogQueue[0]?.pin);
   $: workspaceErrors = workspaceInputErrors(sharedWorkspace);
@@ -873,6 +877,9 @@
     const session = ++wizardSession;
     queuedPin = null;
     pinnedRelease = release ?? null;
+    wizardWorkspace = workspace?.id.trim() && workspace.location.trim() ? { ...workspace } : undefined;
+    appliedWorkspaceFields = [];
+    editedWorkspaceFields = new Set();
     wizardEditGeneration = 0;
     draftNotice = null;
     selectedEntry = entry;
@@ -885,7 +892,6 @@
     regionalFailureReport = null;
     wizardAcknowledgements = [];
     wizardValues = initializeValues(entry);
-    if (workspace) wizardValues = withSharedWorkspace(entry, wizardValues, workspace);
     if (release) wizardValues = { ...wizardValues, sourceMode: "github", sourcePath: release.repository };
     wizardPlan = calculateWizardPlan(entry, wizardValues);
     activeStep = 0;
@@ -915,6 +921,7 @@
         delete restored.sourcePath;
       }
       wizardValues = withAcknowledgementControllerValues(entry.manifest, withoutAcknowledgements(entry.manifest, { ...wizardValues, ...restored }));
+      updateSharedWorkspace();
       wizardPlan = calculateWizardPlan(entry, wizardValues, wizardPlan ?? undefined);
       draftNotice = { kind: "restored", message: "Saved choices restored. Review them before preparation and enter any secrets again." };
     }).catch(() => {
@@ -922,6 +929,14 @@
         draftNotice = { kind: "loadError", message: "Saved choices could not be loaded. You can continue with the choices in this window." };
       }
     });
+  }
+
+  function updateSharedWorkspace(changedField?: string) {
+    if (!selectedEntry || !wizardWorkspace) return;
+    const next = syncSharedWorkspace(selectedEntry, wizardValues, wizardWorkspace, appliedWorkspaceFields, editedWorkspaceFields, changedField);
+    if (appliedWorkspaceFields.length !== next.applied.length) wizardAcknowledgements = [];
+    wizardValues = next.values;
+    appliedWorkspaceFields = next.applied;
   }
 
   function closeWizard() {
@@ -932,6 +947,7 @@
     regionalFailureReport = null;
     invalidateGraphSession();
     flushDraftSave();
+    wizardWorkspace = undefined;
     wizardSession += 1;
     selectedEntry = null;
     reviewedCatalogFallback = null;
@@ -999,10 +1015,15 @@
     ) {
       sourceTrustAccepted = false;
     }
+    const edited = wizardValues[id] !== value;
     const changed = changeAcknowledgementValues(selectedEntry?.manifest, wizardValues,
       ["sourceMode", "sourcePath", "projectPath", "environmentName", "subscriptionId"].includes(id) && wizardValues[id] !== value ? [] : wizardAcknowledgements, id, value, providerViews);
     wizardValues = changed.values;
     wizardAcknowledgements = changed.proofs;
+    if (wizardWorkspace && edited) {
+      editedWorkspaceFields.add(id);
+      updateSharedWorkspace(id);
+    }
     preflightRan = false;
     permissionCheckResults = [];
     if (!selectedEntry || !wizardPlan) return;
@@ -1033,9 +1054,10 @@
 
   function scheduleDraftSave() {
     if (!selectedEntry || pinnedRelease) return;
+    const sharedFields = new Set(appliedWorkspaceFields.flatMap(({ id, location }) => [id, location]));
     const values = Object.fromEntries(
       Object.entries(withoutAcknowledgements(selectedEntry.manifest, wizardValues)).filter(
-        ([key, value]) => !sensitiveWizardFields.has(key) && value !== undefined
+        ([key, value]) => !sensitiveWizardFields.has(key) && !sharedFields.has(key) && value !== undefined
       )
     );
     pendingDraft = { templateId: selectedEntry.id, identity: structuredClone(selectedEntry), values: structuredClone(values), session: wizardSession };
@@ -3633,18 +3655,7 @@
                 </li>
               {/each}
             </ol>
-            <div class="form-grid">
-              <label class="field">
-                <span>Shared Log Analytics workspace resource ID</span>
-                <input bind:value={sharedWorkspace.id} aria-invalid={workspaceErrors.id} aria-describedby={workspaceErrors.id ? "shared-workspace-id-error" : undefined} />
-              </label>
-              <label class="field">
-                <span>Shared workspace location</span>
-                <input bind:value={sharedWorkspace.location} aria-invalid={workspaceErrors.location} aria-describedby={workspaceErrors.location ? "shared-workspace-location-error" : undefined} placeholder="westus2" />
-              </label>
-            </div>
-            {#if workspaceErrors.id}<p id="shared-workspace-id-error">Enter the full Azure resource ID for a Log Analytics workspace.</p>{/if}
-            {#if workspaceErrors.location}<p id="shared-workspace-location-error">Enter an Azure region code using letters and numbers.</p>{/if}
+            <SharedWorkspacePicker bind:workspace={sharedWorkspace} />
             {#if !queueHead}<p>The first pinned source is no longer in the catalog. Remove it to continue.</p>{/if}
             <button class="primary" disabled={!queueHead || queueBusy || workspaceErrors.id || workspaceErrors.location} on:click={startQueuedEntry}>Configure next template</button>
           </section>
