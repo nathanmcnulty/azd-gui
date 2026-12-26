@@ -31,6 +31,7 @@ mod redaction;
 mod report_artifacts;
 mod requirements;
 mod security_groups;
+mod solution_updates;
 mod terminal;
 mod timestamp;
 mod tools;
@@ -3416,6 +3417,7 @@ pub fn run() {
             get_project_component_provenance,
             get_template_component_provenance,
             component_updates::check_component_updates,
+            solution_updates::check_solution_update,
             get_project_report_artifacts,
             list_project_environments,
             create_project_environment,

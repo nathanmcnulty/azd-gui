@@ -1,0 +1,88 @@
+<script lang="ts">
+  import { invoke, isTauri } from "@tauri-apps/api/core";
+  import { openExternalUrl } from "../lib/bridge";
+
+  export let projectPath: string;
+
+  type Update =
+    | { state: "sourceUnavailable" }
+    | { state: "releaseUnavailable" }
+    | { state: "unknown" | "current"; version: string; releaseUrl: string }
+    | { state: "ahead"; version: string; installedVersion: string; releaseUrl: string }
+    | { state: "available"; version: string; releaseUrl: string; transition: {
+        from: string;
+        breaking: boolean;
+        permissionsChanged: boolean;
+        configurationChanged: boolean;
+        notes: string;
+      } };
+
+  let result: Update | undefined;
+  let checking = false;
+  let linkFailed = false;
+
+  async function check() {
+    checking = true;
+    result = undefined;
+    linkFailed = false;
+    try {
+      result = isTauri()
+        ? await invoke<Update>("check_solution_update", { projectPath })
+        : { state: "releaseUnavailable" };
+    } catch {
+      result = { state: "releaseUnavailable" };
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function openRelease(url: string) {
+    linkFailed = false;
+    try {
+      await openExternalUrl(url);
+    } catch {
+      linkFailed = true;
+    }
+  }
+</script>
+
+<section class="workspace-panel full" aria-label="Solution updates" aria-busy={checking}>
+  <div class="section-toolbar">
+    <div>
+      <h2>Solution updates</h2>
+      <p>Compare this project's saved source pin with its latest stable GitHub release.</p>
+    </div>
+    <button class="secondary" disabled={checking} on:click={check}>
+      {checking ? "Checking solution updates…" : "Check for solution updates"}
+    </button>
+  </div>
+
+  {#if result}
+    <div role="status">
+      {#if result.state === "sourceUnavailable"}
+        <p>This project has no supported saved GitHub source pin. Update status is unknown.</p>
+      {:else if result.state === "releaseUnavailable"}
+        <p>Could not read a stable versioned release. Update status is unknown.</p>
+      {:else if result.state === "unknown"}
+        <p>Release {result.version} is published. The transition from this project's saved pin is unknown.</p>
+      {:else if result.state === "current"}
+        <p>The saved source pin matches release {result.version}.</p>
+      {:else if result.state === "ahead"}
+        <p>The saved source pin is version {result.installedVersion}, newer than the published release {result.version}.</p>
+      {:else if result.state === "available"}
+        <p>Release {result.version} is available for saved version {result.transition.from}.</p>
+        <ul>
+          <li>{result.transition.breaking ? "Breaking changes declared" : "No breaking changes declared"}</li>
+          <li>{result.transition.permissionsChanged ? "Permission changes declared" : "No permission changes declared"}</li>
+          <li>{result.transition.configurationChanged ? "Configuration changes declared" : "No configuration changes declared"}</li>
+        </ul>
+        <p>{result.transition.notes}</p>
+      {/if}
+    </div>
+    {#if "releaseUrl" in result}
+      {@const url = result.releaseUrl}
+      <button class="text-button" on:click={() => openRelease(url)}>Open release on GitHub</button>
+    {/if}
+    {#if linkFailed}<p role="alert">Could not open the release page.</p>{/if}
+  {/if}
+</section>

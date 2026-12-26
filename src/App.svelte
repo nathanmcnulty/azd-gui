@@ -18,6 +18,7 @@
   import OptionalFeatureAdvisory from "./components/OptionalFeatureAdvisory.svelte";
   import ProjectReportArtifacts from "./components/ProjectReportArtifacts.svelte";
   import ProjectComponentProvenance from "./components/ProjectComponentProvenance.svelte";
+  import ProjectSolutionUpdate from "./components/ProjectSolutionUpdate.svelte";
   import CatalogComponentPins from "./components/CatalogComponentPins.svelte";
   import StatusPill from "./components/StatusPill.svelte";
   import VisibleProfiles from "./components/VisibleProfiles.svelte";
@@ -3576,6 +3577,9 @@
           {@const nativeProjectEntry = nativePimTemplateAbsent ? data.catalog.entries.find((entry) =>
             entry.id === selectedProject?.templateId && entry.commit === selectedProject?.revision && entry.source === "bundled") : undefined}
           <section class="workspace-panel"><h2>Source</h2><p>Supported native PIM engine · https://github.com/nathanmcnulty/azd-pim</p><code>{selectedProject.revision}</code><p>Local project: {selectedProject.path}. Reports and checkpoints remain private in this workspace.</p></section>
+          {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
+            <ProjectSolutionUpdate projectPath={selectedProject.path} />
+          {/key}
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry ?? nativeProjectEntry} />
           {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
             <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
@@ -3598,6 +3602,9 @@
               </div>
             </div>
           </div>
+          {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
+            <ProjectSolutionUpdate projectPath={selectedProject.path} />
+          {/key}
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">
             {#each ["overview", "environments", "operations", "resources"] as tab}
