@@ -123,6 +123,16 @@ fn read_target(
     environment: &str,
     recovery: bool,
 ) -> AppResult<Target> {
+    read_bound_target(database, project_path, environment, recovery, false)
+}
+
+fn read_bound_target(
+    database: &Database,
+    project_path: &str,
+    environment: &str,
+    recovery: bool,
+    legacy: bool,
+) -> AppResult<Target> {
     let project = database
         .projects()?
         .into_iter()
@@ -146,6 +156,11 @@ fn read_target(
     })?;
     declaration.validate(manifest)?;
     let typed = review_profile::requires_review(&snapshot);
+    if legacy && !review_profile::applies(&snapshot) {
+        return Err(invalid(
+            "Legacy verification requires the trusted saved PIM profile.",
+        ));
+    }
     if typed {
         review_profile::catalog(&snapshot)?;
         snapshot.validate_binding(project.template_id.as_deref(), project.revision.as_deref())?;
@@ -195,14 +210,21 @@ fn read_target(
     };
     let tenant_id = required_uuid("AZURE_TENANT_ID")?;
     let subscription_id = required_uuid("AZURE_SUBSCRIPTION_ID")?;
-    let object_id = required_uuid(object.as_str())?;
-    let expected_application_id = client
-        .and_then(|field| saved.get(field))
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| {
-            uuid(value).ok_or_else(|| invalid("Save a valid application ID before verifying."))
-        })
-        .transpose()?;
+    let (object_id, expected_application_id) = if legacy {
+        let (object, client) = review_profile::legacy_ids(&saved)
+            .ok_or_else(|| invalid("Both saved legacy IDs are required."))?;
+        (object, Some(client))
+    } else {
+        let object_id = required_uuid(object.as_str())?;
+        let expected_application_id = client
+            .and_then(|field| saved.get(field))
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| {
+                uuid(value).ok_or_else(|| invalid("Save a valid application ID before verifying."))
+            })
+            .transpose()?;
+        (object_id, expected_application_id)
+    };
     let group = saved
         .get("AZURE_RESOURCE_GROUP")
         .filter(|value| !value.is_empty())
@@ -214,10 +236,15 @@ fn read_target(
     let inputs_digest = if typed {
         let disabled = || invalid("Application review is disabled or the saved IDs changed.");
         let enabled = review_profile::enabled(&saved).ok_or_else(disabled)?;
-        if !enabled && !recovery {
+        if !enabled && !recovery && !legacy {
             return Err(disabled());
         }
-        let pair = review_profile::ids(&saved).ok_or_else(disabled)?;
+        let pair = if legacy {
+            review_profile::legacy_ids(&saved)
+        } else {
+            review_profile::ids(&saved)
+        }
+        .ok_or_else(disabled)?;
         if pair.0 != object_id || Some(pair.1) != expected_application_id {
             return Err(disabled());
         }
@@ -261,7 +288,13 @@ fn read_target(
     {
         return Err(invalid("No matching pending checkpoint."));
     }
-    if typed && !recovery {
+    #[cfg(target_os = "linux")]
+    if typed && !legacy && adoption::legacy::pending(database, project_path, environment)? {
+        return Err(invalid(
+            "Inspect the interrupted legacy checkpoint before continuing.",
+        ));
+    }
+    if typed && !recovery && !legacy {
         #[cfg(target_os = "linux")]
         adoption::compatible(project_path, &target, None)
             .ok_or_else(|| invalid("Conflicting or unreadable application checkpoint."))?;
@@ -1219,18 +1252,37 @@ fn valid_receipt_digest(value: &str) -> bool {
 impl HistoricalOwnershipReceipt {
     #[cfg(target_os = "linux")]
     fn from_adoption(review: &ReviewReceipt, recorded_at: String) -> AppResult<Self> {
+        Self::recorded(
+            &review.binding,
+            review.application_id,
+            &review.verified_at,
+            &review.verification_digest,
+            recorded_at,
+            OwnershipSource::ExplicitlyAdopted,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recorded(
+        binding: &Binding,
+        application_id: Uuid,
+        verified_at: &str,
+        verification_digest: &str,
+        recorded_at: String,
+        ownership_source: OwnershipSource,
+    ) -> AppResult<Self> {
         let mut receipt = Self {
             kind: "ownershipReceipt".into(),
-            binding: serde_json::from_value(serde_json::to_value(&review.binding)?)?,
-            application_id: review.application_id,
-            ownership_source: OwnershipSource::ExplicitlyAdopted,
-            verified_at: review.verified_at.clone(),
+            binding: serde_json::from_value(serde_json::to_value(binding)?)?,
+            application_id,
+            ownership_source,
+            verified_at: verified_at.into(),
             recorded_at,
-            verification_digest: review.verification_digest.clone(),
+            verification_digest: verification_digest.into(),
             receipt_digest: String::new(),
         };
-        receipt.receipt_digest = receipt.expected_digest(&review.binding.target);
-        Self::inspect(&serde_json::to_string(&receipt)?, &review.binding.target)
+        receipt.receipt_digest = receipt.expected_digest(&binding.target);
+        Self::inspect(&serde_json::to_string(&receipt)?, &binding.target)
     }
 
     // Documents are historical evidence. This path never creates, persists or
@@ -1348,6 +1400,58 @@ async fn saved_review_context(
             Some(state.graph_sessions.review_sign_in_verified(&snapshot));
     }
     Ok(context)
+}
+
+#[tauri::command]
+pub(crate) async fn get_project_legacy_application_context(
+    state: tauri::State<'_, crate::AppState>,
+    project_path: String,
+    environment: String,
+) -> AppResult<Value> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let _writes = state.environment_writes.lock().await;
+        adoption::legacy::context(state.inner(), &project_path, &environment)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (state, project_path, environment);
+        Ok(Value::Null)
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn verify_and_save_legacy_application(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    request: ReviewRequest,
+) -> AppResult<Value> {
+    let unavailable = || invalid("Legacy verification is unavailable or the saved target changed.");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(test)))]
+    {
+        if !adoption::legacy::available() {
+            return Err(unavailable());
+        }
+        use admission::picker;
+        let provision = adoption::legacy::enroll(&app).ok_or_else(unavailable)?;
+        admission::legacy::run(
+            state.inner(),
+            &request,
+            async || picker::deployment_id(&app).await,
+            async |message| {
+                picker::confirm(&app, "Verified legacy application", "Save locally", message).await
+            },
+            provision,
+        )
+        .await
+        // All fallible host admission steps precede the commit phase.
+        .or_else(|_| Ok(json!({"outcome":"failedBeforeCommit"})))
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64", not(test))))]
+    {
+        let _ = (app, state, request);
+        Err(unavailable())
+    }
 }
 
 #[tauri::command]

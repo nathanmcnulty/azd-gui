@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import {
+    getProjectLegacyApplicationContext, verifyAndSaveLegacyApplication, type LegacyApplicationContext,
     getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication, confirmProjectApplicationReview,
     adoptProjectApplicationOwnership, getProjectApplicationOwnershipReceipt,
     inspectProjectApplicationOwnershipReceipt, signInForApplicationReview,
@@ -38,6 +39,16 @@
     return bindingKeys.every((key) => binding[key] === target[key]);
   }
 
+  let legacy: LegacyApplicationContext | null = null;
+  let legacyFinished = false;
+  let explicitReview = false;
+  const legacyMessages = {
+    unsupported: "Legacy verification is unavailable. Before saving, your administrator must confirm this PIM project protects legacy records or update it to an approved version. No files were changed.",
+    incomplete: "PIM needs both saved legacy IDs, the application object ID and the client ID. Nothing was changed.",
+    blocked: "The saved IDs, state location or project cannot be verified. Leave the project unchanged and inspect its configuration.",
+    pending: "A previous save needs independent checkpoint inspection. Do not retry.",
+    unproven: "A local PIM checkpoint already exists. Its origin cannot be verified here. It will be left unchanged."
+  };
   let lastKey = "";
   let generation = 0;
   let busy = false;
@@ -63,6 +74,9 @@
   function reset(value: string) {
     const changed = lastKey !== "" && (target !== null || busy);
     lastKey = value;
+    legacy = null;
+    legacyFinished = false;
+    explicitReview = false;
     generation += 1;
     busy = false;
     clearEvidence();
@@ -91,6 +105,30 @@
     busy = true;
     status = "Loading the saved application target.";
     try {
+      if (requiresEnabledContext && !explicitReview) {
+        const local = await getProjectLegacyApplicationContext(projectPath, environment);
+        if (current !== generation) return;
+        legacy = local;
+        if (local) {
+          if (local.state === "complete") return;
+          if (local.state !== "eligible") {
+            status = legacyMessages[local.state];
+            return;
+          }
+          const saved = local.target;
+          if (saved.environment !== environment || saved.sourceContractDigest !== sourceContractDigest
+            || !saved.expectedApplicationId || !saved.objectId || !saved.tenantId) {
+            legacy = { state: "blocked" };
+            status = legacyMessages.blocked;
+            return;
+          }
+          target = saved;
+          status = !local.available ? "Legacy verification is unavailable in this build. Nothing has changed."
+            : !local.enabled ? "Enable and save read-only application review first. The legacy IDs are already saved."
+            : message ?? "Select your existing deployment to verify the application. Review the result in the native window before saving locally.";
+          return;
+        }
+      }
       const saved = await getProjectApplicationReviewContext(projectPath, environment);
       if (current !== generation) return;
       if (saved.sourceContractDigest !== sourceContractDigest || saved.environment !== environment) {
@@ -122,6 +160,39 @@
       if (current === generation) await loadContext("Review session verified. Select an existing deployment to continue.");
     } catch {
       if (current === generation) await loadContext("Review sign-in failed or was cancelled.");
+    } finally {
+      if (current === generation) busy = false;
+    }
+  }
+
+  async function verifyLegacy() {
+    if (legacy?.state !== "eligible" || !legacy.enabled || !legacy.available || legacyFinished
+      || !target?.reviewSignInVerified || !inputsSaved || busy) return;
+    const displayed = target;
+    const current = ++generation;
+    busy = true;
+    status = "Verifying the existing deployment and application. Review the result in the native window.";
+    try {
+      const next = await verifyAndSaveLegacyApplication({ projectPath, environment, contextDigest: displayed.contextDigest });
+      if (current !== generation) return;
+      legacyFinished = true;
+      if (next.outcome === "declined" || next.outcome === "failedBeforeCommit") {
+        status = next.outcome === "declined" ? "Save cancelled. Ownership is unchanged."
+          : "The project or application could not be verified. Nothing was saved.";
+        return;
+      }
+      if (next.outcome !== "ownershipRecorded") throw new Error();
+      const record = next.historicalReceipt;
+      if (record.kind !== "ownershipReceipt" || record.ownershipSource !== "verifiedLegacyMigration"
+        || record.applicationId !== displayed.expectedApplicationId || !matchesTarget(record.binding, displayed)
+        || record.binding.provider !== "entra-application-registration" || record.binding.cloud !== "AzureCloud") throw new Error();
+      historical = record;
+      status = "Application verified. PIM saved ownership in the local checkpoint.";
+    } catch {
+      if (current === generation) {
+        legacyFinished = true;
+        status = "The save could not be confirmed. Inspect the local checkpoint before continuing. Do not retry.";
+      }
     } finally {
       if (current === generation) busy = false;
     }
@@ -335,9 +406,9 @@
   onDestroy(() => { generation += 1; });
 </script>
 
-{#if !requiresEnabledContext || target || recoveryPending || (savedReviewEnabled && inputsSaved && environment)}
+{#if legacy?.state !== "complete" && (legacy || !requiresEnabledContext || target || recoveryPending || (savedReviewEnabled && inputsSaved && environment))}
 <section class="workspace-panel full" aria-label="Application ownership review">
-  <h2>Review an existing application registration</h2>
+  <h2>{legacy ? "Saved legacy application" : "Review an existing application registration"}</h2>
   {#if target}
     <dl class="summary-list columns">
       <div><dt>Saved tenant</dt><dd>{target.tenantId}</dd></div>
@@ -347,13 +418,13 @@
       <div><dt>Expected application ID</dt><dd>{target.expectedApplicationId ?? "Read by object ID"}</dd></div>
     </dl>
   {/if}
-  {#if requiresEnabledContext && (target || recoveryPending)}
+  {#if requiresEnabledContext && (target || recoveryPending) && (!legacy || (legacy.state === "eligible" && legacy.enabled && legacy.available && !legacyFinished))}
     <p aria-label="Review sign-in">
       {target?.reviewSignInVerified === true
         ? "The last local check found a verified Graph sign-in for this application review."
         : "The last local check found no verified Graph sign-in for this application review."}
     </p>
-    {#if target?.reviewSignInVerified && !recoveryPending && !result && !receipt}
+    {#if !legacy && target?.reviewSignInVerified && !recoveryPending && !result && !receipt}
       <p>Verification opens a native window to select an existing ARM deployment. Reviewing it leaves ownership unchanged.</p>
     {/if}
     {#if !target?.reviewSignInVerified}
@@ -366,6 +437,19 @@
     {/if}
   {/if}
   <p role="status">{status}</p>
+  {#if legacy}
+    {#if legacy.state === "eligible" && !legacyFinished}
+      {#if legacy.available && legacy.enabled}
+        <button disabled={busy || !inputsSaved || target?.reviewSignInVerified !== true} on:click={verifyLegacy}>Verify and save</button>
+      {/if}
+      {#if legacy.explicitReview}
+        <button class="secondary" disabled={busy} on:click={() => { explicitReview = true; legacy = null; void loadContext(); }}>Open separate application review</button>
+      {/if}
+    {/if}
+    {#if historical}
+      <button class="secondary" disabled={busy} on:click={exportReceipt}>Export historical receipt</button>
+    {/if}
+  {:else}
   <button class="secondary" disabled={!target || !inputsSaved || busy || recoveryPending || (requiresEnabledContext && target.reviewSignInVerified !== true)} on:click={verify}>Verify existing application</button>
   {#if recoveryPending}
     <button class="secondary" disabled={busy || !inputsSaved} on:click={inspectCheckpoint}>Inspect pending checkpoint</button>
@@ -409,6 +493,7 @@
         <button class="secondary" disabled={busy} on:click={exportReceipt}>Export historical receipt</button>
       {/if}
     </details>
+  {/if}
   {/if}
 </section>
 {/if}

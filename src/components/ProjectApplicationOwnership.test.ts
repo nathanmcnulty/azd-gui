@@ -6,6 +6,8 @@ import type { ApplicationVerification } from "../lib/application-ownership";
 import fixture from "../lib/fixtures/application-registration-ownership.json";
 
 vi.mock("../lib/application-ownership", () => ({
+  getProjectLegacyApplicationContext: vi.fn(),
+  verifyAndSaveLegacyApplication: vi.fn(),
   getProjectApplicationReviewContext: vi.fn(),
   selectProjectApplicationDeployment: vi.fn(),
   verifyProjectApplication: vi.fn(),
@@ -38,6 +40,7 @@ const receipt = {
 const verifyButton = () => screen.getByRole("button", { name: "Verify existing application" });
 const decisionButton = () => screen.queryByRole("button", { name: "Record review decision" });
 beforeEach(() => {
+  vi.mocked(service.getProjectLegacyApplicationContext).mockResolvedValue(null);
   vi.mocked(service.getProjectApplicationReviewContext).mockResolvedValue(target);
   vi.mocked(service.hasPendingApplicationCheckpoint).mockResolvedValue(false);
 });
@@ -471,4 +474,79 @@ it.each(["selected", "cancelled", "stale", "revoked"])("handles %s native deploy
     expect(service.verifyProjectApplication).not.toHaveBeenCalled();
   }
   expect(service.confirmProjectApplicationReview).not.toHaveBeenCalled();
+});
+
+const eligible = {
+  state: "eligible", target: { ...target, reviewSignInVerified: true },
+  enabled: true, available: true, explicitReview: false
+} as const;
+const migrated = {
+  outcome: "ownershipRecorded", historicalReceipt: {
+    ...receipt, kind: "ownershipReceipt", ownershipSource: "verifiedLegacyMigration", recordedAt: fixture.recordedAt
+  }
+} as const;
+
+it("opens the private legacy target without duplicate fields and requests one native verification", async () => {
+  vi.mocked(service.getProjectLegacyApplicationContext).mockResolvedValue(eligible);
+  vi.mocked(service.verifyAndSaveLegacyApplication).mockResolvedValue(migrated);
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  const save = await screen.findByRole("button", { name: "Verify and save" });
+  expect(screen.getByText(binding.tenantId)).toBeVisible();
+  expect(screen.getByText(binding.objectId)).toBeVisible();
+  expect(screen.getByText(properties.applicationId)).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(service.getProjectApplicationReviewContext).not.toHaveBeenCalled();
+  expect(service.verifyAndSaveLegacyApplication).not.toHaveBeenCalled();
+  await fireEvent.click(save);
+  expect(await screen.findByText(/PIM saved ownership/)).toBeVisible();
+  expect(service.verifyAndSaveLegacyApplication).toHaveBeenCalledExactlyOnceWith(request);
+  expect(screen.queryByRole("button", { name: "Verify and save" })).toBeNull();
+  expect(service.adoptProjectApplicationOwnership).not.toHaveBeenCalled();
+});
+
+it.each(["incomplete", "blocked", "pending", "unproven", "unsupported", "held"] as const)("keeps %s legacy state read only", async state => {
+  vi.mocked(service.getProjectLegacyApplicationContext).mockResolvedValue(
+    state === "held" ? { ...eligible, available: false } : { state });
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  expect(await screen.findByText("Saved legacy application")).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(service.verifyAndSaveLegacyApplication).not.toHaveBeenCalled();
+  expect(service.getProjectApplicationReviewContext).not.toHaveBeenCalled();
+});
+
+it.each(["lost", "wrong", "uncertain"] as const)("does not retry or adopt after a %s result", async fault => {
+  vi.mocked(service.getProjectLegacyApplicationContext).mockResolvedValue(eligible);
+  const save = vi.mocked(service.verifyAndSaveLegacyApplication);
+  if (fault === "lost") save.mockRejectedValue(new Error());
+  else if (fault === "wrong") save.mockResolvedValue({ ...migrated, historicalReceipt: { ...migrated.historicalReceipt, ownershipSource: "explicitlyAdopted" } });
+  else save.mockResolvedValue({ outcome: "commitUncertain" });
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  await fireEvent.click(await screen.findByRole("button", { name: "Verify and save" }));
+  expect(await screen.findByText(/Do not retry/)).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(service.adoptProjectApplicationOwnership).not.toHaveBeenCalled();
+});
+
+it("keeps a completed legacy migration quiet even with the review switch saved", async () => {
+  vi.mocked(service.getProjectLegacyApplicationContext).mockResolvedValue({ state: "complete" });
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true, savedReviewEnabled: true } });
+  await act(async () => { await Promise.resolve(); });
+  expect(service.getProjectLegacyApplicationContext).toHaveBeenCalledWith(props.projectPath, props.environment);
+  expect(service.getProjectApplicationReviewContext).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "Application ownership review" })).toBeNull();
+});
+
+it("ignores a late migration result when the project changes", async () => {
+  vi.mocked(service.getProjectLegacyApplicationContext).mockResolvedValueOnce(eligible).mockResolvedValue(null);
+  vi.mocked(service.getProjectApplicationReviewContext).mockRejectedValue(new Error());
+  let finish!: (value: typeof migrated) => void;
+  const deferred = new Promise<typeof migrated>(resolve => { finish = resolve; });
+  vi.mocked(service.verifyAndSaveLegacyApplication).mockReturnValue(deferred);
+  const view = render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  await fireEvent.click(await screen.findByRole("button", { name: "Verify and save" }));
+  await view.rerender({ ...props, projectPath: "/other", requiresEnabledContext: true });
+  await act(async () => { finish(migrated); await deferred; });
+  expect(screen.queryByText(/PIM saved ownership/)).toBeNull();
+  expect(screen.queryByText("Export historical receipt")).toBeNull();
 });

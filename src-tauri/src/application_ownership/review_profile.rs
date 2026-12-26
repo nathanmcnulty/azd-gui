@@ -172,6 +172,36 @@ pub(crate) fn ids(values: &HashMap<String, String>) -> Option<(Uuid, Uuid)> {
     Some(pair)
 }
 
+pub(crate) const LEGACY_OBJECT: &str = "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID";
+pub(crate) const LEGACY_CLIENT: &str = "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID";
+
+// Read the lifecycle pair only from the complete, private saved snapshot.
+// Never synthesize it from review fields, a receipt, or an alternate key.
+pub(crate) fn legacy_ids(values: &HashMap<String, String>) -> Option<(Uuid, Uuid)> {
+    if values.keys().any(|k| {
+        k.eq_ignore_ascii_case("AZD_PIM_STATE_PATH")
+            || [LEGACY_OBJECT, LEGACY_CLIENT, OBJECT, CLIENT]
+                .iter()
+                .any(|name| k.eq_ignore_ascii_case(name) && k != name)
+    }) {
+        return None;
+    }
+    let exact = |key: &str| {
+        let value = values.get(key)?;
+        let id = uuid(value)?;
+        value.eq_ignore_ascii_case(&id.to_string()).then_some(id)
+    };
+    let pair = (exact(LEGACY_OBJECT)?, exact(LEGACY_CLIENT)?);
+    if pair.0 == pair.1
+        || [(OBJECT, pair.0), (CLIENT, pair.1)]
+            .iter()
+            .any(|(k, id)| values.get(*k).is_some_and(|v| !v.is_empty()) && exact(k) != Some(*id))
+    {
+        return None;
+    }
+    Some(pair)
+}
+
 pub(crate) fn enabled(values: &HashMap<String, String>) -> Option<bool> {
     match values.get(SWITCH).map(String::as_str) {
         None | Some("false") => Some(false),
@@ -214,7 +244,15 @@ pub(super) fn resolve(
     if r.requirements.connections.is_empty() {
         return Ok(r);
     }
-    let target = registered_target(database, path, env)?;
+    let target = registered_target(database, path, env).or_else(|error| {
+        // The existing saved opt-in still governs delegated sign-in. A legacy
+        // pair can scope that session, never an explicit adoption request.
+        #[cfg(target_os = "linux")]
+        if adoption::legacy::writer_current(path) && (adoption::legacy::available() || cfg!(test)) {
+            return read_bound_target(database, path, env, false, true);
+        }
+        Err(error)
+    })?;
     let bound = &r.requirements.target;
     if target.source_contract_digest != source.digest
         || bound.tenant_id.as_deref().and_then(uuid) != Some(target.tenant_id)

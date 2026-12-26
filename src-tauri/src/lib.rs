@@ -3368,6 +3368,8 @@ pub fn run() {
             start_azd_operation,
             start_project_verification,
             get_project_verification_target,
+            application_ownership::get_project_legacy_application_context,
+            application_ownership::verify_and_save_legacy_application,
             application_ownership::get_project_application_review_context,
             application_ownership::select_project_application_deployment,
             application_ownership::verify_project_application_ownership,

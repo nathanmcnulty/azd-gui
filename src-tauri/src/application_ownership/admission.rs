@@ -9,6 +9,8 @@ use crate::{
 #[path = "admission/modal.rs"]
 pub(super) mod modal;
 
+#[cfg(target_os = "linux")]
+pub(super) mod legacy;
 fn changed() -> AppError {
     invalid("The saved project, deployment or verified Graph session changed. Select again.")
 }
@@ -212,12 +214,22 @@ impl Drop for Ticket<'_> {
 #[cfg(test)]
 pub(super) type Replies = crate::command_runner::ArmReplies;
 
+pub(super) fn legacy_digest(path: &str, context: &str, generation: Option<Uuid>) -> String {
+    digest(json!([
+        "legacy-application-migration",
+        path,
+        context,
+        generation
+    ]))
+}
+
 struct Selection<'a> {
     database: &'a Database,
     sessions: &'a GraphSessions,
     worker: ApplicationWorker,
     target: Target,
     saved: PriorTarget,
+    legacy: bool,
 }
 
 impl<'a> Selection<'a> {
@@ -227,7 +239,7 @@ impl<'a> Selection<'a> {
         path: &str,
         environment: &str,
         displayed: Option<(&str, u64)>,
-        recovery: bool,
+        (recovery, legacy): (bool, bool),
         #[cfg(test)] replies: Replies,
     ) -> AppResult<Self> {
         // Exact registration precedes every filesystem lookup. The independent
@@ -252,7 +264,7 @@ impl<'a> Selection<'a> {
         {
             return Err(changed());
         }
-        let target = registered_target(database, path, environment)?;
+        let target = read_bound_target(database, path, environment, false, legacy)?;
         if recovery && target.clone().reviewable().is_ok() {
             return Err(changed());
         }
@@ -301,20 +313,28 @@ impl<'a> Selection<'a> {
             if !review_profile::typed(manifest) {
                 return Err(changed());
             }
+            let worker = sessions.completed_review_worker(&requirements)?;
             if let Some((digest, revision)) = displayed {
-                if target.clone().reviewable()?.context_digest(revision) != digest {
+                let expected = target.clone().reviewable()?.context_digest(revision);
+                let expected = if legacy {
+                    legacy_digest(path, &expected, Some(worker.generation()))
+                } else {
+                    expected
+                };
+                if expected != digest {
                     return Err(changed());
                 }
             }
-            sessions.completed_review_worker(&requirements)?
+            worker
         } else {
             sessions.application_worker(&requirements)?
         };
-        let saved = PriorTarget::capture(
+        let saved = PriorTarget::capture_for(
             database,
             path,
             context,
             &worker,
+            legacy,
             #[cfg(test)]
             replies,
         )?;
@@ -327,6 +347,7 @@ impl<'a> Selection<'a> {
             worker,
             target,
             saved,
+            legacy,
         };
         selection.check()?;
         Ok(selection)
@@ -335,6 +356,10 @@ impl<'a> Selection<'a> {
     fn check(&self) -> AppResult<()> {
         let path = self.saved.project();
         let target = &self.target;
+        #[cfg(target_os = "linux")]
+        if self.legacy && !adoption::legacy::writer_current(path) {
+            return Err(changed());
+        }
         if !self.worker.current(self.sessions)
             || !self.saved.current(
                 self.database,
@@ -343,7 +368,8 @@ impl<'a> Selection<'a> {
                 target.object_id,
                 target.expected_application_id,
             )
-            || registered_target(self.database, path, &target.environment)? != *target
+            || read_bound_target(self.database, path, &target.environment, false, self.legacy)?
+                != *target
         {
             return Err(changed());
         }
@@ -399,7 +425,11 @@ impl<'a> Selection<'a> {
         Ok(answer)
     }
 
-    async fn verify(&self, ticket: &Ticket<'_>, id: &str) -> AppResult<(String, AdoptionSession)> {
+    async fn verify(
+        &self,
+        ticket: &Ticket<'_>,
+        id: &str,
+    ) -> AppResult<(String, AdoptionSession, GraphApplication)> {
         if !ticket.current() {
             return Err(changed());
         }
@@ -428,6 +458,10 @@ impl<'a> Selection<'a> {
                 current()
             })
             .await?;
+        #[cfg(target_os = "linux")]
+        if self.legacy && !adoption::legacy::unique(&read.body) {
+            return Err(changed());
+        }
         let app = read.application().map_err(|_| changed())?;
         if app.id != self.target.object_id
             || Some(app.app_id) != self.target.expected_application_id
@@ -442,7 +476,7 @@ impl<'a> Selection<'a> {
             _ => return Err(changed()),
         };
         self.check()?;
-        Ok((host, session))
+        Ok((host, session, app))
     }
 }
 
@@ -498,7 +532,7 @@ async fn select_for_review(
         path,
         environment,
         digest.map(|value| (value, revision)),
-        recovery,
+        (recovery, false),
         #[cfg(test)]
         replies,
     )?;
@@ -507,7 +541,7 @@ async fn select_for_review(
         return Ok(SelectionResult::Cancelled);
     };
     let id = selection.saved.deployment_id(&input)?;
-    let (host, original) = selection.verify(&ticket, &id).await?;
+    let (host, original, _) = selection.verify(&ticket, &id).await?;
     let (context, revision) = selection.saved.scope();
     let (workflow, principal) = selection.saved.workflow();
     let target = &selection.target;
@@ -529,7 +563,7 @@ async fn select_for_review(
     if selection.interact(&mut ticket, confirm(message)).await? != Some(true) {
         return Ok(SelectionResult::Cancelled);
     }
-    let (fresh, session) = selection.verify(&ticket, &id).await?;
+    let (fresh, session, _) = selection.verify(&ticket, &id).await?;
     if fresh != host || !session.same_worker(&original) {
         return Err(changed());
     }

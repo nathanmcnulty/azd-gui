@@ -218,7 +218,17 @@ impl Runtime {
             .ok()
     }
 
+    #[cfg(test)]
     pub(super) fn launch(&self, stage: &Path) -> Option<(PathBuf, PathBuf)> {
+        self.launch_for(stage, false)
+    }
+    pub(super) fn launch_for(&self, stage: &Path, migration: bool) -> Option<(PathBuf, PathBuf)> {
+        let legacy_digest = hash(LEGACY_BOOTSTRAP);
+        let bootstrap = if migration {
+            ("worker.ps1", LEGACY_BOOTSTRAP.len(), legacy_digest.as_str())
+        } else {
+            ("worker.ps1", BOOTSTRAP.len(), BOOTSTRAP_SHA256)
+        };
         self.check()?;
         let dir = self.scratch.path.join(stage.file_name()?);
         if stage.canonicalize().ok()? != dir {
@@ -236,10 +246,9 @@ impl Runtime {
                 return None;
             }
         }
-        for (name, len, digest) in
-            ASSETS
-                .into_iter()
-                .chain([("worker.ps1", BOOTSTRAP.len(), BOOTSTRAP_SHA256)])
+        for (name, len, digest) in (if migration { legacy::assets()? } else { ASSETS })
+            .into_iter()
+            .chain([bootstrap])
         {
             let file = dir.join(name);
             let meta = file.symlink_metadata().ok()?;

@@ -171,6 +171,7 @@ fn single_use_process_boundary() {
         expected_state_sha256: "absent".into(),
         expires_at: "2030-01-01T00:00:00Z".into(),
         approved: true,
+        migration: None,
     };
     let lock = Project::acquire(&decision.project_root, "dev").unwrap();
     let invalid = worker();

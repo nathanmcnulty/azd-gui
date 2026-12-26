@@ -8,6 +8,7 @@ use crate::{
 use std::{io::Read, os::unix::fs::MetadataExt, time::SystemTime};
 
 mod checkpoint;
+pub(crate) mod legacy;
 mod process;
 mod protocol;
 pub(crate) use process::Provision;
@@ -174,6 +175,8 @@ pub(crate) struct Decision {
     expected_state_sha256: String,
     expires_at: String,
     approved: bool,
+    #[serde(flatten)]
+    migration: Option<legacy::Revisions>,
 }
 
 #[derive(Deserialize)]
@@ -915,6 +918,7 @@ async fn transact(
         expected_state_sha256: expected,
         expires_at,
         approved: true,
+        migration: None,
     };
     tx.commit(producer, transport, &decision, evidence, nonce)
 }
