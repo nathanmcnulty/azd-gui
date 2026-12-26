@@ -30,11 +30,25 @@ revision = re.search(r'const REVISION: &str = "([0-9a-f]{40})"', text).group(1)
 entrypoint = re.search(r'const ENTRYPOINT: &str = "([^"]+)"', text).group(1)
 subprocess.run(["git", "-C", pim, "merge-base", "--is-ancestor", revision, main], check=True)
 assets = re.findall(r'\(\s*("[^"\n]+"|ENTRYPOINT),\s*(\d+),\s*"([0-9a-f]{64})",\s*\)', text.split("pub(super) const PROVISION_ASSETS:", 1)[0])
-assert len(assets) == 9
-for name, length, digest in assets:
-    path = entrypoint if name == "ENTRYPOINT" else name.strip('"')
+# Verify the complete reviewed hook set, including the owned lifecycle adapter.
+expected = {
+    "azure.yaml", "scripts/Post-Provision.Native.ps1", "scripts/Post-Provision.ps1",
+    "scripts/AzdPim.Common.psm1", "scripts/AzdPim.Graph.psm1",
+    "scripts/AzdPim.Optional.psm1", "scripts/AzdPim.Authentication.psm1",
+    "scripts/AzdPim.OwnedLifecycle.psm1",
+    "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
+    "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1",
+}
+enrolled = {
+    (entrypoint if name == "ENTRYPOINT" else name.strip('"')): (int(length), digest)
+    for name, length, digest in assets
+}
+if len(assets) != len(expected) or enrolled.keys() != expected:
+    sys.exit("Unexpected, duplicate or missing workflow hook assets")
+for path, (length, digest) in enrolled.items():
     data = subprocess.check_output(["git", "-C", pim, "show", f"{revision}:{path}"])
-    assert len(data) == int(length) and hashlib.sha256(data).hexdigest() == digest, path
+    if len(data) != length or hashlib.sha256(data).hexdigest() != digest:
+        sys.exit(f"Workflow hook asset mismatch: {path}")
     dest = Path(stage, path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
