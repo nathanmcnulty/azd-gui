@@ -12,7 +12,7 @@ use std::path::Path;
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-pub(super) const REVISION: &str = "681073e4ac4204c43bd6de2ef662fd2c6328ce9d";
+pub(super) const REVISION: &str = "c1f9135214835c96eac3950bc1673fe6213238da";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook
@@ -22,7 +22,7 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     (
         "azure.yaml",
         479,
-        "6630471554d43bf311f39d8f5ed3e1891363bda1a1f86d9ae0fa8c3133054589",
+        "5bfa1981235813ae4a33dbbba90ce1ef65a18aeed4935f91bad54d49a668ed5b",
     ),
     (
         ENTRYPOINT,
@@ -32,7 +32,7 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     (
         "scripts/Post-Provision.ps1",
         9944,
-        "5f48be7acb4147529c5bafbf409690dc205cebe68082b5ab4699f918b746cbda",
+        "7579b753b96a9bf21950a0f23a9f8896c8ff01d8ce8019c1c0e34d79a4ee189d",
     ),
     (
         "scripts/AzdPim.Common.psm1",
@@ -51,23 +51,23 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/AzdPim.Authentication.psm1",
-        4556,
-        "d8f506e2c2ad0d4d5018921ee98eaf15967f4f43b052b0d096b23e579ee3fa02",
+        5359,
+        "5f41b627bfe0885f66b4a988f164ff184f2a514a659cfa7deff80ccc629651f2",
     ),
     (
         "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
         932,
-        "6994ecd6dc301649c9c5c53d43ff39e0a930e61c43e443772e9ee0bafc948729",
+        "89b67aa08ecca81aa61e30f3b971fe37ce10e8cc1537378c8103a09e5cd67afd",
     ),
     (
         "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1",
-        9773,
-        "f727f0680a6f11be057d5a0993c6fec9917d7de8870685427a5ec8ca4d739b5e",
+        14786,
+        "200839d883d648a65ba0cec58d898074f4752fb677144a266b5f2949c848e5b6",
     ),
     (
         "scripts/AzdPim.OwnedLifecycle.psm1",
-        13319,
-        "ebea19c1ad3d21d741d312e30be6b5b8fa0a60abaa8a82e9692e31254716c05d",
+        13567,
+        "56a1959e6b0bd6a246005f0429eae7928d10c19702307e45a9ece8036306999f",
     ),
 ];
 
@@ -76,12 +76,12 @@ pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
     (
         "scripts/Pre-Provision.ps1",
         5636,
-        "2d93bd9f2d5543a403e653bf82f532c35ba1d882fabf881148ad4955c7892ddd",
+        "350b2d55677b00dcf4f14348f63eff1d620d47443c72ac3c5f47bf1f30a41739",
     ),
     (
         "scripts/Pre-Down.ps1",
         2607,
-        "69e289088b195a96408b33b6b83af23a1e88655bb79f34747f8311edb8ef19c4",
+        "ec70ae45d8b98aab27ad90ab3a71213add174dfdff05ef81d72583b0a411b43e",
     ),
     (
         "infra/main.bicep",
@@ -115,13 +115,13 @@ pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "infra/vendor/Azd.AzureMonitorNotifications/scheduled-query-alert.bicep",
-        2382,
-        "fbb1ba6a7caf1085cce8d1a0ae69a98270b2f587aab9370f23fee145ac46968e",
+        2392,
+        "a8a6940be9150b1e60670f3b866f515232769647df816a5f158c4a7f0c67b22b",
     ),
     (
         "infra/vendor/Azd.FlexScheduledPoller/flex-scheduled-poller-host.bicep",
-        6962,
-        "1440b6e809c4642e3cf9af4cf3f50377a2cadfd9713e7c9e6e2e155a2d1bc70b",
+        9404,
+        "b659aa2d8c208ac66cc08dab3aa71707bb438d5a68fd932f649748b5bab22be3",
     ),
     (
         "scripts/AzdPim.Checkpoint.cs",
@@ -132,7 +132,7 @@ pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
 
 const DEFERRED_MANIFEST_LENGTH: u64 = 359;
 const DEFERRED_MANIFEST_SHA256: &str =
-    "57b35b4d94ac77657d912b427da7613710fe2d68083304371bed542340ed66a9";
+    "85e9808865d1d236c702a0805328135b6ee2a2a81a1f76e454d1cbdb649d514c";
 
 // A future native issuer can acquire a private project from the installed raw
 // source. This type carries only source provenance, never deployment authority.

@@ -71,6 +71,28 @@ public static class PimReaderChecks
     public static int Run(string root)
     {
         int checks = 0;
+        foreach (var client in new[] { "14d82eec-204b-4c2f-b7e8-296a70dab67e", "{14D82EEC-204B-4C2F-B7E8-296A70DAB67E}" })
+        {
+            var options = new SessionOptions("offline-fixture", "operator@example.test",
+                "11111111-1111-4111-8111-111111111111", client, "https://graph.microsoft.com",
+                ["User.Read"], "https://graph.microsoft.com/v1.0/me?$select=id");
+            using var handler = new Handler(_ => throw new InvalidOperationException("Unexpected Graph request."));
+            using var http = new HttpClient(handler, disposeHandler: false);
+            var binding = JsonSerializer.Serialize(options, Bootstrap.JsonOptions);
+            foreach (Action construct in new Action[] {
+                () => Bootstrap.Create(binding).Dispose(),
+                () => new OwnedGraphSession(options, new FakeMsalSession(options, Path.Combine(root, "unused.json")), http).Dispose(),
+            })
+            {
+                try {
+                    construct();
+                    throw new InvalidOperationException("Shared SDK app created a Graph session.");
+                } catch (GraphBoundaryException error) when (error.Message == "SharedGraphSdkAppIdRejected") {
+                    checks++;
+                }
+            }
+            Check(handler.Calls == 0, "Shared SDK app triggered a Graph request.");
+        }
         foreach (var uri in new[] { "https://graph.microsoft.com/v1.0/users", Next, Initial + "&$expand=roleAssignments", "http://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions", "https://graph.microsoft.com/v1.0/policies/authenticationStrengthPolicies?$top=100" })
         {
             using var fixture = new Fixture(root, _ => Json("{\"value\":[]}"));

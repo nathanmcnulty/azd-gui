@@ -57,6 +57,7 @@ internal sealed class MsalSession : IMsalSession
     {
         // No broker, shared-cache registration, Graph authrecord, serializer,
         // default client, device-code method or alternate flow is installed.
+        OwnedGraphSession.ValidateClientId(options.ClientId);
         application = PublicClientApplicationBuilder.Create(options.ClientId)
             .WithAuthority(AzureCloudInstance.AzurePublic, options.TenantId)
             .WithRedirectUri("http://localhost")
@@ -343,6 +344,16 @@ public sealed partial class OwnedGraphSession : IDisposable
         ValidateOptions();
     }
 
+    private static readonly Guid SharedGraphSdkAppId = new("14d82eec-204b-4c2f-b7e8-296a70dab67e");
+
+    internal static void ValidateClientId(string value)
+    {
+        if (!Guid.TryParse(value, out var client) || client == Guid.Empty)
+            throw new InvalidOperationException("Invalid exact Graph identity/scope binding.");
+        if (client == SharedGraphSdkAppId)
+            throw new GraphBoundaryException("SharedGraphSdkAppIdRejected");
+    }
+
     private void ValidateOptions()
     {
         if (options.SavedReview && (options.Purpose is not null ||
@@ -356,8 +367,8 @@ public sealed partial class OwnedGraphSession : IDisposable
         if (options.Purpose == "pimPlan" && (options.ProbeUri != "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id" ||
             options.Scopes.Any(s => s is not ("AuthenticationContext.Read.All" or "Policy.Read.All" or "RoleManagement.Read.Directory"))))
             throw new GraphBoundaryException("InvalidPimSession");
-        if (!Guid.TryParse(options.ClientId, out var client) || client == Guid.Empty ||
-            !Guid.TryParse(options.TenantId, out var tenant) || tenant == Guid.Empty ||
+        ValidateClientId(options.ClientId);
+        if (!Guid.TryParse(options.TenantId, out var tenant) || tenant == Guid.Empty ||
             options.Resource != "https://graph.microsoft.com" || options.Scopes.Length is < 1 or > 64 ||
             options.Account.Length is < 3 or > 320 || !options.Account.Contains('@') || options.Account.Any(char.IsWhiteSpace) ||
             options.Scopes.Any(scope => scope.Length is < 1 or > 512 || scope == ".default" || !scope.All(c => char.IsAsciiLetterOrDigit(c) || "._-".Contains(c))))

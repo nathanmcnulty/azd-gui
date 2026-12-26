@@ -112,3 +112,12 @@ identity/client, project/environment, selected roles, controls, scopes and allow
 read operations. Generate a fresh live review, resolve conflicts, then separately
 approve that exact application digest. Neither this implementation nor a cached
 packet authorizes new consent or tenant mutation.
+
+## Publishing the PIM source and GUI
+
+Publish the exact reviewed azd-pim revision `c1f9135214835c96eac3950bc1673fe6213238da`
+to the standalone repository first. Verify the commit and its raw files are
+reachable from the upstream default branch. If the merge rewrites the commit,
+refresh the GUI catalog entries, native source and hash pins, bundled component
+lock, and schema-check URL to the resulting PIM revision. Re-run the staging
+and planner checks before publishing the GUI catalog or release.

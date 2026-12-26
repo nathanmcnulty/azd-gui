@@ -22,11 +22,10 @@ const reviewedLocks = [
   {
     id: "pim-pilot",
     repository: "https://github.com/nathanmcnulty/azd-pim",
-    commit: "48bdbadb6a02c06fb4144e616ed9562b905b36ec",
+    commit: "c1f9135214835c96eac3950bc1673fe6213238da",
     subdirectory: undefined,
     lock: pimPilotLock,
-    // The producer guide was reviewed and landed separately from the template pin.
-    updateGuideUrl: "https://github.com/nathanmcnulty/azd-pim/blob/9fd616afe7b278df7a91faa015b6cb6bb32d57dc/docs/component-updates.md"
+    updateGuideUrl: "https://github.com/nathanmcnulty/azd-pim/blob/c1f9135214835c96eac3950bc1673fe6213238da/docs/component-updates.md"
   }
 ];
 

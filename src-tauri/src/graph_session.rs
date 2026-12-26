@@ -109,6 +109,12 @@ impl GraphBinding {
     }
 
     pub(crate) fn validate(&self) -> AppResult<()> {
+        const SHARED_GRAPH_SDK_APP: Uuid = Uuid::from_u128(0x14d82eec_204b_4c2f_b7e8_296a70dab67e);
+        if Uuid::parse_str(&self.client_id) == Ok(SHARED_GRAPH_SDK_APP) {
+            return Err(invalid(
+                "Use an app registration for this solution. The shared Microsoft Graph PowerShell SDK app ID is reserved.",
+            ));
+        }
         if self
             .purpose
             .as_deref()
@@ -3001,6 +3007,22 @@ mod tests {
         assert!(invalid_binding.validate().is_err());
     }
 
+    #[test]
+    fn graph_binding_rejects_the_shared_sdk_app_id() {
+        let mut binding = binding();
+        for client in [
+            "14d82eec-204b-4c2f-b7e8-296a70dab67e",
+            "{14D82EEC-204B-4C2F-B7E8-296A70DAB67E}",
+        ] {
+            binding.client_id = client.into();
+            assert!(binding
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("SDK app ID is reserved"));
+        }
+    }
+
     fn pim_review() -> crate::pim_plan::Review {
         pim_review_with_preview(false)
     }
@@ -3119,17 +3141,17 @@ mod tests {
         let worker = include_str!("graph_worker.ps1");
         assert!(worker.contains(&hex::encode(Sha256::digest(planner.as_bytes()))));
         for (line, text) in [
-            (322, "$policy.rules"),
-            (323, "$rule.isEnabled"),
-            (569, "$_.displayName"),
-            (571, "Multiple authentication contexts"),
-            (575, "already exists as"),
-            (585, "$unused ="),
-            (596, "No unused authentication context slots"),
-            (756, "Multiple Conditional Access policies"),
-            (770, "Do not retry the POST"),
-            (774, "Conditional Access policy"),
-            (887, "already requires authentication context"),
+            (344, "$policy.rules"),
+            (345, "$rule.isEnabled"),
+            (607, "$_.displayName"),
+            (609, "Multiple authentication contexts"),
+            (613, "already exists as"),
+            (623, "$unused ="),
+            (634, "No unused authentication context slots"),
+            (794, "Multiple Conditional Access policies"),
+            (808, "Do not retry the POST"),
+            (812, "Conditional Access policy"),
+            (925, "already requires authentication context"),
         ] {
             assert!(planner.lines().nth(line - 1).unwrap().contains(text));
         }

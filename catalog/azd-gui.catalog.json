@@ -56,7 +56,7 @@
       "summary": "Configure selected Entra roles, inspect saved attempts and verify core PIM controls.",
       "description": "Uses the supported native azd-pim planner and recovery engine. Sign-in and application require separate explicit review. No generic template hooks.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "48bdbadb6a02c06fb4144e616ed9562b905b36ec",
+      "commit": "c1f9135214835c96eac3950bc1673fe6213238da",
       "tags": [
         "Identity",
         "PIM",
@@ -73,7 +73,7 @@
       "summary": "Verify an existing deployment and review an application ownership checkpoint.",
       "description": "Uses the saved project and a delegated Graph and ARM session. The native approval records only local ownership.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50",
+      "commit": "c1f9135214835c96eac3950bc1673fe6213238da",
       "tags": [
         "Identity",
         "PIM"

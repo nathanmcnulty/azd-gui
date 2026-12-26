@@ -9,7 +9,7 @@
       "scopes": [
         "Policy.Read.All"
       ],
-      "reason": "Use the supported native PIM workflow. Generic Graph hooks remain blocked."
+      "reason": "Enter the client ID of your PIM public-client app in the native sign-in review."
     }
   ],
   "configuration": {

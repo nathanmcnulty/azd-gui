@@ -9,16 +9,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $modules = Join-Path $Scratch 'modules'
-$fakeSdk = Join-Path $modules 'Microsoft.Graph.Authentication/2.30.0'
+$fakeSdk = Join-Path $modules 'Microsoft.Graph.Authentication/2.42.0'
 New-Item -ItemType Directory -Path $fakeSdk -Force | Out-Null
 New-ModuleManifest -Path (Join-Path $fakeSdk 'Microsoft.Graph.Authentication.psd1') `
-    -RootModule 'Microsoft.Graph.Authentication.psm1' -ModuleVersion '2.30.0'
+    -RootModule 'Microsoft.Graph.Authentication.psm1' -ModuleVersion '2.42.0'
 @'
 function Get-MgEnvironment { [pscustomobject] @{ Name = 'Global' } }
 function Get-MgContext { $global:FakeGraphContext }
 function Connect-MgGraph {
-    param($TenantId, $Environment, $Scopes, $ContextScope, $ClientTimeout, [switch] $NoWelcome, $ErrorAction)
-    $global:Connects.Add(@{ tenant = $TenantId; contextScope = $ContextScope; scopes = $Scopes })
+    param($TenantId, $ClientId, $Environment, $Scopes, $ContextScope, $ClientTimeout, [switch] $NoWelcome, $ErrorAction)
+    $global:Connects.Add(@{ tenant = $TenantId; client = $ClientId; contextScope = $ContextScope; scopes = $Scopes })
     throw 'Interactive Graph fallback tripwire.'
 }
 function Invoke-MgGraphRequest {
@@ -51,6 +51,7 @@ function Assert-Failure([scriptblock] $Action, [string] $Message) {
 
 Get-ChildItem Env:AZD_PIM_* | Remove-Item
 $env:AZD_PIM_ENABLE_SESSION_REVOCATION = 'true'
+$env:AZD_PIM_GRAPH_CLIENT_ID = '22222222-2222-4222-8222-222222222222'
 $preHook = Join-Path $Stage 'scripts/Pre-Provision.ps1'
 $postHook = Join-Path $Stage 'scripts/Post-Provision.ps1'
 $nativeHook = Join-Path $Stage 'scripts/Post-Provision.Native.ps1'
@@ -64,7 +65,7 @@ $revocationScopes = @(
 
 # Even a matching delegated context cannot replace the hard CLI prerequisite.
 $global:FakeGraphContext = [pscustomobject] @{
-    TenantId = $TenantId; Account = 'operator@example.test'; Environment = 'Global'
+    TenantId = $TenantId; ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID; Account = 'operator@example.test'; Environment = 'Global'
     AuthType = 'Delegated'; ContextScope = 'Process'; Scopes = $revocationScopes
 }
 $global:NativeTrialMarker = $null
@@ -105,7 +106,8 @@ if ($Connects.Count -ne 2 -or $CliCalls.Count -ne 2 -or
     throw 'Expected one CLI account lookup and one blocked SDK connect per hook.'
 }
 foreach ($call in $Connects) {
-    if ($call.tenant -cne $TenantId -or $call.contextScope -cne 'CurrentUser' -or
+    if ($call.tenant -cne $TenantId -or $call.client -cne $env:AZD_PIM_GRAPH_CLIENT_ID -or
+        $call.contextScope -cne 'CurrentUser' -or
         (($call.scopes | Sort-Object) -join ',') -cne (($revocationScopes | Sort-Object) -join ',')) {
         throw 'The SDK replacement or revocation scope contract changed.'
     }

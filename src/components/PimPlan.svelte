@@ -5,7 +5,7 @@
   import type { CatalogEntry, ProjectSummary } from '../lib/types';
   const reviewedReadPlanSource = {
     repository: 'https://github.com/nathanmcnulty/azd-pim',
-    commit: '48bdbadb6a02c06fb4144e616ed9562b905b36ec'
+    commit: 'c1f9135214835c96eac3950bc1673fe6213238da'
   };
   import PimPilot from './PimPilot.svelte';
   const pilotReviewId = crypto.randomUUID();

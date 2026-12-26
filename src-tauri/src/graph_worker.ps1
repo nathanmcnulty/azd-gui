@@ -35,27 +35,27 @@ function Get-PimPlannerFailureCode {
         # Locations identify explicit throws in the exact embedded planner, not
         # tenant-controlled names, IDs or exception text. A changed pin must be
         # reviewed with this map; otherwise diagnostics remain safely generic.
-        if ((Get-FileHash -LiteralPath $planner -Algorithm SHA256).Hash -ine '6d9fd45b095ce0f1447e34cf7c90fd272a67a94dc07a4069eb14728cd342e60c') { return $fallback }
+        if ((Get-FileHash -LiteralPath $planner -Algorithm SHA256).Hash -ine '54619ebe8e5c0d443b332eb8ecdf2213ae0a59a955d9fd8bceb109a688bb0bfd') { return $fallback }
         if ($Record.Exception -is [System.Management.Automation.PropertyNotFoundException]) {
             switch ($lineNumber) {
-                { $_ -in @(322, 323, 324) } { return 'PimRoleReferenceDataInvalid' }
-                { $_ -in @(569, 575, 584) } { return 'PimContextIdentityDataInvalid' }
-                { $_ -in @(585, 586, 587, 588, 589) } { return 'PimContextSlotDataInvalid' }
-                { $_ -in @(877, 878, 879, 880, 881, 882, 883, 884, 885) } { return 'PimRolePolicyDataInvalid' }
+                { $_ -in @(344, 345, 346) } { return 'PimRoleReferenceDataInvalid' }
+                { $_ -in @(607, 613, 622) } { return 'PimContextIdentityDataInvalid' }
+                { $_ -in @(623, 624, 625, 626, 627) } { return 'PimContextSlotDataInvalid' }
+                { $_ -in @(915, 916, 917, 918, 919, 920, 921, 922, 923) } { return 'PimRolePolicyDataInvalid' }
             }
             return 'PimPlannerPolicyDataInvalid'
         }
         switch ($lineNumber) {
-            571 { return 'PimContextDuplicateNames' }
-            575 { return 'PimContextAlreadyExists' }
-            596 { return 'PimContextSlotsFull' }
-            756 { return 'PimConditionalAccessDuplicateNames' }
-            770 { return 'PimConditionalAccessCreatePending' }
-            774 { return 'PimConditionalAccessAlreadyExists' }
-            887 { return 'PimRoleContextConflict' }
-            { $_ -in @(297, 303, 307, 312, 316) } { return 'PimConditionalAccessReferenceDataInvalid' }
-            { $_ -in @(878, 880, 882, 884) } { return 'PimRolePolicyDataInvalid' }
-            { $_ -in @(212, 217, 222, 618) } {
+            609 { return 'PimContextDuplicateNames' }
+            613 { return 'PimContextAlreadyExists' }
+            634 { return 'PimContextSlotsFull' }
+            794 { return 'PimConditionalAccessDuplicateNames' }
+            808 { return 'PimConditionalAccessCreatePending' }
+            812 { return 'PimConditionalAccessAlreadyExists' }
+            925 { return 'PimRoleContextConflict' }
+            { $_ -in @(319, 325, 329, 334, 338) } { return 'PimConditionalAccessReferenceDataInvalid' }
+            { $_ -in @(916, 918, 920, 922) } { return 'PimRolePolicyDataInvalid' }
+            { $_ -in @(234, 239, 244, 656) } {
                 return 'PimPlannerPolicyDataInvalid'
             }
         }
