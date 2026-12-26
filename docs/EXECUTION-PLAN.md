@@ -292,7 +292,7 @@ signing merely for documentation or workflow-only planning changes.
 
 ## Validation and handoff contract
 
-Use Node 22 and the repository's existing scripts. Frontend behavior changes:
+Use Node.js 26.x LTS and the repository's existing scripts. Frontend behavior changes:
 focused Vitest tests plus `npm run check`; native changes: relevant Rust tests,
 formatting and Clippy. Before application review, follow Actions policy with local
 `npm run verify` and dependency audits at the integrated candidate. Reference

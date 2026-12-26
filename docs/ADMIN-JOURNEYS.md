@@ -125,7 +125,7 @@ that route's current checks again. Projects and newly prepared wizards retain
 their supported launch-only Retry.
 
 Run npm run verify, then tools/Test-AdminJourneys.ps1 -BuildRoot <private-dir>
-with Node 22, PowerShell 7.6+, .NET 8 and Rust. The latter runs real frontend
+with Node.js 26.x LTS, PowerShell 7.6+, .NET 8 and Rust. The latter runs real frontend
 fixtures, the pinned validation scripts through the native process boundary with
 a fake Azure CLI, and the existing real PIM worker/engine mutable HTTP fixtures.
 These tests use no live sign-in or tenant changes. Live account access,
