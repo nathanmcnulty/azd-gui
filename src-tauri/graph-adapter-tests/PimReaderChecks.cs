@@ -138,7 +138,7 @@ public static class PimReaderChecks
             checks++;
         }
         {
-            var body = "{\"value\":[\"" + new string('x', 3 * 1024 * 1024) + "\"]}";
+            var body = JsonSerializer.Serialize(new { value = new[] { new { isPrivileged = true, description = new string('x', 3 * 1024 * 1024) } } });
             using var fixture = new Fixture(root, _ => Json(body));
             for (int i = 0; i < 5; i++) fixture.Session.ReadPimJson(Initial);
             Reject(() => fixture.Session.ReadPimJson(Initial));
@@ -174,6 +174,32 @@ public static class PimReaderChecks
             fixture.Session.ReadPimJson(Initial);
             var evidence = JsonSerializer.Deserialize<GraphObservation>(fixture.Session.EvidenceJson(), Bootstrap.JsonOptions)!;
             Check(evidence.PimReadsAttempted == 1 && evidence.PimReadsCompleted == 1 && evidence.VerificationReads == 1, "Read counters did not reflect completed protected dispatch.");
+            checks++;
+        }
+        foreach (bool privileged in new[] { true, false })
+        foreach (int badPage in new[] { 1, 2 })
+        foreach (var row in new object[] {
+            new { isPrivileged = !privileged }, new { isPrivileged = "true" },
+            new { isPrivileged = (bool?)null }, new { }, 42 })
+        {
+            var initial = privileged ? Initial : Initial.Replace("true", "false");
+            var next = initial + "&$skiptoken=fixture";
+            using var fixture = new Fixture(root, n => Json(n == badPage
+                ? JsonSerializer.Serialize(new { value = new[] { row } })
+                : JsonSerializer.Serialize(new Dictionary<string, object> {
+                    ["value"] = new[] { new { isPrivileged = privileged } }, ["@odata.nextLink"] = next })));
+            if (badPage == 2) fixture.Session.ReadPimJson(initial);
+            try
+            {
+                fixture.Session.ReadPimJson(badPage == 1 ? initial : next);
+                throw new InvalidOperationException("Invalid classification reached the planner.");
+            }
+            catch (GraphBoundaryException failure)
+            {
+                Check(failure.Code == "InvalidPimResponse", "Wrong classification failure category.");
+            }
+            Reject(() => fixture.Session.ReadPimJson(initial));
+            Check(fixture.Http.Calls == badPage, "Invalid tier permitted a retry.");
             checks++;
         }
         // Real catalog join: stable metadata paginates, custom and unknown roles

@@ -149,11 +149,10 @@ public sealed partial class OwnedGraphSession : IDisposable
         var classifications = new Dictionary<Guid, bool>();
         foreach (var privileged in new[] { true, false })
         {
-            foreach (var role in Collection("https://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions?$filter=isPrivileged%20eq%20" + (privileged ? "true" : "false")))
+            foreach (var role in Collection(privileged ? PrivilegedRoles : LessPrivilegedRoles))
             {
                 if (!Guid.TryParse(role.GetProperty("id").GetString(), out var id) || id == Guid.Empty ||
-                    role.GetProperty("isPrivileged").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-                    role.GetProperty("isPrivileged").GetBoolean() != privileged || !classifications.TryAdd(id, privileged))
+                    !classifications.TryAdd(id, privileged))
                     throw new GraphBoundaryException("InvalidPimResponse");
             }
         }
@@ -171,11 +170,14 @@ public sealed partial class OwnedGraphSession : IDisposable
         return JsonSerializer.Serialize(normalized);
     }
 
+    private const string PrivilegedRoles = "https://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions?$filter=isPrivileged%20eq%20true";
+    private const string LessPrivilegedRoles = "https://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions?$filter=isPrivileged%20eq%20false";
+
     private static readonly Dictionary<string, string> PimReads = new(StringComparer.Ordinal)
     {
         [RoleDefinitionsUri] = "RoleManagement.Read.Directory",
-        ["https://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions?$filter=isPrivileged%20eq%20true"] = "RoleManagement.Read.Directory",
-        ["https://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions?$filter=isPrivileged%20eq%20false"] = "RoleManagement.Read.Directory",
+        [PrivilegedRoles] = "RoleManagement.Read.Directory",
+        [LessPrivilegedRoles] = "RoleManagement.Read.Directory",
         ["https://graph.microsoft.com/v1.0/policies/roleManagementPolicyAssignments?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$top=999"] = "RoleManagement.Read.Directory",
         ["https://graph.microsoft.com/v1.0/policies/roleManagementPolicies?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$expand=rules&$top=999"] = "RoleManagement.Read.Directory",
         ["https://graph.microsoft.com/v1.0/identity/conditionalAccess/authenticationContextClassReferences"] = "AuthenticationContext.Read.All",
@@ -212,9 +214,11 @@ public sealed partial class OwnedGraphSession : IDisposable
         {
             if (options.Purpose is not ("pimPlan" or "pimPilot") || disposed || account is null || verificationReads != 1 || ++pimReads > 100)
                 throw new GraphBoundaryException("PimReadBudgetOrSessionRejected");
-            string? requiredScope;
-            if (!PimReads.TryGetValue(uri, out requiredScope) && !pimContinuations.Remove(uri, out requiredScope))
+            // Bind opaque continuations to the original registered query, including its tier.
+            var initial = uri;
+            if (!PimReads.ContainsKey(uri) && !pimContinuations.Remove(uri, out initial))
                 throw new GraphBoundaryException("UnregisteredPimRead");
+            var requiredScope = PimReads[initial];
             if (!options.Scopes.Contains(requiredScope, StringComparer.OrdinalIgnoreCase) && !(options.Purpose == "pimPilot" && requiredScope == "AuthenticationContext.Read.All" && options.Scopes.Contains("AuthenticationContext.ReadWrite.All", StringComparer.OrdinalIgnoreCase)))
                 throw new GraphBoundaryException("GraphDelegatedScopeMissing");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -246,6 +250,15 @@ public sealed partial class OwnedGraphSession : IDisposable
                 !json.RootElement.TryGetProperty("value", out var values) || values.ValueKind != JsonValueKind.Array)
                 throw new GraphBoundaryException("InvalidPimResponse");
             RequireUnambiguousPimMembers(json.RootElement, envelope: true);
+            // Validate before either the picker or the pinned planner merges the two tiers.
+            if (initial is PrivilegedRoles or LessPrivilegedRoles)
+            {
+                var expected = initial == PrivilegedRoles ? JsonValueKind.True : JsonValueKind.False;
+                foreach (var role in values.EnumerateArray())
+                    if (role.ValueKind != JsonValueKind.Object ||
+                        !role.TryGetProperty("isPrivileged", out var flag) || flag.ValueKind != expected)
+                        throw new GraphBoundaryException("InvalidPimResponse");
+            }
             if (json.RootElement.TryGetProperty("@odata.nextLink", out var next))
             {
                 if (next.ValueKind != JsonValueKind.String)
@@ -259,7 +272,7 @@ public sealed partial class OwnedGraphSession : IDisposable
                     throw new GraphBoundaryException("InvalidPimResponse");
                 // Only the exact continuation returned by this protected response
                 // may be used, for the same collection and permission.
-                pimContinuations.Add(link, requiredScope);
+                pimContinuations.Add(link, initial);
             }
             Validate(result);
             pimReadsCompleted++;
