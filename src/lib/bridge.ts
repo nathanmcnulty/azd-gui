@@ -150,7 +150,7 @@ export async function inspectLocalTemplate(path: string): Promise<TemplateInspec
   return invoke<TemplateInspection>("inspect_local_template", { path });
 }
 
-export async function inspectGitHubTemplate(url: string): Promise<TemplateInspection> {
+export async function inspectGitHubTemplate(url: string, revision?: string): Promise<TemplateInspection> {
   if (!isTauri()) {
     const entry = structuredClone(
       mockBootstrap.catalog.entries.find((candidate) => candidate.id === "maester-automation")!
@@ -158,7 +158,7 @@ export async function inspectGitHubTemplate(url: string): Promise<TemplateInspec
     entry.id = "github-template";
     entry.title = url.split("/").filter(Boolean).at(-1) ?? "GitHub template";
     entry.repository = url;
-    entry.commit = "0123456789abcdef0123456789abcdef01234567";
+    entry.commit = revision ?? "0123456789abcdef0123456789abcdef01234567";
     entry.source = "external";
     entry.trusted = false;
     previewInspectedEntries.set(entry.id, structuredClone(entry));
@@ -170,7 +170,7 @@ export async function inspectGitHubTemplate(url: string): Promise<TemplateInspec
       warnings: ["This repository requires review. Review the pinned revision before deployment."]
     };
   }
-  return invoke<TemplateInspection>("inspect_github_template", { url });
+  return invoke<TemplateInspection>("inspect_github_template", revision ? { url, revision } : { url });
 }
 
 export async function previewExternalCatalog(url: string): Promise<ExternalCatalogPreview> {

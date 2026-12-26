@@ -1,15 +1,25 @@
+<script context="module" lang="ts">
+  export interface ReleaseTemplate {
+    repository: string;
+    revision: string;
+  }
+</script>
+
 <script lang="ts">
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { openExternalUrl } from "../lib/bridge";
 
   export let projectPath: string;
+  export let onPrepare: ((template: ReleaseTemplate) => Promise<void>) | undefined = undefined;
+  export let prepareDisabled = false;
 
   type Update =
     | { state: "sourceUnavailable" }
     | { state: "releaseUnavailable" }
-    | { state: "unknown" | "current"; version: string; releaseUrl: string }
+    | { state: "unknown"; version: string; releaseUrl: string; preparation?: ReleaseTemplate | null }
+    | { state: "current"; version: string; releaseUrl: string }
     | { state: "ahead"; version: string; installedVersion: string; releaseUrl: string }
-    | { state: "available"; version: string; releaseUrl: string; transition: {
+    | { state: "available"; version: string; releaseUrl: string; preparation?: ReleaseTemplate | null; transition: {
         from: string;
         breaking: boolean;
         permissionsChanged: boolean;
@@ -20,11 +30,26 @@
   let result: Update | undefined;
   let checking = false;
   let linkFailed = false;
+  let preparing = false;
+  let preparationFailed = false;
+
+  async function prepare(template: ReleaseTemplate) {
+    preparing = true;
+    preparationFailed = false;
+    try {
+      await onPrepare?.(template);
+    } catch {
+      preparationFailed = true;
+    } finally {
+      preparing = false;
+    }
+  }
 
   async function check() {
     checking = true;
     result = undefined;
     linkFailed = false;
+    preparationFailed = false;
     try {
       result = isTauri()
         ? await invoke<Update>("check_solution_update", { projectPath })
@@ -52,7 +77,7 @@
       <h2>Solution updates</h2>
       <p>Compare this project's saved source pin with its latest stable GitHub release.</p>
     </div>
-    <button class="secondary" disabled={checking} on:click={check}>
+    <button class="secondary" disabled={checking || preparing} on:click={check}>
       {checking ? "Checking solution updates…" : "Check for solution updates"}
     </button>
   </div>
@@ -83,6 +108,13 @@
       {@const url = result.releaseUrl}
       <button class="text-button" on:click={() => openRelease(url)}>Open release on GitHub</button>
     {/if}
+    {#if onPrepare && "preparation" in result && result.preparation}
+      {@const template = result.preparation}
+      <button class="secondary" disabled={preparing || prepareDisabled} on:click={() => prepare(template)}>
+        {preparing ? "Inspecting release…" : "Configure release as a new project"}
+      </button>
+    {/if}
+    {#if preparationFailed}<p role="alert">Could not inspect the exact release template.</p>{/if}
     {#if linkFailed}<p role="alert">Could not open the release page.</p>{/if}
   {/if}
 </section>

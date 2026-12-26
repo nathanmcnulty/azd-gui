@@ -252,8 +252,12 @@ fn inspect_local_template(
 async fn inspect_github_template(
     state: State<'_, AppState>,
     url: String,
+    revision: Option<String>,
 ) -> AppResult<TemplateInspection> {
-    let inspection = catalog::inspect_github(&url).await?;
+    let inspection = match revision {
+        Some(revision) => catalog::inspect_github_at_revision(&url, &revision).await?,
+        None => catalog::inspect_github(&url).await?,
+    };
     remember_inspection_manifest(state.inner(), &inspection)?;
     Ok(inspection)
 }

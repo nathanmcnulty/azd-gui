@@ -40,3 +40,21 @@ it("checks only on request and displays each publisher-declared change independe
   expect(screen.queryByText("Breaking changes declared")).not.toBeInTheDocument();
   expect(calls.mock.calls).toEqual(Array(2).fill(["check_solution_update", { projectPath }]));
 });
+
+it("opens preparation only when explicitly requested and passes the exact release commit", async () => {
+  const preparation = { repository: "https://github.com/example/azd-example", revision: "a".repeat(40) };
+  const inspect = vi.fn(async (_template: typeof preparation) => {});
+  vi.stubGlobal("isTauri", true);
+  mockIPC(() => ({
+    state: "unknown", version: "2.0.0",
+    releaseUrl: "https://github.com/example/azd-example/releases/tag/v2.0.0",
+    preparation
+  }));
+  render(ProjectSolutionUpdate, { projectPath: "C:/Projects/original", onPrepare: inspect });
+
+  await fireEvent.click(screen.getByRole("button", { name: "Check for solution updates" }));
+  const configure = await screen.findByRole("button", { name: "Configure release as a new project" });
+  expect(inspect).not.toHaveBeenCalled();
+  await fireEvent.click(configure);
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(preparation);
+});

@@ -51,6 +51,12 @@ pub(crate) struct Transition {
 }
 
 #[derive(Serialize)]
+pub(crate) struct ReleaseTemplate {
+    repository: String,
+    revision: String,
+}
+
+#[derive(Serialize)]
 #[serde(
     tag = "state",
     rename_all = "camelCase",
@@ -62,6 +68,7 @@ pub(crate) enum SolutionUpdate {
     Unknown {
         version: String,
         release_url: String,
+        preparation: Option<ReleaseTemplate>,
     },
     Current {
         version: String,
@@ -76,6 +83,7 @@ pub(crate) enum SolutionUpdate {
         version: String,
         release_url: String,
         transition: Transition,
+        preparation: Option<ReleaseTemplate>,
     },
 }
 
@@ -173,7 +181,11 @@ fn allowed_asset_redirect(url: &Url) -> bool {
         )
 }
 
-async fn discover(repository: &str, revision: &str) -> Option<SolutionUpdate> {
+async fn discover(
+    repository: &str,
+    revision: &str,
+    supports_preparation: bool,
+) -> Option<SolutionUpdate> {
     let client = Client::builder()
         .user_agent("azd-gui")
         .timeout(Duration::from_secs(8))
@@ -197,20 +209,21 @@ async fn discover(repository: &str, revision: &str) -> Option<SolutionUpdate> {
         "https://github.com/{repository}/releases/tag/{}",
         release.tag_name
     );
-    let unknown = || SolutionUpdate::Unknown {
+    let unknown = |preparation| SolutionUpdate::Unknown {
         version: target.to_string(),
         release_url: release_url.clone(),
+        preparation,
     };
     let Some(tags): Option<Vec<Tag>> =
         read_json(&client, &format!("{api}/tags?per_page=100"), 256 * 1024).await
     else {
-        return Some(unknown());
+        return Some(unknown(None));
     };
     let Some(target_sha) = tag_sha(&tags, &target) else {
-        return Some(unknown());
+        return Some(unknown(None));
     };
     if !tags.iter().any(|tag| tag.name == release.tag_name) {
-        return Some(unknown());
+        return Some(unknown(None));
     }
     if target_sha.eq_ignore_ascii_case(revision) {
         return Some(SolutionUpdate::Current {
@@ -219,7 +232,7 @@ async fn discover(repository: &str, revision: &str) -> Option<SolutionUpdate> {
         });
     }
     let Some(installed) = installed_version(&tags, revision) else {
-        return Some(unknown());
+        return Some(unknown(None));
     };
     if installed > target {
         return Some(SolutionUpdate::Ahead {
@@ -228,6 +241,10 @@ async fn discover(repository: &str, revision: &str) -> Option<SolutionUpdate> {
             release_url,
         });
     }
+    let preparation = supports_preparation.then(|| ReleaseTemplate {
+        repository: format!("https://github.com/{repository}"),
+        revision: target_sha.into(),
+    });
     if release
         .assets
         .iter()
@@ -235,7 +252,7 @@ async fn discover(repository: &str, revision: &str) -> Option<SolutionUpdate> {
         .count()
         != 1
     {
-        return Some(unknown());
+        return Some(unknown(preparation));
     }
     let asset_url = format!(
         "https://github.com/{repository}/releases/download/{}/{ASSET}",
@@ -249,8 +266,9 @@ async fn discover(repository: &str, revision: &str) -> Option<SolutionUpdate> {
             version: target.to_string(),
             release_url,
             transition,
+            preparation,
         },
-        None => unknown(),
+        None => unknown(preparation),
     })
 }
 
@@ -286,7 +304,9 @@ pub(crate) async fn check_solution_update(
     else {
         return Ok(SolutionUpdate::SourceUnavailable);
     };
-    Ok(discover(repository, &entry.commit)
+    let supports_preparation = entry.subdirectory.as_deref().is_none_or(str::is_empty)
+        && !matches!(entry.id.as_str(), "pim-pilot" | "pim-application-adoption");
+    Ok(discover(repository, &entry.commit, supports_preparation)
         .await
         .unwrap_or(SolutionUpdate::ReleaseUnavailable))
 }

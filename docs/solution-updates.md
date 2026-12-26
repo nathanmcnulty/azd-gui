@@ -38,3 +38,10 @@ The GUI looks for the saved commit among the repository's first 100 tags. A
 commit without an unambiguous stable version tag, an unavailable asset, or a
 missing or invalid transition yields unknown classification. The result refers
 to the saved source pin. A project folder can contain local changes.
+
+When a newer release commit is confirmed for a supported repository-root
+template, select **Configure release as a new project**. The GUI inspects that
+exact commit and opens the GitHub configuration wizard with fresh values.
+Choose a new project destination and review the source, requirements and
+execution prompts there. For subdirectory templates and the specialized PIM
+workflows, use the GitHub release instructions.

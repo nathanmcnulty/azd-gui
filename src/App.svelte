@@ -18,7 +18,8 @@
   import OptionalFeatureAdvisory from "./components/OptionalFeatureAdvisory.svelte";
   import ProjectReportArtifacts from "./components/ProjectReportArtifacts.svelte";
   import ProjectComponentProvenance from "./components/ProjectComponentProvenance.svelte";
-  import ProjectSolutionUpdate from "./components/ProjectSolutionUpdate.svelte";
+  import ProjectSolutionUpdate, { type ReleaseTemplate } from "./components/ProjectSolutionUpdate.svelte";
+  import { catalogPin, withSharedWorkspace, workspaceInputErrors, type SharedWorkspace } from "./lib/catalog-queue";
   import CatalogComponentPins from "./components/CatalogComponentPins.svelte";
   import StatusPill from "./components/StatusPill.svelte";
   import VisibleProfiles from "./components/VisibleProfiles.svelte";
@@ -176,6 +177,13 @@
   let loading = true;
   let bootstrapFailure = "";
   let activeNav: NavId = "home";
+  let catalogQueue: { pin: string; title: string; commit: string }[] = [];
+  let sharedWorkspace: SharedWorkspace = { id: "", location: "" };
+  let queuedPin: string | null = null;
+  let pinnedRelease: ReleaseTemplate | null = null;
+  $: queueHead = data.catalog.entries.find((entry) => catalogPin(entry) === catalogQueue[0]?.pin);
+  $: workspaceErrors = workspaceInputErrors(sharedWorkspace);
+  $: queueBusy = Boolean(activeOperationId) || preflightStarting || interactivePreparing || terminalOpening;
   let navigationExpanded = true;
   let outputOpen = false;
   let outputHeight = defaultOutputHeight;
@@ -811,12 +819,60 @@
     return withAcknowledgementControllerValues(entry.manifest, values);
   }
 
-  function startWizard(entry: CatalogEntry) {
+  function configureCatalogEntry(entry: CatalogEntry) {
+    if (entry.id === "pim-pilot" && entry.source === "bundled") navigate("pimPlan");
+    else startWizard(entry);
+  }
+
+  function toggleQueuedEntry(entry: CatalogEntry) {
+    const pin = catalogPin(entry);
+    if (catalogQueue.some((item) => item.pin === pin)) removeQueuedEntry(pin);
+    else catalogQueue = [...catalogQueue, { pin, title: entry.title, commit: entry.commit }];
+  }
+
+  function removeQueuedEntry(pin: string) {
+    catalogQueue = catalogQueue.filter((item) => item.pin !== pin);
+  }
+
+  function startQueuedEntry() {
+    if (!queueHead || queueBusy || workspaceErrors.id || workspaceErrors.location) return;
+    const pin = catalogPin(queueHead);
+    if (queueHead.id === "pim-pilot" && queueHead.source === "bundled") {
+      navigate("pimPlan");
+      if (activeNav !== "pimPlan") return;
+    } else {
+      startWizard(queueHead, sharedWorkspace);
+    }
+    queuedPin = pin;
+  }
+
+  function returnToQueue(done: boolean) {
+    if (!queuedPin || queueBusy) return;
+    if (done) removeQueuedEntry(queuedPin);
+    navigate("catalog");
+  }
+
+  async function prepareRelease(template: ReleaseTemplate) {
+    if (!selectedProject || queueBusy || !canLeaveProjectEdits()) return;
+    const request = projectWorkspaceRequest;
+    const session = wizardSession;
+    const inspection = await inspectGitHubTemplate(template.repository, template.revision);
+    if (request !== projectWorkspaceRequest || session !== wizardSession || queueBusy || !canLeaveProjectEdits()) return;
+    if (inspection.entry.commit !== template.revision) throw new Error("The inspected commit changed.");
+    startWizard(inspection.entry, undefined, template);
+    selectedInspection = inspection;
+    selectedInspectionPath = template.repository;
+    for (const warning of inspection.warnings) addSystemLog(warning, "warning");
+  }
+
+  function startWizard(entry: CatalogEntry, workspace?: SharedWorkspace, release?: ReleaseTemplate) {
     invalidateGraphSession();
     graphExpectedAccount = "";
     graphExpectedClientId = "";
     flushDraftSave();
     const session = ++wizardSession;
+    queuedPin = null;
+    pinnedRelease = release ?? null;
     wizardEditGeneration = 0;
     draftNotice = null;
     selectedEntry = entry;
@@ -829,6 +885,8 @@
     regionalFailureReport = null;
     wizardAcknowledgements = [];
     wizardValues = initializeValues(entry);
+    if (workspace) wizardValues = withSharedWorkspace(entry, wizardValues, workspace);
+    if (release) wizardValues = { ...wizardValues, sourceMode: "github", sourcePath: release.repository };
     wizardPlan = calculateWizardPlan(entry, wizardValues);
     activeStep = 0;
     removedValueWarning = [];
@@ -845,11 +903,18 @@
     azureDiscoveryLoading = false;
     azureDiscoveryError = "";
     manualAzureScope = false;
+    if (release) return;
     const draftIdentity = structuredClone(entry);
     void draftSaveQueue.then(() => loadWizardDraft(entry.id, draftIdentity)).then((draft) => {
       if (session !== wizardSession || selectedEntry?.id !== entry.id || wizardEditGeneration !== 0 || activeStep !== 0) return;
       if (!draft || Object.keys(draft).length === 0) return;
-      wizardValues = withAcknowledgementControllerValues(entry.manifest, withoutAcknowledgements(entry.manifest, { ...wizardValues, ...draft }));
+      const restored = { ...draft };
+      if (workspace) {
+        if (restored.sourceMode !== wizardValues.sourceMode) delete restored.projectPath;
+        delete restored.sourceMode;
+        delete restored.sourcePath;
+      }
+      wizardValues = withAcknowledgementControllerValues(entry.manifest, withoutAcknowledgements(entry.manifest, { ...wizardValues, ...restored }));
       wizardPlan = calculateWizardPlan(entry, wizardValues, wizardPlan ?? undefined);
       draftNotice = { kind: "restored", message: "Saved choices restored. Review them before preparation and enter any secrets again." };
     }).catch(() => {
@@ -860,6 +925,8 @@
   }
 
   function closeWizard() {
+    queuedPin = null;
+    pinnedRelease = null;
     clearTerminalHandoff();
     terminalFailureEvidence = "";
     regionalFailureReport = null;
@@ -965,7 +1032,7 @@
   }
 
   function scheduleDraftSave() {
-    if (!selectedEntry) return;
+    if (!selectedEntry || pinnedRelease) return;
     const values = Object.fromEntries(
       Object.entries(withoutAcknowledgements(selectedEntry.manifest, wizardValues)).filter(
         ([key, value]) => !sensitiveWizardFields.has(key) && value !== undefined
@@ -1000,6 +1067,7 @@
     if (!wizardPlan) return;
     const session = wizardSession;
     const generation = wizardEditGeneration;
+    if (activePage?.kind === "source" && pinnedRelease && !selectedInspection) return;
     if (activePage?.kind === "source" && ["github", "localTemplate", "existingProject"].includes(String(wizardValues.sourceMode))) {
       try {
         const sourcePath = String(
@@ -1008,7 +1076,8 @@
             : wizardValues.sourcePath
         );
         const cachedInspection =
-          wizardValues.sourceMode !== "github" && selectedInspection?.sourcePath === sourcePath
+          ((wizardValues.sourceMode !== "github" && selectedInspection?.sourcePath === sourcePath) ||
+            (pinnedRelease?.repository === sourcePath && selectedInspection?.entry.commit === pinnedRelease.revision))
             ? selectedInspection
             : null;
         const inspectionAlreadyReported = Boolean(cachedInspection);
@@ -2929,51 +2998,55 @@
           {/if}
 
           {#if activePage.kind === "source"}
-            <div class="source-grid">
-              <button
-                class:active={wizardValues.sourceMode === "catalog" || wizardValues.sourceMode === "externalCatalog"}
-                class="choice-card"
-                aria-pressed={wizardValues.sourceMode === "catalog" || wizardValues.sourceMode === "externalCatalog"}
-                disabled={selectedEntry.source === "local" && !reviewedCatalogFallback}
-                title={selectedEntry.source === "local" && !reviewedCatalogFallback ? "Open a reviewed catalog template first to return to its pinned source." : undefined}
-                on:click={() => setWizardValue("sourceMode", selectedEntry?.source === "external" ? "externalCatalog" : "catalog")}
-              >
-                <Icon name="catalog" size={24} />
-                <strong>Reviewed catalog</strong>
-                <span>Use the pinned, reviewed template selected from the catalog.</span>
-              </button>
-              <button
-                class:active={wizardValues.sourceMode === "existingProject"}
-                class="choice-card"
-                aria-pressed={wizardValues.sourceMode === "existingProject"}
-                on:click={() => setWizardValue("sourceMode", "existingProject")}
-              >
-                <Icon name="folder" size={24} />
-                <strong>Open existing project</strong>
-                <span>Work with a local folder containing an azure.yaml file.</span>
-              </button>
-              <button
-                class:active={wizardValues.sourceMode === "localTemplate"}
-                class="choice-card"
-                aria-pressed={wizardValues.sourceMode === "localTemplate"}
-                on:click={() => setWizardValue("sourceMode", "localTemplate")}
-              >
-                <Icon name="copy" size={24} />
-                <strong>Copy local template</strong>
-                <span>Create a new project without changing the source folder.</span>
-              </button>
-              <button
-                class:active={wizardValues.sourceMode === "github"}
-                class="choice-card"
-                aria-pressed={wizardValues.sourceMode === "github"}
-                on:click={() => setWizardValue("sourceMode", "github")}
-              >
-                <Icon name="github" size={24} />
-                <strong>GitHub repository</strong>
-                <span>Resolve the current revision, review it, and pin it before use.</span>
-              </button>
-            </div>
-            {#if wizardValues.sourceMode !== "catalog" && wizardValues.sourceMode !== "externalCatalog"}
+            {#if pinnedRelease}
+              <p>GitHub release commit <code>{pinnedRelease.revision}</code></p>
+            {:else if !queuedPin}
+              <div class="source-grid">
+                <button
+                  class:active={wizardValues.sourceMode === "catalog" || wizardValues.sourceMode === "externalCatalog"}
+                  class="choice-card"
+                  aria-pressed={wizardValues.sourceMode === "catalog" || wizardValues.sourceMode === "externalCatalog"}
+                  disabled={selectedEntry.source === "local" && !reviewedCatalogFallback}
+                  title={selectedEntry.source === "local" && !reviewedCatalogFallback ? "Open a reviewed catalog template first to return to its pinned source." : undefined}
+                  on:click={() => setWizardValue("sourceMode", selectedEntry?.source === "external" ? "externalCatalog" : "catalog")}
+                >
+                  <Icon name="catalog" size={24} />
+                  <strong>Reviewed catalog</strong>
+                  <span>Use the pinned, reviewed template selected from the catalog.</span>
+                </button>
+                <button
+                  class:active={wizardValues.sourceMode === "existingProject"}
+                  class="choice-card"
+                  aria-pressed={wizardValues.sourceMode === "existingProject"}
+                  on:click={() => setWizardValue("sourceMode", "existingProject")}
+                >
+                  <Icon name="folder" size={24} />
+                  <strong>Open existing project</strong>
+                  <span>Work with a local folder containing an azure.yaml file.</span>
+                </button>
+                <button
+                  class:active={wizardValues.sourceMode === "localTemplate"}
+                  class="choice-card"
+                  aria-pressed={wizardValues.sourceMode === "localTemplate"}
+                  on:click={() => setWizardValue("sourceMode", "localTemplate")}
+                >
+                  <Icon name="copy" size={24} />
+                  <strong>Copy local template</strong>
+                  <span>Create a new project without changing the source folder.</span>
+                </button>
+                <button
+                  class:active={wizardValues.sourceMode === "github"}
+                  class="choice-card"
+                  aria-pressed={wizardValues.sourceMode === "github"}
+                  on:click={() => setWizardValue("sourceMode", "github")}
+                >
+                  <Icon name="github" size={24} />
+                  <strong>GitHub repository</strong>
+                  <span>Resolve the current revision, review it, and pin it before use.</span>
+                </button>
+              </div>
+            {/if}
+            {#if !pinnedRelease && wizardValues.sourceMode !== "catalog" && wizardValues.sourceMode !== "externalCatalog"}
               <label class="field full">
                 <span>{wizardValues.sourceMode === "github" ? "Repository URL" : "Folder"}</span>
                 <div class="input-action">
@@ -3476,6 +3549,12 @@
           {/if}
         </div>
 
+        {#if queuedPin}
+          <div class="section-toolbar">
+            <button class="secondary" disabled={queueBusy} on:click={() => returnToQueue(false)}>Return to catalog queue</button>
+            <button class="secondary" disabled={queueBusy} on:click={() => returnToQueue(true)}>Mark template done and return</button>
+          </div>
+        {/if}
         <footer class="wizard-footer">
           <button class="secondary" disabled={activeStep === 0} on:click={previousStep}>Back</button>
           <p class="wizard-next-guidance" id="wizard-next-guidance" role="status">{stepBlockingReason}</p>
@@ -3524,6 +3603,12 @@
         </div>
       </section>
     {:else if activeNav === "pimPlan"}
+      {#if queuedPin}
+        <div class="section-toolbar">
+          <button class="secondary" on:click={() => returnToQueue(false)}>Return to catalog queue</button>
+          <button class="secondary" on:click={() => returnToQueue(true)}>Mark template done and return</button>
+        </div>
+      {/if}
       <PimPlan
         catalogEntry={data.catalog.entries.find((entry) => entry.id === "pim-pilot" && entry.source === "bundled")}
         projects={data.projects} on:registered={registeredPilot} on:environment={pilotEnvironment}
@@ -3534,6 +3619,36 @@
           <div><span class="eyebrow">TEMPLATE SOURCES</span><h1>Template catalog</h1><p>Included and reviewed pinned azd templates that can be configured before any code runs.</p></div>
           <button class="secondary" on:click={() => openCatalogSource()}><Icon name="github" size={16} /> Add source</button>
         </div>
+        {#if catalogQueue.length}
+          <section class="workspace-panel" aria-label="Catalog queue">
+            <div class="section-toolbar">
+              <h2>Catalog queue</h2>
+              <button class="text-button" on:click={() => { catalogQueue = []; sharedWorkspace = { id: "", location: "" }; }}>Clear queue</button>
+            </div>
+            <ol>
+              {#each catalogQueue as item (item.pin)}
+                <li>
+                  {item.title} · <code>{item.commit.slice(0, 7)}</code>
+                  <button class="text-button" aria-label={`Remove ${item.title} from queue`} on:click={() => removeQueuedEntry(item.pin)}>Remove</button>
+                </li>
+              {/each}
+            </ol>
+            <div class="form-grid">
+              <label class="field">
+                <span>Shared Log Analytics workspace resource ID</span>
+                <input bind:value={sharedWorkspace.id} aria-invalid={workspaceErrors.id} aria-describedby={workspaceErrors.id ? "shared-workspace-id-error" : undefined} />
+              </label>
+              <label class="field">
+                <span>Shared workspace location</span>
+                <input bind:value={sharedWorkspace.location} aria-invalid={workspaceErrors.location} aria-describedby={workspaceErrors.location ? "shared-workspace-location-error" : undefined} placeholder="westus2" />
+              </label>
+            </div>
+            {#if workspaceErrors.id}<p id="shared-workspace-id-error">Enter the full Azure resource ID for a Log Analytics workspace.</p>{/if}
+            {#if workspaceErrors.location}<p id="shared-workspace-location-error">Enter an Azure region code using letters and numbers.</p>{/if}
+            {#if !queueHead}<p>The first pinned source is no longer in the catalog. Remove it to continue.</p>{/if}
+            <button class="primary" disabled={!queueHead || queueBusy || workspaceErrors.id || workspaceErrors.location} on:click={startQueuedEntry}>Configure next template</button>
+          </section>
+        {/if}
         <div class="catalog-toolbar">
           <label><Icon name="search" size={15} /><input bind:value={catalogQuery} aria-label="Filter templates and tags" placeholder="Filter templates and tags" /></label>
           <span>{filteredCatalog.length} templates</span>
@@ -3565,7 +3680,14 @@
                   </dd></div>
                 </dl>
               </details>
-              <button class="primary full-width" on:click={() => entry.source === "bundled" && entry.id === "pim-pilot" ? navigate("pimPlan") : startWizard(entry)}>{entry.id === "pim-pilot" && entry.source === "bundled" ? "Configure PIM pilot" : "Configure deployment"} <Icon name="chevron" size={15} /></button>
+              <button class="primary full-width" on:click={() => configureCatalogEntry(entry)}>{entry.id === "pim-pilot" && entry.source === "bundled" ? "Configure PIM pilot" : "Configure deployment"} <Icon name="chevron" size={15} /></button>
+              {#if /^[a-f0-9]{40}$/i.test(entry.commit)}
+                <label class="toggle-line">
+                  <input type="checkbox" checked={catalogQueue.some((item) => item.pin === catalogPin(entry))}
+                    aria-label={`Queue ${entry.title}`} on:change={() => toggleQueuedEntry(entry)} />
+                  <span>Add to queue</span>
+                </label>
+              {/if}
             </article>
           {/each}
         </div>
@@ -3603,7 +3725,7 @@
             </div>
           </div>
           {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
-            <ProjectSolutionUpdate projectPath={selectedProject.path} />
+            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={prepareRelease} prepareDisabled={queueBusy} />
           {/key}
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">
