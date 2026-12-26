@@ -1,24 +1,26 @@
 <script lang="ts">
-  import { onDestroy, onMount, createEventDispatcher } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { onOperationEvent, cancelOperation } from '../lib/bridge';
   import type { ProjectSummary, OperationEvent } from '../lib/types';
-  export let project: ProjectSummary;
-  let target: { tenant?: string; subscription?: string; resourceGroup?: string; digest?: string } = {};
-  export let verificationContext: unknown = null;
-  const dispatch = createEventDispatcher();
-  let operation: string | null = null;
-  let starting = false;
-  let cancelling = false;
-  let completion: OperationEvent | null = null;
-  let listening = false;
+  let target = $state.raw<{ tenant?: string; subscription?: string; resourceGroup?: string; digest?: string }>({});
+  interface Props {
+    project: ProjectSummary;
+    verificationContext?: unknown;
+    onFinished?: (event: OperationEvent) => void;
+  }
+
+  let { project, verificationContext = null, onFinished }: Props = $props();
+  let operation = $state.raw<string | null>(null);
+  let starting = $state(false);
+  let cancelling = $state(false);
+  let completion = $state.raw<OperationEvent | null>(null);
+  let listening = $state(false);
   let generation = 0;
-  let status = 'Not checked in this session. Saved validation reports are historical records.';
-  let previous = '';
+  let status = $state('Not checked in this session. Saved validation reports are historical records.');
+  let previous = $state('');
   let unlisten = () => {};
   const early = new Map<string, OperationEvent>();
-  $: key = JSON.stringify([project.path, project.environment, project.templateId, project.revision, verificationContext]);
-  $: if (key !== previous) { previous = key; invalidate(); }
   function invalidate(refresh = true) {
     generation += 1;
     starting = false;
@@ -46,7 +48,7 @@
     cancelling = false;
     completion = value;
     status = value.state === 'succeeded' ? 'Read-only validation completed. Review the report for resource group access; this does not prove application behavior.' : value.state === 'cancelled' ? 'Check cancelled. Previous reports remain historical. Retry when ready.' : 'Check failed. Review the report and current account access, then retry. No sign-in was started.';
-    dispatch('finished', value);
+    onFinished?.(value);
   }
   async function run() {
     if (!target.digest || !listening || !project.environment || starting || operation) return;
@@ -101,6 +103,11 @@
   }
   onMount(() => { let active = true; void onOperationEvent(event).then(stop => { if (active) { unlisten = stop; listening = true; } else stop(); }).catch(() => { if (active) status = 'Operation updates are unavailable. Reopen the project before checking.'; }); return () => { active = false; unlisten(); }; });
   onDestroy(() => invalidate(false));
+  let key = $derived(JSON.stringify([project.path, project.environment, project.templateId, project.revision, verificationContext]));
+  $effect.pre(() => {
+    const current = key;
+    if (untrack(() => previous) !== current) { previous = current; untrack(invalidate); }
+  });
 </script>
 <section class="workspace-panel full" aria-label="Supported verification">
   <h2>Verify the deployment check</h2>
@@ -115,7 +122,7 @@
       <div><dt>Process exit code</dt><dd>{completion.exitCode ?? 'Unavailable'}</dd></div>
     </dl>
   {/if}
-  <button class="primary" disabled={!target.digest || !listening || !project.environment || starting || !!operation} on:click={run}>Run read-only validation</button>
-  <button class="secondary" disabled={cancelling || (!starting && !operation)} on:click={cancel}>Cancel validation</button>
+  <button class="primary" disabled={!target.digest || !listening || !project.environment || starting || !!operation} onclick={run}>Run read-only validation</button>
+  <button class="secondary" disabled={cancelling || (!starting && !operation)} onclick={cancel}>Cancel validation</button>
   <p>Next: review each recorded check. Resolve failed access or missing resource group checks before retrying. When finished, review cleanup for the dedicated group; deleting it requires separate approval.</p>
 </section>

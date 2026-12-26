@@ -5,23 +5,36 @@
   import { trapFocus } from "../lib/trap-focus";
   import type { ExternalCatalogPreview } from "../lib/types";
 
-  export let sourceUrl: string;
-  export let preview: ExternalCatalogPreview | null;
-  export let error: string;
-  export let onClose: () => void;
-  export let onPreview: () => void | Promise<void>;
-  export let onTrust: () => void | Promise<void>;
+  interface Props {
+    sourceUrl: string;
+    preview: ExternalCatalogPreview | null;
+    error: string;
+    onClose: () => void;
+    onPreview: () => void | Promise<void>;
+    onTrust: () => void | Promise<void>;
+  }
 
-  let dialog: HTMLDialogElement;
-  let sourceInput: HTMLInputElement;
+  let {
+    sourceUrl = $bindable(),
+    preview,
+    error,
+    onClose,
+    onPreview,
+    onTrust
+  }: Props = $props();
+
+  let dialog = $state<HTMLDialogElement | undefined>();
+  let sourceInput = $state<HTMLInputElement | undefined>();
 
   onMount(() => {
+    const mountedDialog = dialog;
+    if (!mountedDialog) return;
     const previousFocus = document.activeElement as HTMLElement | null;
-    if (typeof dialog.showModal === "function") dialog.showModal();
-    else dialog.setAttribute("open", "");
-    sourceInput.focus();
+    if (typeof mountedDialog.showModal === "function") mountedDialog.showModal();
+    else mountedDialog.setAttribute("open", "");
+    sourceInput?.focus();
     return () => {
-      if (dialog.open && typeof dialog.close === "function") dialog.close();
+      if (mountedDialog.open && typeof mountedDialog.close === "function") mountedDialog.close();
       queueMicrotask(() => previousFocus?.isConnected && previousFocus.focus());
     };
   });
@@ -34,10 +47,10 @@
   }
 </script>
 
-<dialog bind:this={dialog} use:trapFocus class="source-dialog" aria-label="Add catalog source" aria-modal="true" on:keydown={handleKeydown}>
+<dialog bind:this={dialog} {@attach trapFocus} class="source-dialog" aria-label="Add catalog source" aria-modal="true" onkeydown={handleKeydown}>
   <header>
     <div><span class="eyebrow">EXTERNAL CATALOG</span><h2>Review this catalog source</h2></div>
-    <button class="icon-button" aria-label="Close" on:click={onClose}><Icon name="close" size={16} /></button>
+    <button class="icon-button" aria-label="Close" onclick={onClose}><Icon name="close" size={16} /></button>
   </header>
   <p>Enter a direct HTTPS catalog URL or a GitHub repository containing <code>azd-gui.catalog.json</code>.</p>
   <label class="field">
@@ -60,12 +73,12 @@
     <div class="callout warning"><Icon name="warning" size={16} /><div><strong>Review before adding</strong><p>Templates can run hooks during deployment. Verify the source and pinned revisions before adding it.</p></div></div>
   {/if}
   <footer>
-    <button class="secondary" on:click={onClose}>Cancel</button>
+    <button class="secondary" onclick={onClose}>Cancel</button>
     <div class="footer-spacer"></div>
     {#if preview}
-      <button class="primary" on:click={onTrust}>Review and add</button>
+      <button class="primary" onclick={onTrust}>Review and add</button>
     {:else}
-      <button class="primary" disabled={!sourceUrl.trim()} on:click={onPreview}>Preview source</button>
+      <button class="primary" disabled={!sourceUrl.trim()} onclick={onPreview}>Preview source</button>
     {/if}
   </footer>
 </dialog>

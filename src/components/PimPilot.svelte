@@ -1,34 +1,43 @@
 <script lang="ts">
   import PimSavedOverview from './PimSavedOverview.svelte';
   import StatusPill from './StatusPill.svelte';
-  import { onDestroy, createEventDispatcher, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
   import { cancelPimPlan, type PimPlanInput } from '../lib/pim-plan';
-  export let input: PimPlanInput;
-  export let projects: { path: string; name: string; templateId?: string | null; environment?: string | null }[] = [];
-  const dispatch = createEventDispatcher();
-  export let sourceContext: unknown = null;
-  export let selectedProject: { path: string; environment?: string | null } | null = null;
-  let projectPath = selectedProject?.path ?? '';
-  $: if (selectedProject) { projectPath = selectedProject.path; environment = selectedProject.environment ?? 'pilot'; }
-  let environment = 'pilot';
-  let bindingDigest = '';
-  let result: any = null;
-  let busy = false;
-  let error = '';
-  let approved = false;
-  let typedTenant = '';
+  import type { ProjectSummary } from '../lib/types';
+  interface Props {
+    onRestore?: (saved: Pick<PimPlanInput, 'account' | 'tenantId' | 'clientId' | 'configuration'>) => void;
+    onGraphSessionChanged?: () => void;
+    onRegistered?: (project: ProjectSummary) => void;
+    onEnvironment?: (target: { projectPath: string; environment: string }) => void;
+    input: PimPlanInput;
+    projects?: { path: string; name: string; templateId?: string | null; environment?: string | null }[];
+    sourceContext?: unknown;
+    selectedProject?: { path: string; environment?: string | null } | null;
+  }
+
+  let {
+    input,
+    projects = $bindable([]),
+    sourceContext = null,
+    selectedProject = null,
+    onGraphSessionChanged,
+    onRegistered,
+    onEnvironment,
+    onRestore
+  }: Props = $props();
+  let projectPath = $state('');
+  let environment = $state('pilot');
+  let bindingDigest = $state('');
+  let result = $state.raw<any>(null);
+  let busy = $state(false);
+  let error = $state('');
+  let approved = $state(false);
+  let typedTenant = $state('');
   let generation = 0;
-  let prior = '';
+  let prior = $state('');
   let disposal: Promise<void> = Promise.resolve();
-  $: context = JSON.stringify({ input, projectPath, environment, selectedProject, sourceContext });
-  $: if (context !== prior) { prior = context; invalidate(); }
-  $: pending = result?.state?.pendingRoleRules && Object.keys(result.state.pendingRoleRules).length > 0 ||
-    Object.values(result?.state?.contexts ?? {}).some((v: any) => v.pendingIntent) ||
-    Object.values(result?.state?.conditionalAccessPolicies ?? {}).some((v: any) => v.pendingCreate || v.pendingIntent);
-  $: remaining = result?.plan ? Object.values(result.plan.tiers).some((tier: any) => tier.context?.action !== undefined && tier.context.action !== 'none' ||
-    tier.conditionalAccessPolicies.some((p: any) => p.action !== 'none') || tier.roleRules.some((r: any) => r.action !== 'none' || r.activationMfa.action !== 'none')) : true;
   function invalidate() {
     generation += 1; approved = false; typedTenant = ''; result = null; error = ''; busy = false;
     const old = bindingDigest; bindingDigest = '';
@@ -50,7 +59,7 @@
         if (current !== generation) return;
         bindingDigest = binding.requirementsDigest;
         value = await invoke('connect_pim_pilot', { input: request(), expectedDigest: bindingDigest })
-          .finally(() => dispatch('graphSessionChanged'));
+          .finally(() => onGraphSessionChanged?.());
       } else value = await invoke('run_pim_pilot', { input: request(), expectedDigest: bindingDigest, approvedDigest: action === 'apply' ? expectedApproval : null });
       if (current === generation) { result = value; typedTenant = ''; }
     } catch (cause) {
@@ -65,9 +74,9 @@
     try {
       const path = await open({ directory: true, multiple: false, title: 'Choose a private PIM pilot workspace' });
       if (typeof path !== 'string') return;
-      const project = await invoke<any>('register_pim_pilot', { projectPath: path });
+      const project = await invoke<ProjectSummary>('register_pim_pilot', { projectPath: path });
       projects = [...projects.filter(p => p.path !== project.path), project];
-      dispatch('registered', project);
+      onRegistered?.(project);
       projectPath = project.path;
     } catch (cause) { error = String(cause); }
   }
@@ -79,7 +88,7 @@
     const current = generation;
     try {
       await invoke('select_pim_environment', target);
-      if (current === generation) dispatch('environment', target);
+      if (current === generation) onEnvironment?.(target);
     } catch { if (current === generation) error = 'Environment could not be saved. Use letters, digits, hyphens or underscores.'; }
   }
   async function saveDraft() {
@@ -94,25 +103,38 @@
     try {
       const saved = await invoke<any>('load_pim_pilot', { projectPath, environment });
       if (current !== generation) return;
-      if (saved?.identity && saved?.configuration) dispatch('restore', { ...saved.identity, configuration: saved.configuration });
+      if (saved?.identity && saved?.configuration) onRestore?.({ ...saved.identity, configuration: saved.configuration });
       else error = 'No saved pilot draft. Configure the selected roles above.';
     } catch (cause) { if (current === generation) error = String(cause); }
   }
   onDestroy(invalidate);
+  $effect.pre(() => {
+    if (selectedProject) { projectPath = selectedProject.path; environment = selectedProject.environment ?? 'pilot'; }
+  });
+  let context = $derived(JSON.stringify({ input, projectPath, environment, selectedProject, sourceContext }));
+  $effect.pre(() => {
+    const current = context;
+    if (untrack(() => prior) !== current) { prior = current; untrack(invalidate); }
+  });
+  let pending = $derived(result?.state?.pendingRoleRules && Object.keys(result.state.pendingRoleRules).length > 0 ||
+    Object.values(result?.state?.contexts ?? {}).some((v: any) => v.pendingIntent) ||
+    Object.values(result?.state?.conditionalAccessPolicies ?? {}).some((v: any) => v.pendingCreate || v.pendingIntent));
+  let remaining = $derived(result?.plan ? Object.values(result.plan.tiers).some((tier: any) => tier.context?.action !== undefined && tier.context.action !== 'none' ||
+    tier.conditionalAccessPolicies.some((p: any) => p.action !== 'none') || tier.roleRules.some((r: any) => r.action !== 'none' || r.activationMfa.action !== 'none')) : true);
 </script>
 
 <section class="pilot">
   <h2>Project pilot and verification</h2>
   {#if projectPath}<PimSavedOverview {projectPath} {environment} refreshKey={[input, result, error, busy, selectedProject, sourceContext]} />{/if}
   <p>Choose a registered azd-pim project and environment. Sign-in for this stage requests write permissions; it does not approve application or new consent.</p>
-  <button class="secondary" on:click={registerWorkspace} disabled={busy}>Register pilot workspace</button>
+  <button class="secondary" onclick={registerWorkspace} disabled={busy}>Register pilot workspace</button>
   <label>Project <select bind:value={projectPath} disabled={busy}><option value="">Select project</option>{#each projects as project}<option value={project.path}>{project.name} — {project.path}</option>{/each}</select></label>
-  <label>Environment <input bind:value={environment} on:change={selectEnvironment} disabled={busy} /></label>
-  <button class="secondary" on:click={saveDraft} disabled={!projectPath || busy}>Save pilot configuration locally</button>
-  <button class="secondary" on:click={restore} disabled={!projectPath || busy}>Restore saved pilot configuration</button>
-  <button class="secondary" on:click={() => run('connect')} disabled={!projectPath || busy}>Review sign-in and recheck pilot</button>
-  {#if bindingDigest}<button class="secondary" on:click={() => run('recheck')} disabled={busy}>Read-only recheck</button>{/if}
-  <button class="secondary" on:click={invalidate} disabled={!bindingDigest && !busy}>Cancel pilot session</button>
+  <label>Environment <input bind:value={environment} onchange={selectEnvironment} disabled={busy} /></label>
+  <button class="secondary" onclick={saveDraft} disabled={!projectPath || busy}>Save pilot configuration locally</button>
+  <button class="secondary" onclick={restore} disabled={!projectPath || busy}>Restore saved pilot configuration</button>
+  <button class="secondary" onclick={() => run('connect')} disabled={!projectPath || busy}>Review sign-in and recheck pilot</button>
+  {#if bindingDigest}<button class="secondary" onclick={() => run('recheck')} disabled={busy}>Read-only recheck</button>{/if}
+  <button class="secondary" onclick={invalidate} disabled={!bindingDigest && !busy}>Cancel pilot session</button>
   {#if busy}<p role="status">Working in the owned pilot process… Cancellation may leave changes needing verification.</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if result}
@@ -134,7 +156,7 @@
       <h3>Exact proposed changes</h3>
       <p>Review {result.digest}. Existing display-name matches do not establish ownership. Approval below covers only the exact IDs and current/proposed properties shown here.</p>
       {#each Object.entries(result.plan.tiers) as [name, tier]}
-        {@const t = tier as any}
+        {const t = $derived(tier as any)}
         <h4>{name}</h4>
         {#each t.roles as role}<p>{role.displayName} · {role.id}</p>{/each}
         {#if t.context}<p>Authentication context {t.context.id}: {t.context.action}. Proposed: available, named {t.context.displayName}, description “Authentication context managed by azd-pim for {name} Microsoft Entra role activation.”</p><details><summary>Current context</summary><pre>{JSON.stringify(t.context.existing, null, 2)}</pre></details>{/if}
@@ -145,7 +167,7 @@
       <details><summary>Complete plan and ownership checkpoint</summary><pre>{JSON.stringify({ plan: result.plan, state: result.state }, null, 2)}</pre></details>
       <label><input type="checkbox" bind:checked={approved} disabled={busy} /> I approve these exact changes, including shown adoptions and legacy MFA replacement.</label>
       <label>Type tenant ID <input bind:value={typedTenant} disabled={busy} /></label>
-      <button class="primary" on:click={() => run('apply')} disabled={busy || (result.recoveryBlockers?.length ?? 0) > 0 || !approved || typedTenant.trim().toLowerCase() !== input.tenantId.trim().toLowerCase()}>Approve application / resume</button>
+      <button class="primary" onclick={() => run('apply')} disabled={busy || (result.recoveryBlockers?.length ?? 0) > 0 || !approved || typedTenant.trim().toLowerCase() !== input.tenantId.trim().toLowerCase()}>Approve application / resume</button>
     {:else}<p>Application has finished or stopped. Run a read-only recheck to verify completed settings and review remaining changes before a new approval.</p>{/if}
   {/if}
   <h3>Validate the pilot</h3>

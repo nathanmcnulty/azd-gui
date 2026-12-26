@@ -1,15 +1,24 @@
 <script lang="ts">
-  import { createEventDispatcher } from "svelte";
   import type { AcknowledgementProof, AcknowledgementProviderViews, ConfigurationField, ConfigurationGroup, WizardPage, WizardValues } from "../lib/types";
 
   import { providerKey } from "../lib/acknowledgement-providers";
   import { acknowledgementMatches } from "../lib/acknowledgements";
 
-  export let providerViews: AcknowledgementProviderViews = {};
-  export let acknowledgementProofs: AcknowledgementProof[] = [];
-  export let pages: WizardPage[];
-  export let values: WizardValues;
-  const dispatch = createEventDispatcher<{ edit: string }>();
+  interface Props {
+    providerViews?: AcknowledgementProviderViews;
+    acknowledgementProofs?: AcknowledgementProof[];
+    pages: WizardPage[];
+    values: WizardValues;
+    onEdit?: (pageId: string) => void;
+  }
+
+  let {
+    providerViews = {},
+    acknowledgementProofs = [],
+    pages,
+    values,
+    onEdit
+  }: Props = $props();
 
   function acknowledgementDetails(field: ConfigurationField, group: ConfigurationGroup): string {
     const conditions = [group.condition, field.condition].filter((condition) => condition != null);
@@ -36,7 +45,7 @@
   <section class="full" aria-label={`Review ${page.title}`}>
     <div class="review-section-heading">
       <h3>{page.title}</h3>
-      <button class="text-button" aria-label={`Edit ${page.title}`} on:click={() => dispatch("edit", page.id)}>Edit</button>
+      <button class="text-button" aria-label={`Edit ${page.title}`} onclick={() => onEdit?.(page.id)}>Edit</button>
     </div>
     <dl class="summary-list columns">
       {#each page.group?.fields ?? [] as field}
@@ -46,7 +55,7 @@
             <small>{acknowledgementDetails(field, page.group)}</small>
             <small>Tenant: {String(values.tenantId ?? "Not selected")}</small>
             {#if field.acknowledgementProvider}
-              {@const view = providerViews[providerKey(field.acknowledgementProvider)]}
+              {const view = $derived(providerViews[providerKey(field.acknowledgementProvider)])}
               <small>{view ? view.ids.length + " roles in the complete verified result" : "Complete provider result unavailable"}</small>
             {/if}
             <small>Persisted variable: {field.environmentVariable} = {values[field.id] === true ? "true" : "false"}</small>

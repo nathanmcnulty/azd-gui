@@ -1,4 +1,4 @@
-<script context="module" lang="ts">
+<script module lang="ts">
   export interface ReleaseTemplate {
     repository: string;
     revision: string;
@@ -9,9 +9,13 @@
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { openExternalUrl } from "../lib/bridge";
 
-  export let projectPath: string;
-  export let onPrepare: ((template: ReleaseTemplate) => Promise<void>) | undefined = undefined;
-  export let prepareDisabled = false;
+  interface Props {
+    projectPath: string;
+    onPrepare?: ((template: ReleaseTemplate) => Promise<void>) | undefined;
+    prepareDisabled?: boolean;
+  }
+
+  let { projectPath, onPrepare = undefined, prepareDisabled = false }: Props = $props();
 
   type Update =
     | { state: "sourceUnavailable" }
@@ -27,11 +31,11 @@
         notes: string;
       } };
 
-  let result: Update | undefined;
-  let checking = false;
-  let linkFailed = false;
-  let preparing = false;
-  let preparationFailed = false;
+  let result = $state<Update | undefined | undefined>();
+  let checking = $state(false);
+  let linkFailed = $state(false);
+  let preparing = $state(false);
+  let preparationFailed = $state(false);
 
   async function prepare(template: ReleaseTemplate) {
     preparing = true;
@@ -77,7 +81,7 @@
       <h2>Solution updates</h2>
       <p>Compare this project's saved source pin with its latest stable GitHub release.</p>
     </div>
-    <button class="secondary" disabled={checking || preparing} on:click={check}>
+    <button class="secondary" disabled={checking || preparing} onclick={check}>
       {checking ? "Checking solution updates…" : "Check for solution updates"}
     </button>
   </div>
@@ -105,12 +109,12 @@
       {/if}
     </div>
     {#if "releaseUrl" in result}
-      {@const url = result.releaseUrl}
-      <button class="text-button" on:click={() => openRelease(url)}>Open release on GitHub</button>
+      {const url = $derived(result.releaseUrl)}
+      <button class="text-button" onclick={() => openRelease(url)}>Open release on GitHub</button>
     {/if}
     {#if onPrepare && "preparation" in result && result.preparation}
-      {@const template = result.preparation}
-      <button class="secondary" disabled={preparing || prepareDisabled} on:click={() => prepare(template)}>
+      {const template = $derived(result.preparation)}
+      <button class="secondary" disabled={preparing || prepareDisabled} onclick={() => prepare(template)}>
         {preparing ? "Inspecting release…" : "Configure release as a new project"}
       </button>
     {/if}

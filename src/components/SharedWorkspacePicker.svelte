@@ -3,16 +3,20 @@
   import { listLogAnalyticsWorkspaces } from "../lib/bridge";
   import { workspaceInputErrors, workspaceSubscription, type SharedWorkspace } from "../lib/catalog-queue";
 
-  export let workspace: SharedWorkspace;
+  interface Props {
+    workspace: SharedWorkspace;
+  }
 
-  let subscription = "";
-  let workspaces: SharedWorkspace[] = [];
-  let loading = false;
-  let status = "";
+  let { workspace = $bindable() }: Props = $props();
+
+  let subscription = $state("");
+  let workspaces = $state.raw<SharedWorkspace[]>([]);
+  let loading = $state(false);
+  let status = $state("");
   let request = 0;
-  $: errors = workspaceInputErrors(workspace);
-  $: validSubscription = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(subscription.trim())
-    && subscription.trim() !== "00000000-0000-0000-0000-000000000000";
+  let errors = $derived(workspaceInputErrors(workspace));
+  let validSubscription = $derived(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(subscription.trim())
+    && subscription.trim() !== "00000000-0000-0000-0000-000000000000");
 
   function changeSubscription(value: string) {
     subscription = value;
@@ -58,10 +62,10 @@
 <div class="form-grid">
   <label class="field">
     <span>Workspace discovery subscription ID</span>
-    <input value={subscription} on:input={(event) => changeSubscription(event.currentTarget.value)} placeholder="Azure subscription UUID" />
+    <input value={subscription} oninput={(event) => changeSubscription(event.currentTarget.value)} placeholder="Azure subscription UUID" />
   </label>
   <div>
-    <button class="secondary" disabled={loading || !validSubscription} on:click={list}>
+    <button class="secondary" disabled={loading || !validSubscription} onclick={list}>
       {loading ? "Listing workspaces…" : "List workspaces"}
     </button>
   </div>
@@ -69,7 +73,7 @@
     <label class="field full">
       <span>Discovered Log Analytics workspace</span>
       <select value={workspaces.some((item) => item.id === workspace.id && item.location === workspace.location) ? workspace.id : ""}
-        on:change={(event) => select(event.currentTarget.value)}>
+        onchange={(event) => select(event.currentTarget.value)}>
         <option value="">Choose a workspace</option>
         {#each workspaces as item (item.id)}
           <option value={item.id}>{item.id.split("/")[4]} / {item.id.split("/").at(-1)} · {item.location}</option>
@@ -79,7 +83,7 @@
   {/if}
   <label class="field">
     <span>Shared Log Analytics workspace resource ID</span>
-    <input value={workspace.id} on:input={(event) => editId(event.currentTarget.value)}
+    <input value={workspace.id} oninput={(event) => editId(event.currentTarget.value)}
       aria-invalid={errors.id} aria-describedby={errors.id ? "shared-workspace-id-error" : undefined} />
   </label>
   <label class="field">

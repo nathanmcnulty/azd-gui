@@ -1,15 +1,19 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
   import { getProjectDeploymentReceipt } from "../lib/bridge";
   import { evidenceActionText, evidenceBindingDetail } from "../lib/evidence-presentation";
   import type { DeploymentReceiptRead, ProjectSummary } from "../lib/types";
 
-  export let project: ProjectSummary;
-  export let reportContext: unknown = null;
-  let result: DeploymentReceiptRead = { state: "notFound" };
-  let loading = false;
+  interface Props {
+    project: ProjectSummary;
+    reportContext?: unknown;
+  }
+
+  let { project, reportContext = null }: Props = $props();
+  let result = $state.raw<DeploymentReceiptRead>({ state: "notFound" });
+  let loading = $state(false);
   let request = 0;
 
   async function refresh() {
@@ -26,10 +30,12 @@
     }
   }
 
-  $: projectKey = JSON.stringify([project, reportContext]);
-  $: if (projectKey) void refresh();
-  $: receipt = result.receipt;
-  $: needsReview = Boolean(receipt && (receipt.bindingState !== "current" || receipt.summary.failed || receipt.summary.warnings || receipt.outstandingActionCount || receipt.nextActions.length));
+  let projectKey = $derived(JSON.stringify([project, reportContext]));
+  $effect.pre(() => {
+    if (projectKey) untrack(() => { void refresh(); });
+  });
+  let receipt = $derived(result.receipt);
+  let needsReview = $derived(Boolean(receipt && (receipt.bindingState !== "current" || receipt.summary.failed || receipt.summary.warnings || receipt.outstandingActionCount || receipt.nextActions.length)));
   onDestroy(() => { request += 1; });
 </script>
 
@@ -76,6 +82,6 @@
     <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Receipt unavailable</strong><p>{result.state === "tooLarge" ? "The receipt exceeds the 1 MiB read limit." : result.state === "unsafePath" ? "The receipt path contains a link or reparse point and was not read." : result.state === "futureVersion" ? "The receipt uses a newer contract than this app supports." : "The file is not a supported receipt."}</p></div></div>
   {/if}
   <div class="project-deployment-actions">
-    <button class="secondary compact" disabled={loading} on:click={refresh}><Icon name="refresh" size={14} /> Refresh receipt</button>
+    <button class="secondary compact" disabled={loading} onclick={refresh}><Icon name="refresh" size={14} /> Refresh receipt</button>
   </div>
 </section>

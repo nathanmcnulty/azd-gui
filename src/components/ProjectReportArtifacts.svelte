@@ -1,19 +1,24 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { getProjectReportArtifacts } from "../lib/bridge";
   import { artifactStateLabels, type ArtifactRead } from "../lib/report-artifacts";
   import type { ProjectSummary } from "../lib/types";
-  export let project: ProjectSummary;
-  // Identity-only invalidation signal; never serialize or log configuration values.
-  export let reportContext: unknown = null;
-  let previousContext: unknown;
+
+  interface Props {
+    project: ProjectSummary;
+    // Identity-only invalidation signal; never serialize or log configuration values.
+    reportContext?: unknown;
+  }
+
+  let { project, reportContext = null }: Props = $props();
+  let previousContext = $state<unknown | undefined>();
   const empty = (): ArtifactRead => ({ context: null, observedAt: "", artifacts: [] });
-  let result = empty();
-  let loading = false;
-  let failed = false;
+  let result = $state.raw(empty());
+  let loading = $state(false);
+  let failed = $state(false);
   let sequence = 0;
-  let binding = "";
-  let stale = false;
+  let binding = $state("");
+  let stale = $state(false);
   function projectBinding(p: ProjectSummary) { return JSON.stringify([p.path, p.environment, p.revision, p.lastOperation, p.state]); }
   async function refresh(current = projectBinding(project), revealId: string | null = null) {
     const token = ++sequence;
@@ -28,10 +33,18 @@
     } catch { if (token === sequence) failed = true; }
     finally { if (token === sequence) loading = false; }
   }
-  $: if (projectBinding(project) !== binding || reportContext !== previousContext) {
-    previousContext = reportContext;
-    binding = projectBinding(project); stale = true; void refresh(binding);
-  }
+  $effect.pre(() => {
+    const nextBinding = projectBinding(project);
+    const nextContext = reportContext;
+    untrack(() => {
+      if (nextBinding !== binding || nextContext !== previousContext) {
+        previousContext = nextContext;
+        binding = nextBinding;
+        stale = true;
+        void refresh(nextBinding);
+      }
+    });
+  });
   onDestroy(() => { ++sequence; result = empty(); });
 </script>
 
@@ -52,16 +65,16 @@
         {#if artifact.modifiedAt}<p>File modified at: {artifact.modifiedAt} (not proof of generation time)</p>{/if}
         {#if artifact.sha256}<p>Observed SHA-256: <code>{artifact.sha256}</code></p>{/if}
         {#if artifact.state === "hidden"}
-          <button class="secondary compact" on:click={() => refresh(binding, artifact.declaration.id)}>Reveal sensitive report: {artifact.declaration.label}</button>
+          <button class="secondary compact" onclick={() => refresh(binding, artifact.declaration.id)}>Reveal sensitive report: {artifact.declaration.label}</button>
         {:else if artifact.content !== undefined}
           <p>{artifact.declaration.format === "markdown" ? "Markdown shown as inert text; links and HTML are disabled." : "Read-only report text"}</p>
           <pre>{artifact.content}</pre>
-          {#if artifact.declaration.sensitive}<button class="secondary compact" on:click={() => refresh()}>Hide sensitive content</button>{/if}
+          {#if artifact.declaration.sensitive}<button class="secondary compact" onclick={() => refresh()}>Hide sensitive content</button>{/if}
         {/if}
       </article>
     {/each}
   {/if}
-  <button class="secondary compact" disabled={loading} on:click={() => refresh()}>Refresh reports</button>
+  <button class="secondary compact" disabled={loading} onclick={() => refresh()}>Refresh reports</button>
 </section>
 {/if}
 <style>

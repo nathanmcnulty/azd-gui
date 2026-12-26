@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { isTauri } from "@tauri-apps/api/core";
   import AppSidebar from "./components/AppSidebar.svelte";
   import { checkComponentUpdates, type ComponentUpdate } from "./lib/component-updates";
@@ -172,39 +172,35 @@
   const minimumWorkspaceHeight = 120;
   const nativeRuntime = isTauri();
 
-  let data: BootstrapData = structuredClone(mockBootstrap);
-  let startupUpdates: Record<string, ComponentUpdate[]> = {};
-  $: cliTools = data.tools.filter((tool) => tool.kind === "tool");
-  let loading = true;
-  let bootstrapFailure = "";
-  let activeNav: NavId = "home";
-  let catalogQueue: { pin: string; title: string; commit: string }[] = [];
-  let sharedWorkspace: SharedWorkspace = { id: "", location: "" };
-  let queuedPin: string | null = null;
+  let data = $state.raw<BootstrapData>(structuredClone(mockBootstrap));
+  let startupUpdates = $state.raw<Record<string, ComponentUpdate[]>>({});
+  let loading = $state(true);
+  let bootstrapFailure = $state("");
+  let activeNav = $state<NavId>("home");
+  let catalogQueue = $state.raw<{ pin: string; title: string; commit: string }[]>([]);
+  let sharedWorkspace = $state<SharedWorkspace>({ id: "", location: "" });
+  let queuedPin = $state.raw<string | null>(null);
   let wizardWorkspace: SharedWorkspace | undefined;
   let appliedWorkspaceFields: WorkspaceFields[] = [];
   let editedWorkspaceFields = new Set<string>();
-  let pinnedRelease: ReleaseTemplate | null = null;
-  $: queueHead = data.catalog.entries.find((entry) => catalogPin(entry) === catalogQueue[0]?.pin);
-  $: workspaceErrors = workspaceInputErrors(sharedWorkspace);
-  $: queueBusy = Boolean(activeOperationId) || preflightStarting || interactivePreparing || terminalOpening;
-  let navigationExpanded = true;
-  let outputOpen = false;
-  let outputHeight = defaultOutputHeight;
-  let outputMaximized = false;
+  let pinnedRelease = $state.raw<ReleaseTemplate | null>(null);
+  let navigationExpanded = $state(true);
+  let outputOpen = $state(false);
+  let outputHeight = $state.raw(defaultOutputHeight);
+  let outputMaximized = $state(false);
   let stopOutputResize: (() => void) | null = null;
-  let commandPaletteOpen = false;
-  let commandQuery = "";
-  let catalogQuery = "";
-  let selectedEntry: CatalogEntry | null = null;
-  let reviewedCatalogFallback: { entry: CatalogEntry; values: WizardValues } | null = null;
-  let evaluatedRequiredTools: ToolStatus[] | null = null;
-  let prerequisiteEvaluationKey = "";
-  let prerequisiteEvaluationRequest = 0;
-  let graphExpectedAccount = "";
-  let graphExpectedClientId = "";
+  let commandPaletteOpen = $state(false);
+  let commandQuery = $state("");
+  let catalogQuery = $state("");
+  let selectedEntry = $state.raw<CatalogEntry | null>(null);
+  let reviewedCatalogFallback = $state.raw<{ entry: CatalogEntry; values: WizardValues } | null>(null);
+  let evaluatedRequiredTools = $state.raw<ToolStatus[] | null>(null);
+  let prerequisiteEvaluationKey = $state("");
+  let prerequisiteEvaluationRequest = $state(0);
+  let graphExpectedAccount = $state("");
+  let graphExpectedClientId = $state("");
   let graphSessionDisposal = Promise.resolve();
-  let graphSessionOpening = false;
+  let graphSessionOpening = $state(false);
   let graphSessionEpoch = 0;
   function invalidateGraphSession() {
     const graphInUse = graphSessionOpening || requiredConnections.some((connection) => connection.id === "graphPowerShell");
@@ -217,31 +213,31 @@
     data = { ...data, connections: data.connections.map((connection) => connection.id === "graphPowerShell" ? { ...connection, grantedScopes: [] } : connection) };
     graphSessionDisposal = graphSessionDisposal.then(disposeGraphSession).catch(() => {}).finally(reviewSessionChanged);
   }
-  let requirementReview: Awaited<ReturnType<typeof reviewWizardRequirements>> | null = null;
-  let selectedInspection: TemplateInspection | null = null;
-  let selectedInspectionPath = "";
-  let wizardPlan: WizardPlan | null = null;
-  let wizardValues: WizardValues = {};
-  let wizardAcknowledgements: AcknowledgementProof[] = [];
-  let providerViews: AcknowledgementProviderViews = {};
-  let providerContext = "";
+  let requirementReview = $state.raw<Awaited<ReturnType<typeof reviewWizardRequirements>> | null>(null);
+  let selectedInspection = $state.raw<TemplateInspection | null>(null);
+  let selectedInspectionPath = $state("");
+  let wizardPlan = $state.raw<WizardPlan | null>(null);
+  let wizardValues = $state.raw<WizardValues>({});
+  let wizardAcknowledgements = $state.raw<AcknowledgementProof[]>([]);
+  let providerViews = $state.raw<AcknowledgementProviderViews>({});
+  let providerContext = $state("");
   let providerRequest = 0;
   let readingProvider = false;
   let providerPoll: ReturnType<typeof setInterval> | undefined;
-  let projectAcknowledgements: AcknowledgementProof[] = [];
-  let activeStep = 0;
-  let removedValueWarning: string[] = [];
-  let preflightRan = false;
-  let preflightStarting = false;
-  let permissionChecksRunning = false;
-  let permissionCheckResults: PermissionCheckResult[] = [];
+  let projectAcknowledgements = $state.raw<AcknowledgementProof[]>([]);
+  let activeStep = $state(0);
+  let removedValueWarning = $state.raw<string[]>([]);
+  let preflightRan = $state(false);
+  let preflightStarting = $state(false);
+  let permissionChecksRunning = $state(false);
+  let permissionCheckResults = $state.raw<PermissionCheckResult[]>([]);
   let preflightOperationId: string | null = null;
   let preflightContext: { session: number; generation: number } | null = null;
-  let activeOperationId: string | null = null;
-  let activeOperationKind: string | null = null;
-  let operationEvents: OperationEvent[] = [];
-  let operationState: "idle" | "running" | "succeeded" | "failed" | "cancelled" = "idle";
-  let wizardDeployment: {
+  let activeOperationId = $state.raw<string | null>(null);
+  let activeOperationKind = $state.raw<string | null>(null);
+  let operationEvents = $state.raw<OperationEvent[]>([]);
+  let operationState = $state<"idle" | "running" | "succeeded" | "failed" | "cancelled">("idle");
+  let wizardDeployment = $state.raw<{
     session: number;
     projectPath: string;
     environment: string;
@@ -249,90 +245,80 @@
     state: "running" | "succeeded" | "failed" | "cancelled";
     event: OperationEvent | null;
     error?: string;
-  } | null = null;
-  let theme: "system" | "dark" | "light" = "system";
-  let projectPrepared = false;
+  } | null>(null);
+  let theme = $state<"system" | "dark" | "light">("system");
+  let projectPrepared = $state(false);
   let preparedEnvironmentName: string | null = null;
   let preparedEnvironmentVariables = new Map<string, Set<string>>();
-  let terminalLaunch: ExternalTerminalLaunch | null = null;
-  let terminalFailureEvidence = "";
-  let regionalFailureReport: RegionalFailureReport | null = null;
+  let terminalLaunch = $state.raw<ExternalTerminalLaunch | null>(null);
+  let terminalFailureEvidence = $state("");
+  let regionalFailureReport = $state.raw<RegionalFailureReport | null>(null);
   let terminalRequest = 0;
-  let terminalOpening = false;
-  let interactivePreparing = false;
-  let installPlan: ToolInstallPlan | null = null;
-  let installingToolId: string | null = null;
-  let selectedProject: ProjectSummary | null = null;
-  let selectedProjectTemplate: ProjectTemplateSnapshot | null = null;
-  let nativePimTemplateAbsent = false;
-  let verificationRefresh = 0;
-  let applicationOwnershipRefresh = 0;
+  let terminalOpening = $state(false);
+  let interactivePreparing = $state(false);
+  let installPlan = $state.raw<ToolInstallPlan | null>(null);
+  let installingToolId = $state.raw<string | null>(null);
+  let selectedProject = $state.raw<ProjectSummary | null>(null);
+  let selectedProjectTemplate = $state.raw<ProjectTemplateSnapshot | null>(null);
+  let nativePimTemplateAbsent = $state(false);
+  let verificationRefresh = $state(0);
+  let applicationOwnershipRefresh = $state(0);
   // The generic connection list may be byte-identical after a refresh.
   // Invalidate only the saved-review panel, which queries its own native context.
-  let reviewSessionRevision = 0;
+  let reviewSessionRevision = $state(0);
   function reviewSessionChanged() { reviewSessionRevision += 1; }
-  let projectTab: "overview" | "environments" | "operations" | "resources" = "overview";
-  let projectState: AzdProjectState | null = null;
-  let projectEnvironments: ProjectEnvironment[] = [];
-  let projectOperationHistory: OperationEvent[] = [];
-  let projectOperations: OperationEvent[] = [];
-  let projectPreview:
-    | { projectPath: string; environment?: string; event: OperationEvent }
-    | null = null;
-  let projectDeploymentResult: ProjectDeploymentResult | null = null;
-  let projectExecutionAccepted = false;
-  let projectLoading = false;
-  let projectWaitingForEnvironment = false;
+  let projectTab = $state<"overview" | "environments" | "operations" | "resources">("overview");
+  let projectState = $state.raw<AzdProjectState | null>(null);
+  let projectEnvironments = $state.raw<ProjectEnvironment[]>([]);
+  let projectOperationHistory = $state.raw<OperationEvent[]>([]);
+  let projectPreview = $state.raw<{ projectPath: string; environment?: string; event: OperationEvent } | null>(null);
+  let projectDeploymentResult = $state.raw<ProjectDeploymentResult | null>(null);
+  let projectExecutionAccepted = $state(false);
+  let projectLoading = $state(false);
+  let projectWaitingForEnvironment = $state(false);
   let projectWorkspaceRequest = 0;
   let environmentReadRequest = 0;
   const projectEnvironmentWrites = new Map<string, Promise<unknown>>();
-  let environmentEditorOpen = false;
-  let environmentBusy = false;
-  let environmentError = "";
-  let environmentName = "";
-  let environmentSubscription = "";
-  let environmentLocation = "";
-  let projectEnvironmentValues: ProjectEnvironmentValue[] = [];
-  let environmentConfigurationValues: Record<string, string> = {};
-  let environmentConfigurationDirty: string[] = [];
-  let environmentConfigurationState: "idle" | "loading" | "ready" | "error" = "idle";
-  let environmentConfigurationBusy = false;
-  let environmentConfigurationError = "";
-  let rawVariableName = "";
-  let rawVariableValue = "";
-  let projectEditsNotice = false;
-  let selectedProjectConfigurationFields: ConfigurationField[] = [];
-  let visibleProjectConfigurationFields: ConfigurationField[] = [];
-  let projectConfigurationWizardValues: WizardValues = {};
-  let missingProjectConfiguration: ConfigurationField[] = [];
-  let catalogSourceOpen = false;
-  let catalogSourceUrl = "";
-  let catalogPreview: ExternalCatalogPreview | null = null;
-  let catalogSourceError = "";
-  let pendingCatalogRemovalId: string | null = null;
-  let pendingLocalDataClear = false;
-  let localDataClearing = false;
-  let localDataClearError = "";
+  let environmentEditorOpen = $state(false);
+  let environmentBusy = $state(false);
+  let environmentError = $state("");
+  let environmentName = $state("");
+  let environmentSubscription = $state("");
+  let environmentLocation = $state("");
+  let projectEnvironmentValues = $state.raw<ProjectEnvironmentValue[]>([]);
+  let environmentConfigurationValues = $state.raw<Record<string, string>>({});
+  let environmentConfigurationDirty = $state.raw<string[]>([]);
+  let environmentConfigurationState = $state<"idle" | "loading" | "ready" | "error">("idle");
+  let environmentConfigurationBusy = $state(false);
+  let environmentConfigurationError = $state("");
+  let rawVariableName = $state("");
+  let rawVariableValue = $state("");
+  let projectEditsNotice = $state(false);
+  let catalogSourceOpen = $state(false);
+  let catalogSourceUrl = $state("");
+  let catalogPreview = $state.raw<ExternalCatalogPreview | null>(null);
+  let catalogSourceError = $state("");
+  let pendingCatalogRemovalId = $state.raw<string | null>(null);
+  let pendingLocalDataClear = $state(false);
+  let localDataClearing = $state(false);
+  let localDataClearError = $state("");
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
-  let wizardSession = 0;
+  let wizardSession = $state(0);
   let azureDiscoveryRequest = 0;
-  let connectionCheckRequest = 0;
-  let checkedConnectionTargetKey = "";
-  let verifiedConnectionTargetKey = "";
+  let connectionCheckRequest = $state(0);
+  let checkedConnectionTargetKey = $state("");
+  let verifiedConnectionTargetKey = $state("");
   let azureTargetGeneration = 0;
-  let wizardEditGeneration = 0;
-  let draftNotice: { kind: "restored" | "loadError" | "saveError"; message: string } | null = null;
+  let wizardEditGeneration = $state(0);
+  let draftNotice = $state.raw<{ kind: "restored" | "loadError" | "saveError"; message: string } | null>(null);
   let pendingDraft: { templateId: string; identity: CatalogEntry; values: WizardValues; session: number } | null = null;
   let draftSaveQueue = Promise.resolve();
-  let azureDiscovery: AzureDiscovery | null = null;
-  let azureDiscoveryLoading = false;
-  let azureDiscoveryError = "";
-  let manualAzureScope = false;
-  let activeStepReady = false;
-  let stepBlockingReason = "";
-  let sourceTrustAccepted = false;
-  let hookExecutionAccepted = false;
-  let requiresInteractiveTerminal = false;
+  let azureDiscovery = $state.raw<AzureDiscovery | null>(null);
+  let azureDiscoveryLoading = $state(false);
+  let azureDiscoveryError = $state("");
+  let manualAzureScope = $state(false);
+  let sourceTrustAccepted = $state(false);
+  let hookExecutionAccepted = $state(false);
   const operationResolvers = new Map<
     string,
     { resolve: (event: OperationEvent) => void; reject: (error: Error) => void }
@@ -341,284 +327,6 @@
   const operationProjectPaths = new Map<string, string>();
   const operationEnvironments = new Map<string, string | undefined>();
 
-  $: activePage = wizardPlan?.pages[activeStep] ?? null;
-  $: featureReceiptProject = data.projects.find((project) => project.path === wizardValues.projectPath);
-  $: preparedWizardProject = projectPrepared && selectedEntry
-    ? data.projects.find((project) =>
-        project.path === wizardValues.projectPath &&
-        project.templateId === selectedEntry?.id &&
-        (project.revision ?? "local") === selectedEntry?.commit)
-    : undefined;
-  $: currentWizardDeployment = wizardDeployment && selectedEntry &&
-    wizardDeployment.session === wizardSession &&
-    wizardDeployment.projectPath === String(wizardValues.projectPath || "") &&
-    wizardDeployment.environment === String(wizardValues.environmentName || "dev")
-      ? wizardDeployment : null;
-  $: wizardDeploymentState = currentWizardDeployment?.state ?? "idle";
-  $: wizardDeploymentEvent = currentWizardDeployment?.event ?? null;
-  $: wizardDeploymentProgress = wizardDeploymentState === "succeeded" ? 100 : wizardDeploymentEvent?.progress ?? 0;
-  $: sensitiveWizardFields = sensitiveFieldIds(selectedEntry);
-  $: selectedProjectConfigurationFields = selectedProjectTemplate?.entry.manifest?.configuration.groups
-    .flatMap((group) => group.fields) ?? [];
-  $: projectConfigurationWizardValues = { tenantId: projectEnvironmentValues.find((value) => value.name === "AZURE_TENANT_ID")?.value ?? "", ...Object.fromEntries(
-      selectedProjectConfigurationFields.map((field) => [
-        field.id,
-        (field.type === "boolean" || field.type === "acknowledgement")
-          ? environmentConfigurationValues[field.id] === "true"
-          : field.type === "multiselect"
-            ? (environmentConfigurationValues[field.id] ?? "").split(",").filter(Boolean)
-            : environmentConfigurationValues[field.id] ?? ""
-      ])
-  ) };
-  $: providerManifest = selectedEntry ? selectedEntry.manifest : selectedProjectTemplate?.entry.manifest;
-  $: providerTenant = String((selectedEntry ? wizardValues : projectConfigurationWizardValues).tenantId ?? "").trim().toLowerCase();
-  $: providerDeclarations = acknowledgementFields(providerManifest).flatMap(({field}) =>
-    field.acknowledgementProvider ? [field.acknowledgementProvider] : []);
-  $: providerKeyForContext = providerDeclarations.length && providerTenant
-    ? JSON.stringify([selectedEntry?.id ?? selectedProject?.path, providerTenant, providerDeclarations]) : "";
-  $: if (providerContext !== providerKeyForContext) resetProviderContext(providerKeyForContext);
-  $: projectAcknowledgementIssues = acknowledgementIssues(selectedProjectTemplate?.entry.manifest, projectConfigurationWizardValues, projectAcknowledgements, providerViews);
-  $: wizardAcknowledgementIssues = acknowledgementIssues(selectedEntry?.manifest, wizardValues, wizardAcknowledgements, providerViews);
-  $: visibleProjectConfigurationFields =
-    selectedProjectTemplate?.entry.manifest?.configuration.groups
-      ?.filter((group) => conditionMatches(group.condition, projectConfigurationWizardValues))
-      .flatMap((group) => visibleFields(group.fields, projectConfigurationWizardValues)) ?? [];
-  $: uninitializedAcknowledgementControllers = environmentConfigurationState === "ready"
-    ? acknowledgementControllerFields(selectedProjectTemplate?.entry.manifest).filter((field) => field.default == null &&
-        !projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.isSet)
-    : [];
-  $: missingProjectConfiguration = environmentConfigurationState === "ready"
-    ? visibleProjectConfigurationFields.filter((field) =>
-        (field.required || uninitializedAcknowledgementControllers.some((controller) => controller.id === field.id)) &&
-        !projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.isSet
-      )
-    : [];
-  $: projectEnvironmentReady = Boolean(selectedProject?.environment) &&
-    !environmentBusy && !environmentConfigurationBusy && !projectLoading;
-  $: projectConfigurationReady = projectEnvironmentReady &&
-    environmentConfigurationState === "ready" && missingProjectConfiguration.length === 0 &&
-    !hasUnsavedProjectEdits && projectAcknowledgementIssues.length === 0;
-  $: projectRequiresInteractiveTerminal = Boolean(selectedProjectTemplate?.entry.manifest?.requiresInteractiveTerminal);
-  $: projectContractReady = Boolean(selectedProjectTemplate);
-  $: hasUnsavedProjectEdits = environmentConfigurationDirty.length > 0 ||
-    rawVariableName.length > 0 || rawVariableValue.length > 0;
-  $: if (!hasUnsavedProjectEdits) projectEditsNotice = false;
-  $: projectPreviewReady = Boolean(
-    projectPreview?.event.state === "succeeded" &&
-      selectedProject?.path === projectPreview?.projectPath &&
-      selectedProject?.environment === projectPreview?.environment
-  );
-  $: activeOperationEvent = activeOperationId
-    ? operationEvents.filter((event) => event.operationId === activeOperationId).at(-1) ?? null
-    : null;
-  $: deploymentServices = projectServices(projectDeploymentResult?.state);
-  $: workspaceServices = projectServices(projectState);
-  $: workspaceResourceCount = workspaceServices.reduce(
-    (count, service) => count + service.resources.length,
-    0
-  );
-  $: workspaceEndpointCount = workspaceServices.filter((service) => service.endpoint).length;
-  $: {
-    const mergedOperations = new Map(
-      projectOperationHistory.map((event) => [event.operationId, event])
-    );
-    for (const event of operationEvents) {
-      if (
-        event.kind !== "system" &&
-        selectedProject?.path === operationProjectPaths.get(event.operationId)
-      ) {
-        mergedOperations.set(event.operationId, event);
-      }
-    }
-    projectOperations = [...mergedOperations.values()].sort(
-      (left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp)
-    );
-  }
-  $: filteredCatalog = data.catalog.entries.filter((entry) => {
-    const query = catalogQuery.trim().toLowerCase();
-    return (
-      !query ||
-      entry.title.toLowerCase().includes(query) ||
-      entry.summary.toLowerCase().includes(query) ||
-      entry.tags.some((tag) => tag.toLowerCase().includes(query))
-    );
-  });
-  $: selectedManifest = selectedEntry?.manifest;
-  $: recommendationProfiles = selectedManifest?.recommendationProfiles ?? [];
-  $: firstConfigurationPageId = wizardPlan?.pages.find((page) => page.kind === "configuration")?.id;
-  $: selectedPrerequisites = selectedManifest ? effectiveRequirements(selectedManifest.prerequisites, selectedManifest, wizardValues) : [];
-  $: requirementValues = selectedManifest ? requirementEnvironmentValues(selectedManifest, wizardValues) : {};
-  $: selectedPrerequisiteKey = JSON.stringify({
-    entry: selectedEntry,
-    session: wizardSession,
-    // Edits may return to the same values, or affect non-controller context
-    // (for example a template's cloud choice). Do not retain earlier checks.
-    editGeneration: wizardEditGeneration,
-    identities: data.connections.filter(connection => selectedManifest &&
-      effectiveConnectionRequirements(selectedManifest, wizardValues).some(required => required.id === connection.id))
-      .map(({ id, account, azureCloud, tenantId, subscriptionId, state, grantedScopes, wrongActiveAccount }) =>
-        ({ id, account, azureCloud, tenantId, subscriptionId, state, grantedScopes: grantedScopes ?? [], wrongActiveAccount: Boolean(wrongActiveAccount) })),
-    environment: wizardValues.environmentName,
-    tenant: wizardValues.tenantId,
-    subscription: wizardValues.subscriptionId,
-    location: wizardValues.location,
-    resourceGroup: wizardValues.resourceGroup,
-    prerequisites: selectedPrerequisites,
-    minimumAzdVersion: selectedManifest?.minimumAzdVersion,
-    requirementValues
-  });
-  $: pendingRequiredTools = [
-    ...selectedPrerequisites,
-    ...(selectedManifest?.minimumAzdVersion && !selectedPrerequisites.some((tool) => tool.id === "azd")
-      ? [{
-          id: "azd",
-          name: "Azure Developer CLI",
-          kind: "tool" as const,
-          minimumVersion: selectedManifest.minimumAzdVersion,
-          required: true,
-          installProvider: "manual" as const,
-          documentationUrl: "https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd"
-        }]
-      : [])
-  ].map((required) => ({
-    ...required,
-    state: "checking",
-    canInstall: false
-  } as ToolStatus));
-  $: if (selectedPrerequisiteKey !== prerequisiteEvaluationKey) {
-    prerequisiteEvaluationKey = selectedPrerequisiteKey;
-    requirementReview = null;
-    permissionCheckResults = [];
-    evaluatedRequiredTools = pendingRequiredTools.length ? null : [];
-    const requestedKey = selectedPrerequisiteKey;
-    const request = ++prerequisiteEvaluationRequest;
-    if (selectedEntry) {
-      void reviewWizardRequirements(selectedEntry, structuredClone(wizardValues)).then(async (review) => {
-        if (prerequisiteEvaluationRequest !== request || prerequisiteEvaluationKey !== requestedKey) return null;
-        requirementReview = review;
-        return checkRequirementPrerequisites(review.selection, review.snapshot);
-      }).then(
-        (statuses) => {
-          if (prerequisiteEvaluationRequest === request && prerequisiteEvaluationKey === requestedKey && statuses) evaluatedRequiredTools = statuses;
-        },
-        () => {
-          if (prerequisiteEvaluationRequest === request && prerequisiteEvaluationKey === requestedKey) {
-            evaluatedRequiredTools = pendingRequiredTools.map(
-              (tool) => ({ ...tool, state: "unknown" } as ToolStatus)
-            );
-          }
-        }
-      );
-    }
-  }
-  $: requiredTools = evaluatedRequiredTools ?? pendingRequiredTools;
-  // Non-controller edits and acknowledgement changes also regenerate the plan.
-  // Keep its requirement binding even when no new native resolution is needed.
-  $: if (wizardPlan && wizardPlan.requirements !== requirementReview?.snapshot) {
-    wizardPlan = { ...wizardPlan, requirements: requirementReview?.snapshot };
-  }
-  $: requiredConnections =
-    (requirementReview?.snapshot.requirements.connections ?? (selectedManifest ? effectiveConnectionRequirements(selectedManifest, wizardValues) : [])).map((required) => {
-      const status = data.connections.find((connection) => connection.id === required.id);
-      return status
-        ? { ...status, ...required }
-        : ({ ...required, state: "unknown" } as ConnectionStatus);
-    }) ?? [];
-  $: requiredToolsReady = Boolean(requirementReview) && requiredTools
-    .filter((tool) => tool.required)
-    .every((tool) => tool.state === "ready");
-  $: regionalRetryBlocked = Boolean(
-    regionalFailureReport &&
-    String(wizardValues.subscriptionId || "").trim().toLowerCase() === regionalFailureReport.subscriptionId.trim().toLowerCase() &&
-    String(wizardValues.location || "").trim().toLowerCase() === regionalFailureReport.location.trim().toLowerCase()
-  );
-  $: requiredConnectionsReady = requiredConnections
-    .filter((connection) => connection.required)
-    .every(connectionMeetsRequirements);
-  $: selectedPlatformSupported =
-    !selectedEntry || selectedEntry.platforms.includes(data.platform);
-  $: requiresInteractiveTerminal = Boolean(
-    selectedEntry?.manifest?.requiresInteractiveTerminal || selectedInspection?.interactiveHooks
-  );
-  $: connectedConnectionCount = data.connections.filter((connection) => connection.state === "connected").length;
-  $: tenantMismatch =
-    new Set(
-      data.connections
-        .filter((connection) => connection.state === "connected" && connection.tenantId)
-        .map((connection) => connection.tenantId?.toLowerCase())
-    ).size > 1;
-  $: requiredTenantMismatch =
-    new Set(
-      requiredConnections
-        .filter(
-          (connection) => connection.required && connection.state === "connected" && connection.tenantId
-        )
-        .map((connection) => connection.tenantId?.toLowerCase())
-    ).size > 1;
-  $: connectionTarget =
-    wizardValues.tenantId && wizardValues.subscriptionId
-      ? ({
-          tenantId: String(wizardValues.tenantId),
-          subscriptionId: String(wizardValues.subscriptionId)
-        } satisfies ConnectionTarget)
-      : null;
-  $: {
-    const key = selectedEntry && connectionTarget
-      ? `${wizardSession}:${connectionTarget.tenantId}:${connectionTarget.subscriptionId}` : "";
-    if (key !== checkedConnectionTargetKey) {
-      checkedConnectionTargetKey = key;
-      connectionCheckRequest += 1;
-      verifiedConnectionTargetKey = "";
-      if (key && connectionTarget) void refreshTargetConnections(connectionTarget);
-    }
-  }
-  $: selectedTenantMismatch = Boolean(
-    connectionTarget &&
-      requiredConnections
-        .filter((connection) => connection.required)
-        .some((connection) => hasKnownTargetMismatch(connection, connectionTarget!))
-  );
-  $: requiredConnectionsMatchTarget = Boolean(
-    connectionTarget && verifiedConnectionTargetKey === checkedConnectionTargetKey && requiredConnections
-      .filter((connection) => connection.required)
-      .every((connection) => connectionMeetsTarget(connection, connectionTarget!))
-  );
-  $: {
-    const page = activePage;
-    if (!page) {
-      stepBlockingReason = "Choose a template to continue.";
-    } else if (page.kind === "source") {
-      stepBlockingReason =
-        (wizardValues.sourceMode === "localTemplate" || wizardValues.sourceMode === "github") && !wizardValues.sourcePath
-          ? "Choose the template folder or repository to continue."
-          : !wizardValues.projectPath ? "Choose a project destination to continue." : "";
-    } else if (page.kind === "environment") {
-      stepBlockingReason = !wizardValues.environmentName ? "Enter an environment name to continue."
-        : !wizardValues.tenantId ? "Choose an Azure tenant to continue."
-        : !wizardValues.subscriptionId ? "Choose an Azure subscription to continue."
-        : !wizardValues.location ? "Choose an Azure region to continue."
-        : !requiredConnectionsMatchTarget ? connectionBlockingGuidance(requiredConnections, connectionTarget) : "";
-    } else if (page.kind === "overview") {
-      stepBlockingReason = !selectedPlatformSupported ? "This template does not support the current operating system. Choose a compatible template."
-        : !(selectedEntry?.trusted || sourceTrustAccepted) ? "Review the source and approve its use to continue." : "";
-    } else if (page.kind === "prerequisites") {
-      stepBlockingReason = requiredToolsReady ? "" : toolBlockingGuidance(requiredTools);
-    } else if (page.kind === "connections") {
-      stepBlockingReason = requiredTenantMismatch ? "Reconnect the required accounts to the same Azure tenant."
-        : !requiredConnectionsReady ? connectionBlockingGuidance(requiredConnections) : "";
-    } else if (page.kind === "configuration") {
-      stepBlockingReason = page.blockingIssues[0] ?? "";
-    } else if (page.kind === "preflight") {
-      stepBlockingReason = preflightRan ? "" : requiresInteractiveTerminal
-        ? "Use Prepare and open terminal to complete this template's interactive deployment."
-        : "Run checks and preview successfully before continuing.";
-    } else if (page.kind === "review") {
-      stepBlockingReason = wizardAcknowledgementIssues[0] ?? (hookExecutionAccepted ? "" : "Review your choices and approve template code execution to continue.");
-    } else {
-      stepBlockingReason = "";
-    }
-    activeStepReady = stepBlockingReason === "";
-  }
 
 
   function updateProviderViews(next: AcknowledgementProviderViews) {
@@ -2465,21 +2173,20 @@
     return project.templateId === "pim-pilot" ||
       template?.entry.repository.replace(/\.git$|\/$/g, "") === "https://github.com/nathanmcnulty/azd-pim";
   }
-  function verificationFinished(event: CustomEvent<OperationEvent>) {
+  function verificationFinished(event: OperationEvent) {
     verificationRefresh += 1;
     if (!selectedProject) return;
     const path = selectedProject.path;
-    selectedProject = { ...selectedProject, lastOperation: event.detail.timestamp };
-    data = { ...data, projects: data.projects.map(project => project.path === path ? { ...project, lastOperation: event.detail.timestamp } : project) };
-    projectOperationHistory = [event.detail, ...projectOperationHistory.filter(item => item.operationId !== event.detail.operationId)];
+    selectedProject = { ...selectedProject, lastOperation: event.timestamp };
+    data = { ...data, projects: data.projects.map(project => project.path === path ? { ...project, lastOperation: event.timestamp } : project) };
+    projectOperationHistory = [event, ...projectOperationHistory.filter(item => item.operationId !== event.operationId)];
   }
-  function pilotEnvironment(event: CustomEvent<{ projectPath: string; environment: string }>) {
+  function pilotEnvironment(target: { projectPath: string; environment: string }) {
     reviewSessionChanged();
-    data = { ...data, projects: data.projects.map(p => p.path === event.detail.projectPath ? { ...p, environment: event.detail.environment } : p) };
-    if (selectedProject?.path === event.detail.projectPath) selectedProject = { ...selectedProject, environment: event.detail.environment };
+    data = { ...data, projects: data.projects.map(p => p.path === target.projectPath ? { ...p, environment: target.environment } : p) };
+    if (selectedProject?.path === target.projectPath) selectedProject = { ...selectedProject, environment: target.environment };
   }
-  function registeredPilot(event: CustomEvent<ProjectSummary>) {
-    const project = event.detail;
+  function registeredPilot(project: ProjectSummary) {
     data = { ...data, projects: [...data.projects.filter(p => p.path !== project.path), project] };
   }
   async function openProjectWorkspace(
@@ -2907,6 +2614,294 @@
     { label: "Use dark theme", action: () => setTheme("dark") },
     { label: "Use light theme", action: () => setTheme("light") }
   ];
+  let cliTools = $derived(data.tools.filter((tool) => tool.kind === "tool"));
+  let queueHead = $derived(data.catalog.entries.find((entry) => catalogPin(entry) === catalogQueue[0]?.pin));
+  let workspaceErrors = $derived(workspaceInputErrors(sharedWorkspace));
+  let queueBusy = $derived(Boolean(activeOperationId) || preflightStarting || interactivePreparing || terminalOpening);
+  let selectedManifest = $derived(selectedEntry?.manifest);
+  let selectedPrerequisites = $derived(selectedManifest ? effectiveRequirements(selectedManifest.prerequisites, selectedManifest, wizardValues) : []);
+  let requirementValues = $derived(selectedManifest ? requirementEnvironmentValues(selectedManifest, wizardValues) : {});
+  let selectedPrerequisiteKey = $derived(JSON.stringify({
+    entry: selectedEntry,
+    session: wizardSession,
+    // Edits may return to the same values, or affect non-controller context
+    // (for example a template's cloud choice). Do not retain earlier checks.
+    editGeneration: wizardEditGeneration,
+    identities: data.connections.filter(connection => selectedManifest &&
+      effectiveConnectionRequirements(selectedManifest, wizardValues).some(required => required.id === connection.id))
+      .map(({ id, account, azureCloud, tenantId, subscriptionId, state, grantedScopes, wrongActiveAccount }) =>
+        ({ id, account, azureCloud, tenantId, subscriptionId, state, grantedScopes: grantedScopes ?? [], wrongActiveAccount: Boolean(wrongActiveAccount) })),
+    environment: wizardValues.environmentName,
+    tenant: wizardValues.tenantId,
+    subscription: wizardValues.subscriptionId,
+    location: wizardValues.location,
+    resourceGroup: wizardValues.resourceGroup,
+    prerequisites: selectedPrerequisites,
+    minimumAzdVersion: selectedManifest?.minimumAzdVersion,
+    requirementValues
+  }));
+  let pendingRequiredTools = $derived([
+    ...selectedPrerequisites,
+    ...(selectedManifest?.minimumAzdVersion && !selectedPrerequisites.some((tool) => tool.id === "azd")
+      ? [{
+          id: "azd",
+          name: "Azure Developer CLI",
+          kind: "tool" as const,
+          minimumVersion: selectedManifest.minimumAzdVersion,
+          required: true,
+          installProvider: "manual" as const,
+          documentationUrl: "https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd"
+        }]
+      : [])
+  ].map((required) => ({
+    ...required,
+    state: "checking",
+    canInstall: false
+  } as ToolStatus)));
+  $effect.pre(() => {
+    if (selectedPrerequisiteKey !== prerequisiteEvaluationKey) {
+      prerequisiteEvaluationKey = selectedPrerequisiteKey;
+      requirementReview = null;
+      permissionCheckResults = [];
+      evaluatedRequiredTools = pendingRequiredTools.length ? null : [];
+      const requestedKey = selectedPrerequisiteKey;
+      const request = untrack(() => ++prerequisiteEvaluationRequest);
+      if (selectedEntry) {
+        void untrack(() => reviewWizardRequirements(selectedEntry!, structuredClone(wizardValues))).then(async (review) => {
+          if (prerequisiteEvaluationRequest !== request || prerequisiteEvaluationKey !== requestedKey) return null;
+          requirementReview = review;
+          return checkRequirementPrerequisites(review.selection, review.snapshot);
+        }).then(
+          (statuses) => {
+            if (prerequisiteEvaluationRequest === request && prerequisiteEvaluationKey === requestedKey && statuses) evaluatedRequiredTools = statuses;
+          },
+          () => {
+            if (prerequisiteEvaluationRequest === request && prerequisiteEvaluationKey === requestedKey) {
+              evaluatedRequiredTools = pendingRequiredTools.map(
+                (tool) => ({ ...tool, state: "unknown" } as ToolStatus)
+              );
+            }
+          }
+        );
+      }
+    }
+  });
+  // Non-controller edits and acknowledgement changes also regenerate the plan.
+  // Keep its requirement binding even when no new native resolution is needed.
+  $effect.pre(() => {
+    if (wizardPlan && wizardPlan.requirements !== requirementReview?.snapshot) {
+      wizardPlan = { ...wizardPlan, requirements: requirementReview?.snapshot };
+    }
+  });
+  let activePage = $derived(wizardPlan?.pages[activeStep] ?? null);
+  let featureReceiptProject = $derived(data.projects.find((project) => project.path === wizardValues.projectPath));
+  let preparedWizardProject = $derived(projectPrepared && selectedEntry
+    ? data.projects.find((project) =>
+        project.path === wizardValues.projectPath &&
+        project.templateId === selectedEntry?.id &&
+        (project.revision ?? "local") === selectedEntry?.commit)
+    : undefined);
+  let currentWizardDeployment = $derived(wizardDeployment && selectedEntry &&
+    wizardDeployment.session === wizardSession &&
+    wizardDeployment.projectPath === String(wizardValues.projectPath || "") &&
+    wizardDeployment.environment === String(wizardValues.environmentName || "dev")
+      ? wizardDeployment : null);
+  let wizardDeploymentState = $derived(currentWizardDeployment?.state ?? "idle");
+  let wizardDeploymentEvent = $derived(currentWizardDeployment?.event ?? null);
+  let wizardDeploymentProgress = $derived(wizardDeploymentState === "succeeded" ? 100 : wizardDeploymentEvent?.progress ?? 0);
+  let sensitiveWizardFields = $derived(sensitiveFieldIds(selectedEntry));
+  let selectedProjectConfigurationFields = $derived(selectedProjectTemplate?.entry.manifest?.configuration.groups
+      .flatMap((group) => group.fields) ?? []);
+  let projectConfigurationWizardValues: WizardValues = $derived({ tenantId: projectEnvironmentValues.find((value) => value.name === "AZURE_TENANT_ID")?.value ?? "", ...Object.fromEntries(
+        selectedProjectConfigurationFields.map((field) => [
+          field.id,
+          (field.type === "boolean" || field.type === "acknowledgement")
+            ? environmentConfigurationValues[field.id] === "true"
+            : field.type === "multiselect"
+              ? (environmentConfigurationValues[field.id] ?? "").split(",").filter(Boolean)
+              : environmentConfigurationValues[field.id] ?? ""
+        ])
+    ) });
+  let providerManifest = $derived(selectedEntry ? selectedEntry.manifest : selectedProjectTemplate?.entry.manifest);
+  let providerTenant = $derived(String((selectedEntry ? wizardValues : projectConfigurationWizardValues).tenantId ?? "").trim().toLowerCase());
+  let providerDeclarations = $derived(acknowledgementFields(providerManifest).flatMap(({field}) =>
+    field.acknowledgementProvider ? [field.acknowledgementProvider] : []));
+  let providerKeyForContext = $derived(providerDeclarations.length && providerTenant
+    ? JSON.stringify([selectedEntry?.id ?? selectedProject?.path, providerTenant, providerDeclarations]) : "");
+  $effect.pre(() => {
+    const context = providerKeyForContext;
+    if (untrack(() => providerContext) !== context) untrack(() => resetProviderContext(context));
+  });
+  let projectAcknowledgementIssues = $derived(acknowledgementIssues(selectedProjectTemplate?.entry.manifest, projectConfigurationWizardValues, projectAcknowledgements, providerViews));
+  let wizardAcknowledgementIssues = $derived(acknowledgementIssues(selectedEntry?.manifest, wizardValues, wizardAcknowledgements, providerViews));
+  let visibleProjectConfigurationFields = $derived(selectedProjectTemplate?.entry.manifest?.configuration.groups
+        ?.filter((group) => conditionMatches(group.condition, projectConfigurationWizardValues))
+        .flatMap((group) => visibleFields(group.fields, projectConfigurationWizardValues)) ?? []);
+  let uninitializedAcknowledgementControllers = $derived(environmentConfigurationState === "ready"
+    ? acknowledgementControllerFields(selectedProjectTemplate?.entry.manifest).filter((field) => field.default == null &&
+        !projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.isSet)
+    : []);
+  let missingProjectConfiguration = $derived(environmentConfigurationState === "ready"
+      ? visibleProjectConfigurationFields.filter((field) =>
+          (field.required || uninitializedAcknowledgementControllers.some((controller) => controller.id === field.id)) &&
+          !projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.isSet
+        )
+      : []);
+  let projectEnvironmentReady = $derived(Boolean(selectedProject?.environment) &&
+    !environmentBusy && !environmentConfigurationBusy && !projectLoading);
+  let hasUnsavedProjectEdits = $derived(environmentConfigurationDirty.length > 0 ||
+    rawVariableName.length > 0 || rawVariableValue.length > 0);
+  let projectConfigurationReady = $derived(projectEnvironmentReady &&
+    environmentConfigurationState === "ready" && missingProjectConfiguration.length === 0 &&
+    !hasUnsavedProjectEdits && projectAcknowledgementIssues.length === 0);
+  let projectRequiresInteractiveTerminal = $derived(Boolean(selectedProjectTemplate?.entry.manifest?.requiresInteractiveTerminal));
+  let projectContractReady = $derived(Boolean(selectedProjectTemplate));
+  $effect.pre(() => {
+    if (!hasUnsavedProjectEdits) projectEditsNotice = false;
+  });
+  let projectPreviewReady = $derived(Boolean(
+    projectPreview?.event.state === "succeeded" &&
+      selectedProject?.path === projectPreview?.projectPath &&
+      selectedProject?.environment === projectPreview?.environment
+  ));
+  let activeOperationEvent = $derived(activeOperationId
+    ? operationEvents.filter((event) => event.operationId === activeOperationId).at(-1) ?? null
+    : null);
+  let deploymentServices = $derived(projectServices(projectDeploymentResult?.state));
+  let workspaceServices = $derived(projectServices(projectState));
+  let workspaceResourceCount = $derived(workspaceServices.reduce(
+    (count, service) => count + service.resources.length,
+    0
+  ));
+  let workspaceEndpointCount = $derived(workspaceServices.filter((service) => service.endpoint).length);
+  let projectOperations = $derived.by(() => {
+    const mergedOperations = new Map(
+      projectOperationHistory.map((event) => [event.operationId, event])
+    );
+    for (const event of operationEvents) {
+      if (
+        event.kind !== "system" &&
+        selectedProject?.path === operationProjectPaths.get(event.operationId)
+      ) {
+        mergedOperations.set(event.operationId, event);
+      }
+    }
+    return [...mergedOperations.values()].sort(
+      (left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp)
+    );
+  });
+  let filteredCatalog = $derived(data.catalog.entries.filter((entry) => {
+    const query = catalogQuery.trim().toLowerCase();
+    return (
+      !query ||
+      entry.title.toLowerCase().includes(query) ||
+      entry.summary.toLowerCase().includes(query) ||
+      entry.tags.some((tag) => tag.toLowerCase().includes(query))
+    );
+  }));
+  let recommendationProfiles = $derived(selectedManifest?.recommendationProfiles ?? []);
+  let firstConfigurationPageId = $derived(wizardPlan?.pages.find((page) => page.kind === "configuration")?.id);
+  let requiredTools = $derived(evaluatedRequiredTools ?? pendingRequiredTools);
+  let requiredConnections =
+    $derived((requirementReview?.snapshot.requirements.connections ?? (selectedManifest ? effectiveConnectionRequirements(selectedManifest, wizardValues) : [])).map((required) => {
+      const status = data.connections.find((connection) => connection.id === required.id);
+      return status
+        ? { ...status, ...required }
+        : ({ ...required, state: "unknown" } as ConnectionStatus);
+    }) ?? []);
+  let requiredToolsReady = $derived(Boolean(requirementReview) && requiredTools
+    .filter((tool) => tool.required)
+    .every((tool) => tool.state === "ready"));
+  let regionalRetryBlocked = $derived(Boolean(
+    regionalFailureReport &&
+    String(wizardValues.subscriptionId || "").trim().toLowerCase() === regionalFailureReport.subscriptionId.trim().toLowerCase() &&
+    String(wizardValues.location || "").trim().toLowerCase() === regionalFailureReport.location.trim().toLowerCase()
+  ));
+  let requiredConnectionsReady = $derived(requiredConnections
+    .filter((connection) => connection.required)
+    .every(connectionMeetsRequirements));
+  let selectedPlatformSupported =
+    $derived(!selectedEntry || selectedEntry.platforms.includes(data.platform));
+  let requiresInteractiveTerminal = $derived(Boolean(
+      selectedEntry?.manifest?.requiresInteractiveTerminal || selectedInspection?.interactiveHooks
+    ));
+  let connectedConnectionCount = $derived(data.connections.filter((connection) => connection.state === "connected").length);
+  let tenantMismatch =
+    $derived(new Set(
+      data.connections
+        .filter((connection) => connection.state === "connected" && connection.tenantId)
+        .map((connection) => connection.tenantId?.toLowerCase())
+    ).size > 1);
+  let requiredTenantMismatch =
+    $derived(new Set(
+      requiredConnections
+        .filter(
+          (connection) => connection.required && connection.state === "connected" && connection.tenantId
+        )
+        .map((connection) => connection.tenantId?.toLowerCase())
+    ).size > 1);
+  let connectionTarget =
+    $derived(wizardValues.tenantId && wizardValues.subscriptionId
+      ? ({
+          tenantId: String(wizardValues.tenantId),
+          subscriptionId: String(wizardValues.subscriptionId)
+        } satisfies ConnectionTarget)
+      : null);
+  $effect.pre(() => {
+    const key = selectedEntry && connectionTarget
+      ? `${wizardSession}:${connectionTarget.tenantId}:${connectionTarget.subscriptionId}` : "";
+    if (key !== checkedConnectionTargetKey) {
+      checkedConnectionTargetKey = key;
+      connectionCheckRequest += 1;
+      verifiedConnectionTargetKey = "";
+      if (key && connectionTarget) untrack(() => { void refreshTargetConnections(connectionTarget!); });
+    }
+  });
+  let selectedTenantMismatch = $derived(Boolean(
+    connectionTarget &&
+      requiredConnections
+        .filter((connection) => connection.required)
+        .some((connection) => hasKnownTargetMismatch(connection, connectionTarget!))
+  ));
+  let requiredConnectionsMatchTarget = $derived(Boolean(
+    connectionTarget && verifiedConnectionTargetKey === checkedConnectionTargetKey && requiredConnections
+      .filter((connection) => connection.required)
+      .every((connection) => connectionMeetsTarget(connection, connectionTarget!))
+  ));
+  let stepBlockingReason = $derived.by(() => {
+    const page = activePage;
+    if (!page) {
+      return "Choose a template to continue.";
+    } else if (page.kind === "source") {
+      return (wizardValues.sourceMode === "localTemplate" || wizardValues.sourceMode === "github") && !wizardValues.sourcePath
+          ? "Choose the template folder or repository to continue."
+          : !wizardValues.projectPath ? "Choose a project destination to continue." : "";
+    } else if (page.kind === "environment") {
+      return !wizardValues.environmentName ? "Enter an environment name to continue."
+        : !wizardValues.tenantId ? "Choose an Azure tenant to continue."
+        : !wizardValues.subscriptionId ? "Choose an Azure subscription to continue."
+        : !wizardValues.location ? "Choose an Azure region to continue."
+        : !requiredConnectionsMatchTarget ? connectionBlockingGuidance(requiredConnections, connectionTarget) : "";
+    } else if (page.kind === "overview") {
+      return !selectedPlatformSupported ? "This template does not support the current operating system. Choose a compatible template."
+        : !(selectedEntry?.trusted || sourceTrustAccepted) ? "Review the source and approve its use to continue." : "";
+    } else if (page.kind === "prerequisites") {
+      return requiredToolsReady ? "" : toolBlockingGuidance(requiredTools);
+    } else if (page.kind === "connections") {
+      return requiredTenantMismatch ? "Reconnect the required accounts to the same Azure tenant."
+        : !requiredConnectionsReady ? connectionBlockingGuidance(requiredConnections) : "";
+    } else if (page.kind === "configuration") {
+      return page.blockingIssues[0] ?? "";
+    } else if (page.kind === "preflight") {
+      return preflightRan ? "" : requiresInteractiveTerminal
+        ? "Use Prepare and open terminal to complete this template's interactive deployment."
+        : "Run checks and preview successfully before continuing.";
+    } else if (page.kind === "review") {
+      return wizardAcknowledgementIssues[0] ?? (hookExecutionAccepted ? "" : "Review your choices and approve template code execution to continue.");
+    }
+    return "";
+  });
+  let activeStepReady = $derived(stepBlockingReason === "");
 </script>
 
 <svelte:head>
@@ -2935,10 +2930,7 @@
   </main>
 {:else}
 <div
-  class="app-shell"
-  class:output-open={outputOpen}
-  class:output-maximized={outputMaximized}
-  class:nav-collapsed={!navigationExpanded}
+  class={["app-shell", { "output-open": outputOpen, "output-maximized": outputMaximized, "nav-collapsed": !navigationExpanded }]}
   style={`--output-height: ${outputHeight}px`}
 >
   <header class="titlebar">
@@ -2946,7 +2938,7 @@
       <span class="brand-mark"><Icon name="cloud" size={17} /></span>
       <span>Azure Deployment Studio</span>
     </div>
-    <button class="command-trigger" aria-label="Search projects, templates, and commands" on:click={() => (commandPaletteOpen = true)}>
+    <button class="command-trigger" aria-label="Search projects, templates, and commands" onclick={() => (commandPaletteOpen = true)}>
       <Icon name="search" size={14} />
       <span>Search projects, templates, and commands</span>
       <kbd>Ctrl P</kbd>
@@ -3002,10 +2994,10 @@
             <CatalogComponentPins entry={selectedEntry} />
           {/if}
           {#if draftNotice}
-            <div class="callout draft-notice" class:warning={draftNotice.kind !== "restored"} class:info={draftNotice.kind === "restored"} role="status" aria-label="Saved wizard choices">
+            <div class={["callout draft-notice", { warning: draftNotice.kind !== "restored", info: draftNotice.kind === "restored" }]} role="status" aria-label="Saved wizard choices">
               <div><strong>Saved choices</strong><p>{draftNotice.message}</p></div>
-              {#if draftNotice.kind === "saveError"}<button class="secondary" on:click={() => { scheduleDraftSave(); flushDraftSave(); }}>Retry saving</button>{/if}
-              <button class="text-button" on:click={() => (draftNotice = null)}>Dismiss</button>
+              {#if draftNotice.kind === "saveError"}<button class="secondary" onclick={() => { scheduleDraftSave(); flushDraftSave(); }}>Retry saving</button>{/if}
+              <button class="text-button" onclick={() => (draftNotice = null)}>Dismiss</button>
             </div>
           {/if}
           {#if removedValueWarning.length}
@@ -3015,7 +3007,7 @@
                 <strong>The wizard changed</strong>
                 <p>{removedValueWarning.length} value(s) belong to pages that are no longer active. They are preserved unless you finish this deployment.</p>
               </div>
-              <button on:click={() => (removedValueWarning = [])}>Dismiss</button>
+              <button onclick={() => (removedValueWarning = [])}>Dismiss</button>
             </div>
           {/if}
 
@@ -3025,42 +3017,38 @@
             {:else if !queuedPin}
               <div class="source-grid">
                 <button
-                  class:active={wizardValues.sourceMode === "catalog" || wizardValues.sourceMode === "externalCatalog"}
-                  class="choice-card"
+                  class={["choice-card", { active: wizardValues.sourceMode === "catalog" || wizardValues.sourceMode === "externalCatalog" }]}
                   aria-pressed={wizardValues.sourceMode === "catalog" || wizardValues.sourceMode === "externalCatalog"}
                   disabled={selectedEntry.source === "local" && !reviewedCatalogFallback}
                   title={selectedEntry.source === "local" && !reviewedCatalogFallback ? "Open a reviewed catalog template first to return to its pinned source." : undefined}
-                  on:click={() => setWizardValue("sourceMode", selectedEntry?.source === "external" ? "externalCatalog" : "catalog")}
+                  onclick={() => setWizardValue("sourceMode", selectedEntry?.source === "external" ? "externalCatalog" : "catalog")}
                 >
                   <Icon name="catalog" size={24} />
                   <strong>Reviewed catalog</strong>
                   <span>Use the pinned, reviewed template selected from the catalog.</span>
                 </button>
                 <button
-                  class:active={wizardValues.sourceMode === "existingProject"}
-                  class="choice-card"
+                  class={["choice-card", { active: wizardValues.sourceMode === "existingProject" }]}
                   aria-pressed={wizardValues.sourceMode === "existingProject"}
-                  on:click={() => setWizardValue("sourceMode", "existingProject")}
+                  onclick={() => setWizardValue("sourceMode", "existingProject")}
                 >
                   <Icon name="folder" size={24} />
                   <strong>Open existing project</strong>
                   <span>Work with a local folder containing an azure.yaml file.</span>
                 </button>
                 <button
-                  class:active={wizardValues.sourceMode === "localTemplate"}
-                  class="choice-card"
+                  class={["choice-card", { active: wizardValues.sourceMode === "localTemplate" }]}
                   aria-pressed={wizardValues.sourceMode === "localTemplate"}
-                  on:click={() => setWizardValue("sourceMode", "localTemplate")}
+                  onclick={() => setWizardValue("sourceMode", "localTemplate")}
                 >
                   <Icon name="copy" size={24} />
                   <strong>Copy local template</strong>
                   <span>Create a new project without changing the source folder.</span>
                 </button>
                 <button
-                  class:active={wizardValues.sourceMode === "github"}
-                  class="choice-card"
+                  class={["choice-card", { active: wizardValues.sourceMode === "github" }]}
                   aria-pressed={wizardValues.sourceMode === "github"}
-                  on:click={() => setWizardValue("sourceMode", "github")}
+                  onclick={() => setWizardValue("sourceMode", "github")}
                 >
                   <Icon name="github" size={24} />
                   <strong>GitHub repository</strong>
@@ -3074,12 +3062,12 @@
                 <div class="input-action">
                   <input
                     value={String(wizardValues.sourceMode === "existingProject" ? wizardValues.projectPath ?? "" : wizardValues.sourcePath ?? "")}
-                    on:input={(event) => setWizardValue(wizardValues.sourceMode === "existingProject" ? "projectPath" : "sourcePath", event.currentTarget.value)}
+                    oninput={(event) => setWizardValue(wizardValues.sourceMode === "existingProject" ? "projectPath" : "sourcePath", event.currentTarget.value)}
                     placeholder={wizardValues.sourceMode === "github" ? "https://github.com/owner/repository" : "Choose a folder"}
                     required
                   />
                   {#if wizardValues.sourceMode !== "github"}
-                    <button class="secondary" on:click={wizardValues.sourceMode === "existingProject" ? selectLocalFolder : selectSourceFolder}><Icon name="folder" size={15} /> Browse</button>
+                    <button class="secondary" onclick={wizardValues.sourceMode === "existingProject" ? selectLocalFolder : selectSourceFolder}><Icon name="folder" size={15} /> Browse</button>
                   {/if}
                 </div>
               </label>
@@ -3089,11 +3077,11 @@
                   <div class="input-action">
                     <input
                       value={String(wizardValues.projectPath ?? "")}
-                      on:input={(event) => setWizardValue("projectPath", event.currentTarget.value)}
+                      oninput={(event) => setWizardValue("projectPath", event.currentTarget.value)}
                       placeholder="Choose an empty destination folder"
                       required
                     />
-                    <button class="secondary" on:click={selectLocalFolder}><Icon name="folder" size={15} /> Browse</button>
+                    <button class="secondary" onclick={selectLocalFolder}><Icon name="folder" size={15} /> Browse</button>
                   </div>
                 </label>
               {/if}
@@ -3103,11 +3091,11 @@
                 <div class="input-action">
                   <input
                     value={String(wizardValues.projectPath ?? "")}
-                    on:input={(event) => setWizardValue("projectPath", event.currentTarget.value)}
+                    oninput={(event) => setWizardValue("projectPath", event.currentTarget.value)}
                     placeholder="Choose an empty destination folder"
                     required
                   />
-                  <button class="secondary" on:click={selectLocalFolder}><Icon name="folder" size={15} /> Browse</button>
+                  <button class="secondary" onclick={selectLocalFolder}><Icon name="folder" size={15} /> Browse</button>
                 </div>
               </label>
             {/if}
@@ -3138,7 +3126,7 @@
                 <input
                   type="checkbox"
                   checked={sourceTrustAccepted}
-                  on:change={(event) => (sourceTrustAccepted = event.currentTarget.checked)}
+                  onchange={(event) => (sourceTrustAccepted = event.currentTarget.checked)}
                 />
                 <span>
                   <strong>I reviewed this source and approve its use</strong>
@@ -3162,18 +3150,18 @@
                 <Icon name="warning" size={18} />
                 <div><strong>Interactive terminal required</strong><p>Finish the guided configuration and permission checks, then prepare the project and open a terminal for interactive prompts.</p></div>
                 {#if wizardValues.sourceMode === "existingProject"}
-                  <button class="secondary" disabled={terminalOpening || interactivePreparing} on:click={openExistingProjectTerminal}><Icon name="terminal" size={14} /> Open external terminal</button>
+                  <button class="secondary" disabled={terminalOpening || interactivePreparing} onclick={openExistingProjectTerminal}><Icon name="terminal" size={14} /> Open external terminal</button>
                 {/if}
               </div>
             {/if}
           {:else if activePage.kind === "prerequisites"}
             <div class="section-toolbar">
               <div><h2>Required for this template</h2><p>Only tools for your current choices are listed. Optional tools and newer available versions do not block continuing. Checks are read-only until you approve an installation.</p></div>
-              <button class="secondary" on:click={checkTools}><Icon name="refresh" size={15} /> Check again</button>
+              <button class="secondary" onclick={checkTools}><Icon name="refresh" size={15} /> Check again</button>
             </div>
             <div class="data-list">
               {#each requiredTools as tool}
-                {@const readiness = toolReadiness(tool, selectedManifest)}
+                {const readiness = $derived(toolReadiness(tool, selectedManifest))}
                 <div class="data-row">
                   <div class={`state-icon ${tool.state}`}>
                     {#if tool.state === "ready"}<Icon name="check" size={16} />{:else}<Icon name="tools" size={16} />{/if}
@@ -3187,16 +3175,16 @@
                   </div>
                   <StatusPill tone={tool.state === "ready" ? "success" : tool.required && tool.state === "missing" ? "warning" : "neutral"} label={!tool.required ? `optional · ${tool.state}` : tool.state} />
                   {#if tool.updateAvailable && tool.installCommand}
-                    <button class="secondary" on:click={() => copyText(tool.installCommand!)}>Copy update preview</button>
+                    <button class="secondary" onclick={() => copyText(tool.installCommand!)}>Copy update preview</button>
                   {:else if tool.state !== "ready"}
                     {#if tool.canInstall}
-                      <button class="secondary" on:click={() => requestToolInstall(tool)}>Review install</button>
+                      <button class="secondary" onclick={() => requestToolInstall(tool)}>Review install</button>
                     {:else}
-                      <button class="secondary" disabled={!tool.documentationUrl} on:click={() => openProjectUrl(tool.documentationUrl)}>View instructions</button>
+                      <button class="secondary" disabled={!tool.documentationUrl} onclick={() => openProjectUrl(tool.documentationUrl)}>View instructions</button>
                     {/if}
                   {/if}
                   {#if tool.installCommand && !tool.updateAvailable}
-                    <button class="icon-button" title="Copy install command" on:click={() => copyText(tool.installCommand!)}><Icon name="copy" size={15} /></button>
+                    <button class="icon-button" title="Copy install command" onclick={() => copyText(tool.installCommand!)}><Icon name="copy" size={15} /></button>
                   {/if}
                 </div>
               {/each}
@@ -3206,19 +3194,19 @@
               <section class="card" aria-label="Owned Graph session">
                 <h3>Graph session identity</h3>
                 <p>Sign-in and registered Graph reads share one owned PowerShell process. Separate template hooks cannot use this evidence.</p>
-                <label>Expected Graph account<input value={graphExpectedAccount} on:input={(event) => { graphExpectedAccount = event.currentTarget.value; invalidateGraphSession(); }} autocomplete="off" /></label>
-                <label>Application client ID<input value={graphExpectedClientId} on:input={(event) => { graphExpectedClientId = event.currentTarget.value; invalidateGraphSession(); }} autocomplete="off" /></label>
-                <label>Graph tenant ID<input value={String(wizardValues.tenantId ?? "")} on:input={(event) => setWizardValue("tenantId", event.currentTarget.value)} autocomplete="off" /></label>
-                <button class="secondary" disabled={graphSessionOpening} on:click={invalidateGraphSession}>Dispose Graph session</button>
-                {#if graphSessionOpening}<button class="secondary" on:click={invalidateGraphSession}>Cancel Graph sign-in</button>{/if}
+                <label>Expected Graph account<input value={graphExpectedAccount} oninput={(event) => { graphExpectedAccount = event.currentTarget.value; invalidateGraphSession(); }} autocomplete="off" /></label>
+                <label>Application client ID<input value={graphExpectedClientId} oninput={(event) => { graphExpectedClientId = event.currentTarget.value; invalidateGraphSession(); }} autocomplete="off" /></label>
+                <label>Graph tenant ID<input value={String(wizardValues.tenantId ?? "")} oninput={(event) => setWizardValue("tenantId", event.currentTarget.value)} autocomplete="off" /></label>
+                <button class="secondary" disabled={graphSessionOpening} onclick={invalidateGraphSession}>Dispose Graph session</button>
+                {#if graphSessionOpening}<button class="secondary" onclick={invalidateGraphSession}>Cancel Graph sign-in</button>{/if}
               </section>
             {/if}
             <div class="section-toolbar">
               <div><h2>Template connections</h2><p>Each tool keeps its own credentials. A connected operator account still needs a check for the selected tenant and subscription. These checks do not prove permission to grant the deployed identity its roles. Review those grants in configuration.</p></div>
-              <button class="primary" on:click={connectRequired}><Icon name="connections" size={15} /> Connect required</button>
+              <button class="primary" onclick={connectRequired}><Icon name="connections" size={15} /> Connect required</button>
             </div>
             <p>Selected target: tenant <code>{connectionTarget?.tenantId ?? "not selected"}</code> · subscription <code>{connectionTarget?.subscriptionId ?? "not selected"}</code>. Choose the target on Configure environment, then check these accounts again.</p>
-            <button class="secondary compact" on:click={checkConnections}>Check accounts again</button>
+            <button class="secondary compact" onclick={checkConnections}>Check accounts again</button>
             {#if requiredTenantMismatch}
               <div class="callout warning">
                 <Icon name="warning" size={18} />
@@ -3227,8 +3215,8 @@
             {/if}
             <div class="data-list">
               {#each requiredConnections as connection}
-                {@const missingScopes = missingRequestedScopes(connection)}
-                {@const assessment = connectionTargetAssessment(connection, connectionTarget, verifiedConnectionTargetKey === checkedConnectionTargetKey && Boolean(checkedConnectionTargetKey))}
+                {const missingScopes = $derived(missingRequestedScopes(connection))}
+                {const assessment = $derived(connectionTargetAssessment(connection, connectionTarget, verifiedConnectionTargetKey === checkedConnectionTargetKey && Boolean(checkedConnectionTargetKey)))}
                 <div class="data-row connection-row">
                   <div class={`state-icon ${connection.state}`}>
                     <Icon name="connections" size={16} />
@@ -3255,7 +3243,7 @@
                     tone={!connection.required ? "neutral" : assessment.label.startsWith("Verified for ") ? "success" : "warning"}
                     label={connection.required ? assessment.label : "optional"}
                   />
-                  <button class="secondary" on:click={() => connect(connection, connectionTarget ?? undefined)}>
+                  <button class="secondary" onclick={() => connect(connection, connectionTarget ?? undefined)}>
                     {connection.state === "connected" ? (missingScopes.length ? "Update scopes" : "Reconnect") : "Connect"}
                   </button>
                 </div>
@@ -3268,12 +3256,12 @@
                 <button
                   class="secondary"
                   disabled={azureDiscoveryLoading}
-                  on:click={() => {
+                  onclick={() => {
                     manualAzureScope = false;
                     void loadAzureDiscovery(undefined, true);
                   }}
                 ><Icon name="refresh" size={15} /> Refresh</button>
-                <button class="text-button" on:click={toggleManualAzureScope}>
+                <button class="text-button" onclick={toggleManualAzureScope}>
                   {manualAzureScope ? "Use Azure CLI discovery" : "Enter IDs manually"}
                 </button>
               </div>
@@ -3291,29 +3279,29 @@
               <div class="callout warning">
                 <Icon name="warning" size={18} />
                 <div><strong>Selected target does not match</strong><p>Reconnect the required tools to the selected tenant and subscription, or choose their connected target.</p></div>
-                <button class="secondary" on:click={connectRequired}>Reconnect required tools</button>
+                <button class="secondary" onclick={connectRequired}>Reconnect required tools</button>
               </div>
             {/if}
             <div class="form-grid">
               <label class="field">
                 <span>Environment name <em>Required</em></span>
-                <input value={String(wizardValues.environmentName ?? "")} on:input={(e) => setWizardValue("environmentName", e.currentTarget.value)} placeholder="dev" required />
+                <input value={String(wizardValues.environmentName ?? "")} oninput={(e) => setWizardValue("environmentName", e.currentTarget.value)} placeholder="dev" required />
                 <small>Stored by azd under the project’s .azure folder.</small>
               </label>
               {#if manualAzureScope || !azureDiscovery}
                 <label class="field">
                   <span>Tenant</span>
-                  <input value={String(wizardValues.tenantId ?? "")} on:input={(e) => setWizardValue("tenantId", e.currentTarget.value)} placeholder="Tenant ID" />
+                  <input value={String(wizardValues.tenantId ?? "")} oninput={(e) => setWizardValue("tenantId", e.currentTarget.value)} placeholder="Tenant ID" />
                 </label>
                 <label class="field full">
                   <span>Subscription <em>Required</em></span>
-                  <input value={String(wizardValues.subscriptionId ?? "")} on:input={(e) => setWizardValue("subscriptionId", e.currentTarget.value)} placeholder="Subscription ID" required />
+                  <input value={String(wizardValues.subscriptionId ?? "")} oninput={(e) => setWizardValue("subscriptionId", e.currentTarget.value)} placeholder="Subscription ID" required />
                   <small>Manual entry remains available when Azure CLI is not installed or signed in.</small>
                 </label>
               {:else}
                 <label class="field">
                   <span>Tenant</span>
-                  <select value={String(wizardValues.tenantId ?? "")} on:change={(e) => selectAzureTenant(e.currentTarget.value)}>
+                  <select value={String(wizardValues.tenantId ?? "")} onchange={(e) => selectAzureTenant(e.currentTarget.value)}>
                     {#each azureDiscovery.tenants as tenant}
                       <option value={tenant.tenantId}>{tenant.displayName ?? tenant.defaultDomain ?? tenant.tenantId}</option>
                     {/each}
@@ -3321,7 +3309,7 @@
                 </label>
                 <label class="field full">
                   <span>Subscription <em>Required</em></span>
-                  <select value={String(wizardValues.subscriptionId ?? "")} on:change={(e) => selectAzureSubscription(e.currentTarget.value)} required>
+                  <select value={String(wizardValues.subscriptionId ?? "")} onchange={(e) => selectAzureSubscription(e.currentTarget.value)} required>
                     {#each azureDiscovery.subscriptions.filter((subscription) => subscription.tenantId.toLowerCase() === String(wizardValues.tenantId).toLowerCase()) as subscription}
                       <option value={subscription.id}>{subscription.name}{subscription.isDefault ? " (current)" : ""}</option>
                     {/each}
@@ -3331,7 +3319,7 @@
               {/if}
               <label class="field">
                 <span>Azure region <em>Required</em></span>
-                <select value={String(wizardValues.location ?? "")} on:change={(e) => setWizardValue("location", e.currentTarget.value)} required>
+                <select value={String(wizardValues.location ?? "")} onchange={(e) => setWizardValue("location", e.currentTarget.value)} required>
                   {#if !manualAzureScope && azureDiscovery?.locations.length}
                     {#each azureDiscovery.locations as location}
                       <option value={location.name}>{location.regionalDisplayName ?? location.displayName}</option>
@@ -3348,7 +3336,7 @@
               </label>
               <label class="field">
                 <span>Resource group</span>
-                <input list="azure-resource-groups" value={String(wizardValues.resourceGroup ?? "")} on:input={(e) => setWizardValue("resourceGroup", e.currentTarget.value)} placeholder="Created from environment name" />
+                <input list="azure-resource-groups" value={String(wizardValues.resourceGroup ?? "")} oninput={(e) => setWizardValue("resourceGroup", e.currentTarget.value)} placeholder="Created from environment name" />
                 <small>Choose an existing group or enter a new name.</small>
               </label>
             </div>
@@ -3384,7 +3372,7 @@
                         <h3>{profile.title}</h3>
                         <p>{profile.description}</p>
                       </div>
-                      <button class="secondary" on:click={() => applyRecommendationProfile(profile)}>Apply {profile.title}</button>
+                      <button class="secondary" onclick={() => applyRecommendationProfile(profile)}>Apply {profile.title}</button>
                     </article>
                   {/each}
                 </div>
@@ -3397,9 +3385,9 @@
                     value={field.acknowledgementProvider ? wizardAcknowledgements.some((proof) => proof.fieldId === field.id) && wizardValues[field.id] === true : wizardValues[field.id]}
                     acknowledgementAvailable={field.type !== "acknowledgement" || canAcknowledge(selectedEntry.manifest, field.id, wizardValues, providerViews)}
                     providerCount={field.acknowledgementProvider ? providerViews[providerKey(field.acknowledgementProvider)]?.ids.length : undefined}
-                    on:providerRefresh={refreshProviderViews}
+                    onProviderRefresh={refreshProviderViews}
                     lookupTarget={connectionTarget}
-                    on:change={(event) => setWizardValue(field.id, event.detail ?? "")}
+                    onChange={(value) => setWizardValue(field.id, value ?? "")}
                   />
                   {#if field.type === "boolean" && !field.sensitive && !field.condition && !activePage.group.condition}
                     <OptionalFeatureAdvisory {field} enabled={(wizardValues[field.id] ?? field.default) === true}
@@ -3414,21 +3402,21 @@
               </div>
             {/if}
           {:else if activePage.kind === "preflight"}
-            <div class="preflight-hero" class:complete={preflightRan}>
+            <div class={["preflight-hero", { complete: preflightRan }]}>
               <div class="preflight-ring">
                 {#if preflightRan}<Icon name="check" size={34} />{:else}<Icon name="cloud" size={34} />{/if}
               </div>
               <h2>{selectedEntry.id === "pim-application-adoption" ? "Prepare application review" : requiresInteractiveTerminal ? "Prepare for interactive terminal" : preflightRan ? "Preview completed" : "Run checks and template preview"}</h2>
               <p>{selectedEntry.id === "pim-application-adoption" ? "Prepare the local review project, then enable review in its saved environment." : requiresInteractiveTerminal ? "Permission checks remain read-only. Prepare the approved project, then finish its prompts in an external terminal." : preflightRan ? "Manifest, tools, connections, environment inputs, and infrastructure preview completed. Review Output for hook-driven changes." : "Permission checks are read-only. Project initialization and azd preview can execute pinned template hooks that modify local or cloud state."}</p>
               {#if requiresInteractiveTerminal}
-                <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0 || terminalOpening || interactivePreparing || Boolean(activeOperationId) || regionalRetryBlocked} on:click={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
+                <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0 || terminalOpening || interactivePreparing || Boolean(activeOperationId) || regionalRetryBlocked} onclick={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
               {:else}
-                <button class="primary large" on:click={runPreflight} disabled={wizardAcknowledgementIssues.length > 0 || preflightStarting || operationState === "running" || Boolean(activeOperationId)}><Icon name="play" size={16} /> {permissionChecksRunning ? "Checking access…" : selectedEntry.id === "pim-application-adoption" ? "Prepare and open review" : preflightRan ? "Run again" : "Run checks and preview"}</button>
+                <button class="primary large" onclick={runPreflight} disabled={wizardAcknowledgementIssues.length > 0 || preflightStarting || operationState === "running" || Boolean(activeOperationId)}><Icon name="play" size={16} /> {permissionChecksRunning ? "Checking access…" : selectedEntry.id === "pim-application-adoption" ? "Prepare and open review" : preflightRan ? "Run again" : "Run checks and preview"}</button>
               {/if}
             </div>
             <div class="check-grid">
               {#each (requiresInteractiveTerminal ? ["Pinned source revision", "Platform compatibility", "Required tools", "Account alignment", "Environment inputs", "Registered permissions", "Interactive terminal handoff"] : ["Pinned source revision", "Platform compatibility", "Required tools", "Account alignment", "Environment inputs", "Registered permissions", "Infrastructure preview"]) as check}
-                <div class:complete={preflightRan} class="check-item"><Icon name={preflightRan ? "check" : "chevron"} size={15} /><span>{check}</span></div>
+                <div class={["check-item", { complete: preflightRan }]}><Icon name={preflightRan ? "check" : "chevron"} size={15} /><span>{check}</span></div>
               {/each}
             </div>
             {#if permissionCheckResults.length > 0}
@@ -3451,7 +3439,7 @@
           {:else if activePage.kind === "review"}
             <div class="review-grid">
               <section>
-                <div class="review-section-heading"><h3>Project</h3><button class="text-button" aria-label="Edit project source" on:click={() => editReviewSection("source")}>Edit</button></div>
+                <div class="review-section-heading"><h3>Project</h3><button class="text-button" aria-label="Edit project source" onclick={() => editReviewSection("source")}>Edit</button></div>
                 <dl class="summary-list">
                   <div><dt>Template</dt><dd>{selectedEntry.title}</dd></div>
                   <div><dt>Revision</dt><dd><code>{selectedEntry.commit.slice(0, 12)}</code></dd></div>
@@ -3459,7 +3447,7 @@
                 </dl>
               </section>
               <section>
-                <div class="review-section-heading"><h3>Azure environment</h3><button class="text-button" aria-label="Edit Azure environment" on:click={() => editReviewSection("environment")}>Edit</button></div>
+                <div class="review-section-heading"><h3>Azure environment</h3><button class="text-button" aria-label="Edit Azure environment" onclick={() => editReviewSection("environment")}>Edit</button></div>
                 <dl class="summary-list">
                   <div><dt>Name</dt><dd>{wizardValues.environmentName}</dd></div>
                   <div><dt>Region</dt><dd>{wizardValues.location}</dd></div>
@@ -3469,16 +3457,16 @@
                 </dl>
               </section>
               <section>
-                <div class="review-section-heading"><h3>Required connections</h3><button class="text-button" aria-label="Edit required connections" on:click={() => editReviewSection("connections")}>Edit</button></div>
+                <div class="review-section-heading"><h3>Required connections</h3><button class="text-button" aria-label="Edit required connections" onclick={() => editReviewSection("connections")}>Edit</button></div>
                 <dl class="summary-list">
                   {#each requiredConnections.filter((connection) => connection.required) as connection}
-                    {@const assessment = connectionTargetAssessment(connection, connectionTarget, verifiedConnectionTargetKey === checkedConnectionTargetKey && Boolean(checkedConnectionTargetKey))}
+                    {const assessment = $derived(connectionTargetAssessment(connection, connectionTarget, verifiedConnectionTargetKey === checkedConnectionTargetKey && Boolean(checkedConnectionTargetKey)))}
                     <div><dt>{connection.name}</dt><dd>{connection.account ?? "Unknown"} · {assessment.label} · {assessment.action}{#if connection.scopes?.length}<br />Requested scopes: {connection.scopes.join(", ")}{/if}</dd></div>
                   {/each}
                 </dl>
                 <p>Reducing requested scopes does not revoke existing consent. Current access is checked separately.</p>
               </section>
-              <WizardConfigurationReview pages={wizardPlan.pages} values={wizardValues} acknowledgementProofs={wizardAcknowledgements} {providerViews} on:edit={(event) => editReviewSection(event.detail)} />
+              <WizardConfigurationReview pages={wizardPlan.pages} values={wizardValues} acknowledgementProofs={wizardAcknowledgements} {providerViews} onEdit={editReviewSection} />
             </div>
             {#if terminalLaunch?.opened && !terminalLaunch.historical && requiresInteractiveTerminal}
               <section class="regional-attempt" aria-label="Record deployment outcome">
@@ -3486,10 +3474,10 @@
                 <p>The app cannot see what happened in the external terminal. If you ran the deployment and it stopped, record the Azure quota error code below. This only records your observation; it does not retry or change Azure.</p>
                 <label class="field">
                   <span>Azure quota error code or short quota detail, if shown</span>
-                  <input value={terminalFailureEvidence} maxlength="512" autocomplete="off" placeholder="For example: ResourceQuotaExceeded or an Automation Account quota message" on:input={(event) => (terminalFailureEvidence = event.currentTarget.value)} />
+                  <input value={terminalFailureEvidence} maxlength="512" autocomplete="off" placeholder="For example: ResourceQuotaExceeded or an Automation Account quota message" oninput={(event) => (terminalFailureEvidence = event.currentTarget.value)} />
                   <small>Enter an error code or short Azure quota detail. Leave blank when no reliable result was available. Do not paste full terminal output or secrets; only the classification is kept.</small>
                 </label>
-                <button class="secondary" on:click={recordInteractiveDeploymentFailure}>Record stopped attempt</button>
+                <button class="secondary" onclick={recordInteractiveDeploymentFailure}>Record stopped attempt</button>
               </section>
             {/if}
             {#if regionalFailureReport}
@@ -3503,7 +3491,7 @@
                 {/if}
                 {#if regionalRetryBlocked}
                   <p>The failed attempt is for the current subscription and region. The selected solution and configuration remain in this wizard.</p>
-                  <button class="secondary" on:click={openRegionalRecoveryTarget}>Choose a different subscription or region and rerun readiness</button>
+                  <button class="secondary" onclick={openRegionalRecoveryTarget}>Choose a different subscription or region and rerun readiness</button>
                 {:else}
                   <p>This is historical evidence for subscription {regionalFailureReport.subscriptionId || "not recorded"}, {azureLocationLabel(regionalFailureReport.location)}. Current target: subscription {wizardValues.subscriptionId || "not selected"}, {azureLocationLabel(String(wizardValues.location || ""))}. Continue through the readiness pages before creating a new terminal handoff. Readiness does not confirm quota.</p>
                 {/if}
@@ -3516,7 +3504,7 @@
                 <p>Project initialization, preview, and deployment can execute template hooks. Hooks may change local files, Azure resources, or directory objects. A hook that requests input may require the external terminal.</p>
               </div>
               {#if requiresInteractiveTerminal}
-                <button class="secondary" disabled={terminalOpening || interactivePreparing || regionalRetryBlocked} on:click={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={14} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
+                <button class="secondary" disabled={terminalOpening || interactivePreparing || regionalRetryBlocked} onclick={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={14} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
               {/if}
             </div>
             <label class="toggle-line card">
@@ -3531,12 +3519,12 @@
               <h2>{wizardDeploymentState === "succeeded" ? "Deployment complete" : wizardDeploymentState === "failed" ? "Deployment needs attention" : wizardDeploymentState === "cancelled" ? "Deployment cancelled" : wizardDeploymentState === "running" ? "Deploying with azd" : "Ready for azd up"}</h2>
               <p>{wizardDeploymentState === "running" ? "You can continue using the app while the operation runs." : requiresInteractiveTerminal ? "This template needs interactive input that the output-only panel cannot provide yet." : currentWizardDeployment?.error ?? wizardDeploymentEvent?.outcome?.summary ?? "The complete guided deployment runs without CLI prompts."}</p>
               {#if wizardDeploymentState === "running"}
-                <button class="danger" disabled={!currentWizardDeployment?.operationId} on:click={stopWizardDeployment}><Icon name="stop" size={15} /> Cancel deployment</button>
+                <button class="danger" disabled={!currentWizardDeployment?.operationId} onclick={stopWizardDeployment}><Icon name="stop" size={15} /> Cancel deployment</button>
               {:else}
                 {#if requiresInteractiveTerminal}
-                  <button class="primary large" disabled={terminalOpening || interactivePreparing || regionalRetryBlocked} on:click={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
+                  <button class="primary large" disabled={terminalOpening || interactivePreparing || regionalRetryBlocked} onclick={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
                 {:else}
-                  <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0} on:click={() => runDeployment("up")}><Icon name="play" size={16} /> {wizardDeploymentState === "succeeded" ? "Deploy again" : wizardDeploymentEvent?.outcome?.retryable ? "Retry azd up" : "Deploy with azd up"}</button>
+                  <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0} onclick={() => runDeployment("up")}><Icon name="play" size={16} /> {wizardDeploymentState === "succeeded" ? "Deploy again" : wizardDeploymentEvent?.outcome?.retryable ? "Retry azd up" : "Deploy with azd up"}</button>
                 {/if}
               {/if}
             </div>
@@ -3556,7 +3544,7 @@
               <div class="callout warning interactive-hook-warning">
                 <Icon name="terminal" size={18} />
                 <div><strong>Need interactive input?</strong><p>Open a terminal in the materialized project and run the copyable command without <code>--no-prompt</code>.</p></div>
-                <button class="secondary" disabled={terminalOpening || interactivePreparing || !projectPrepared || wizardDeploymentState === "running"} on:click={prepareAndOpenInteractiveTerminal}>Open external terminal</button>
+                <button class="secondary" disabled={terminalOpening || interactivePreparing || !projectPrepared || wizardDeploymentState === "running"} onclick={prepareAndOpenInteractiveTerminal}>Open external terminal</button>
               </div>
             {/if}
             <div class="deployment-progress">
@@ -3573,15 +3561,15 @@
 
         {#if queuedPin}
           <div class="section-toolbar">
-            <button class="secondary" disabled={queueBusy} on:click={() => returnToQueue(false)}>Return to catalog queue</button>
-            <button class="secondary" disabled={queueBusy} on:click={() => returnToQueue(true)}>Mark template done and return</button>
+            <button class="secondary" disabled={queueBusy} onclick={() => returnToQueue(false)}>Return to catalog queue</button>
+            <button class="secondary" disabled={queueBusy} onclick={() => returnToQueue(true)}>Mark template done and return</button>
           </div>
         {/if}
         <footer class="wizard-footer">
-          <button class="secondary" disabled={activeStep === 0} on:click={previousStep}>Back</button>
+          <button class="secondary" disabled={activeStep === 0} onclick={previousStep}>Back</button>
           <p class="wizard-next-guidance" id="wizard-next-guidance" role="status">{stepBlockingReason}</p>
           {#if activeStep < wizardPlan.pages.length - 1}
-            <button class="primary" aria-describedby={stepBlockingReason ? "wizard-next-guidance" : undefined} disabled={!activeStepReady} on:click={nextStep}>Continue <Icon name="chevron" size={15} /></button>
+            <button class="primary" aria-describedby={stepBlockingReason ? "wizard-next-guidance" : undefined} disabled={!activeStepReady} onclick={nextStep}>Continue <Icon name="chevron" size={15} /></button>
           {/if}
         </footer>
       </section>
@@ -3593,9 +3581,9 @@
             <h1>Prepare Azure solutions with clear review boundaries.</h1>
             <p>Choose an included or reviewed snapshot, verify what it needs, connect the right accounts, and follow one guided path to Azure.</p>
             <div class="hero-actions">
-              <button class="primary large" on:click={() => navigate("catalog")}><Icon name="catalog" size={17} /> Browse catalog</button>
-              <button class="secondary large" on:click={() => openLocalProject(false)}><Icon name="folder" size={17} /> Open project</button>
-              <button class="secondary large" on:click={() => navigate("pimPlan")}>Configure PIM pilot</button>
+              <button class="primary large" onclick={() => navigate("catalog")}><Icon name="catalog" size={17} /> Browse catalog</button>
+              <button class="secondary large" onclick={() => openLocalProject(false)}><Icon name="folder" size={17} /> Open project</button>
+              <button class="secondary large" onclick={() => navigate("pimPlan")}>Configure PIM pilot</button>
             </div>
           </div>
           <div class="readiness-card">
@@ -3607,10 +3595,10 @@
           </div>
         </div>
         <div class="page-section">
-          <div class="section-toolbar"><div><h2>Continue working</h2><p>Your recent azd projects and environments.</p></div><button class="text-button" on:click={() => navigate("projects")}>View all <Icon name="chevron" size={14} /></button></div>
+          <div class="section-toolbar"><div><h2>Continue working</h2><p>Your recent azd projects and environments.</p></div><button class="text-button" onclick={() => navigate("projects")}>View all <Icon name="chevron" size={14} /></button></div>
           <div class="project-grid">
             {#each data.projects as project}
-              <button class="project-card" on:click={() => openProjectWorkspace(project)}>
+              <button class="project-card" onclick={() => openProjectWorkspace(project)}>
                 <div class="project-icon"><Icon name="cloud" size={21} /></div>
                 <div>
                   <strong>{project.name}</strong><span>{project.environment} · {project.path}</span><small>{project.lastOperation}</small>
@@ -3627,37 +3615,37 @@
     {:else if activeNav === "pimPlan"}
       {#if queuedPin}
         <div class="section-toolbar">
-          <button class="secondary" on:click={() => returnToQueue(false)}>Return to catalog queue</button>
-          <button class="secondary" on:click={() => returnToQueue(true)}>Mark template done and return</button>
+          <button class="secondary" onclick={() => returnToQueue(false)}>Return to catalog queue</button>
+          <button class="secondary" onclick={() => returnToQueue(true)}>Mark template done and return</button>
         </div>
       {/if}
       <PimPlan
         catalogEntry={data.catalog.entries.find((entry) => entry.id === "pim-pilot" && entry.source === "bundled")}
-        projects={data.projects} on:registered={registeredPilot} on:environment={pilotEnvironment}
+        projects={data.projects} onRegistered={registeredPilot} onEnvironment={pilotEnvironment}
       />
     {:else if activeNav === "catalog"}
       <section class="page">
         <div class="page-header">
           <div><span class="eyebrow">TEMPLATE SOURCES</span><h1>Template catalog</h1><p>Included and reviewed pinned azd templates that can be configured before any code runs.</p></div>
-          <button class="secondary" on:click={() => openCatalogSource()}><Icon name="github" size={16} /> Add source</button>
+          <button class="secondary" onclick={() => openCatalogSource()}><Icon name="github" size={16} /> Add source</button>
         </div>
         {#if catalogQueue.length}
           <section class="workspace-panel" aria-label="Catalog queue">
             <div class="section-toolbar">
               <h2>Catalog queue</h2>
-              <button class="text-button" on:click={() => { catalogQueue = []; sharedWorkspace = { id: "", location: "" }; }}>Clear queue</button>
+              <button class="text-button" onclick={() => { catalogQueue = []; sharedWorkspace = { id: "", location: "" }; }}>Clear queue</button>
             </div>
             <ol>
               {#each catalogQueue as item (item.pin)}
                 <li>
                   {item.title} · <code>{item.commit.slice(0, 7)}</code>
-                  <button class="text-button" aria-label={`Remove ${item.title} from queue`} on:click={() => removeQueuedEntry(item.pin)}>Remove</button>
+                  <button class="text-button" aria-label={`Remove ${item.title} from queue`} onclick={() => removeQueuedEntry(item.pin)}>Remove</button>
                 </li>
               {/each}
             </ol>
             <SharedWorkspacePicker bind:workspace={sharedWorkspace} />
             {#if !queueHead}<p>The first pinned source is no longer in the catalog. Remove it to continue.</p>{/if}
-            <button class="primary" disabled={!queueHead || queueBusy || workspaceErrors.id || workspaceErrors.location} on:click={startQueuedEntry}>Configure next template</button>
+            <button class="primary" disabled={!queueHead || queueBusy || workspaceErrors.id || workspaceErrors.location} onclick={startQueuedEntry}>Configure next template</button>
           </section>
         {/if}
         <div class="catalog-toolbar">
@@ -3691,11 +3679,11 @@
                   </dd></div>
                 </dl>
               </details>
-              <button class="primary full-width" on:click={() => configureCatalogEntry(entry)}>{entry.id === "pim-pilot" && entry.source === "bundled" ? "Configure PIM pilot" : "Configure deployment"} <Icon name="chevron" size={15} /></button>
+              <button class="primary full-width" onclick={() => configureCatalogEntry(entry)}>{entry.id === "pim-pilot" && entry.source === "bundled" ? "Configure PIM pilot" : "Configure deployment"} <Icon name="chevron" size={15} /></button>
               {#if /^[a-f0-9]{40}$/i.test(entry.commit)}
                 <label class="toggle-line">
                   <input type="checkbox" checked={catalogQueue.some((item) => item.pin === catalogPin(entry))}
-                    aria-label={`Queue ${entry.title}`} on:change={() => toggleQueuedEntry(entry)} />
+                    aria-label={`Queue ${entry.title}`} onchange={() => toggleQueuedEntry(entry)} />
                   <span>Add to queue</span>
                 </label>
               {/if}
@@ -3706,9 +3694,9 @@
     {:else if activeNav === "projects"}
       <section class="page">
         {#if selectedProject && isPimProject(selectedProject, selectedProjectTemplate)}
-          <button class="text-button back-link" on:click={closeProjectWorkspace}>‹ All projects</button>
-          {@const nativeProjectEntry = nativePimTemplateAbsent ? data.catalog.entries.find((entry) =>
-            entry.id === selectedProject?.templateId && entry.commit === selectedProject?.revision && entry.source === "bundled") : undefined}
+          <button class="text-button back-link" onclick={closeProjectWorkspace}>‹ All projects</button>
+          {const nativeProjectEntry = $derived(nativePimTemplateAbsent ? data.catalog.entries.find((entry) =>
+            entry.id === selectedProject?.templateId && entry.commit === selectedProject?.revision && entry.source === "bundled") : undefined)}
           <section class="workspace-panel"><h2>Source</h2><p>Supported native PIM engine · https://github.com/nathanmcnulty/azd-pim</p><code>{selectedProject.revision}</code><p>Local project: {selectedProject.path}. Reports and checkpoints remain private in this workspace.</p></section>
           {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
             <ProjectSolutionUpdate projectPath={selectedProject.path} />
@@ -3718,10 +3706,10 @@
             <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
               sourceContractDigest={selectedProjectTemplate.digest} context={[data.connections, applicationOwnershipRefresh]} sessionRevision={reviewSessionRevision} />
           {/if}
-          {#key selectedProject.path}<PimPlan on:graphSessionChanged={reviewSessionChanged} projects={data.projects} {selectedProject} sourceContext={selectedProjectTemplate?.digest} on:registered={registeredPilot} on:environment={pilotEnvironment} />{/key}
+          {#key selectedProject.path}<PimPlan onGraphSessionChanged={reviewSessionChanged} projects={data.projects} {selectedProject} sourceContext={selectedProjectTemplate?.digest} onRegistered={registeredPilot} onEnvironment={pilotEnvironment} />{/key}
         {:else if selectedProject}
           <div class="project-workspace-header">
-            <button class="text-button back-link" on:click={closeProjectWorkspace}>‹ All projects</button>
+            <button class="text-button back-link" onclick={closeProjectWorkspace}>‹ All projects</button>
             <div class="page-header">
               <div>
                 <span class="eyebrow">AZD PROJECT</span>
@@ -3729,9 +3717,9 @@
                 <p>{selectedProject.path}</p>
               </div>
               <div class="project-actions">
-                <button class="secondary" disabled={terminalOpening || Boolean(activeOperationId)} on:click={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Terminal</button>
-                <button class="secondary" on:click={() => runProjectAction("refresh")}><Icon name="refresh" size={15} /> Refresh</button>
-                <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || Boolean(selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} on:click={() => runProjectAction("down")}>Down</button>
+                <button class="secondary" disabled={terminalOpening || Boolean(activeOperationId)} onclick={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Terminal</button>
+                <button class="secondary" onclick={() => runProjectAction("refresh")}><Icon name="refresh" size={15} /> Refresh</button>
+                <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || Boolean(selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} onclick={() => runProjectAction("down")}>Down</button>
               </div>
             </div>
           </div>
@@ -3741,7 +3729,7 @@
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">
             {#each ["overview", "environments", "operations", "resources"] as tab}
-              <button class:active={projectTab === tab} on:click={() => (projectTab = tab as typeof projectTab)}>{tab}</button>
+              <button class={{ active: projectTab === tab }} onclick={() => (projectTab = tab as typeof projectTab)}>{tab}</button>
             {/each}
           </nav>
           {#if projectLoading}
@@ -3755,12 +3743,12 @@
               <section class="workspace-panel">
                 <h2>Source</h2>
                 {#if !selectedProjectTemplate}
-                  <div class="callout warning"><div><strong>Saved template contract needs review</strong><p>Preview, provision, deploy, up, and down are blocked until this registered project has a valid saved reviewed contract. Refresh, history, resources, project files, and Terminal remain available; use Terminal for independent cleanup while you re-review.</p>{#if selectedProject.templateId?.startsWith("external-")}<button class="secondary compact" on:click={() => navigate("settings")}>Review this catalog source</button><button class="secondary compact" disabled={Boolean(activeOperationId) || environmentConfigurationBusy || environmentBusy} on:click={useReviewedProjectContract}>Review and add exact contract</button>{:else}<button class="secondary compact" disabled={Boolean(activeOperationId)} on:click={reviewSelectedProjectSource}>Review current project files</button>{/if}</div></div>
+                  <div class="callout warning"><div><strong>Saved template contract needs review</strong><p>Preview, provision, deploy, up, and down are blocked until this registered project has a valid saved reviewed contract. Refresh, history, resources, project files, and Terminal remain available; use Terminal for independent cleanup while you re-review.</p>{#if selectedProject.templateId?.startsWith("external-")}<button class="secondary compact" onclick={() => navigate("settings")}>Review this catalog source</button><button class="secondary compact" disabled={Boolean(activeOperationId) || environmentConfigurationBusy || environmentBusy} onclick={useReviewedProjectContract}>Review and add exact contract</button>{:else}<button class="secondary compact" disabled={Boolean(activeOperationId)} onclick={reviewSelectedProjectSource}>Review current project files</button>{/if}</div></div>
                 {/if}
                 <dl class="summary-list"><div><dt>Current path</dt><dd><code>{selectedProject.path}</code></dd></div><div><dt>Retained repository</dt><dd>{selectedProjectTemplate?.entry.repository ?? "Saved contract unavailable"}</dd></div><div><dt>Retained revision</dt><dd><code>{selectedProjectTemplate?.entry.commit ?? selectedProject.revision ?? "unavailable"}</code></dd></div>{#if selectedProjectTemplate}<div><dt>Saved contract digest</dt><dd><code>{selectedProjectTemplate.digest}</code><small>Local consistency for the retained reviewed snapshot; not a publisher signature or a hash of current files.</small></dd></div>{/if}<div><dt>Current working tree</dt><dd>Mutable; current files are not compared with the saved contract.</dd></div><div><dt>Last activity</dt><dd>{selectedProject.lastOperation ?? "No recorded operations"}</dd></div></dl>
               </section>
               {#if selectedProjectTemplate?.entry.repository === 'https://github.com/nathanmcnulty/azd-reference' && selectedProjectTemplate.entry.commit === 'abc6e896620990e68360a63dd14efda66a3f75cd' && selectedProjectTemplate.entry.subdirectory === 'examples/deployment-check'}
-                <ProjectVerification project={selectedProject} verificationContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate.digest]} on:finished={verificationFinished} />
+                <ProjectVerification project={selectedProject} verificationContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate.digest]} onFinished={verificationFinished} />
               {/if}
               {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
                 <ProjectApplicationOwnership requiresEnabledContext={Boolean(selectedProjectTemplate.entry.manifest.applicationOwnership.enabledBy)} projectPath={selectedProject.path} environment={selectedProject.environment ?? ""}
@@ -3787,7 +3775,7 @@
                     <div class="project-deployment-progress">
                       <div class="progress-track"><span style={`width: ${activeOperationEvent?.progress ?? 0}%`}></span></div>
                       <div><span>{activeOperationEvent?.message ?? "Starting azd up…"}</span><strong>{activeOperationEvent?.progress ?? 0}%</strong></div>
-                      <button class="danger" on:click={stopOperation}><Icon name="stop" size={14} /> Cancel deployment</button>
+                      <button class="danger" onclick={stopOperation}><Icon name="stop" size={14} /> Cancel deployment</button>
                     </div>
                   {:else if projectDeploymentResult}
                     <div class={`project-deployment-summary ${projectDeploymentResult.event.state}`}>
@@ -3806,7 +3794,7 @@
                     {#if projectDeploymentResult.refreshState === "loading"}
                       <div class="project-state-refresh"><span class="spinner"></span><span>Refreshing service endpoints and Azure resource state from <code>azd show</code>…</span></div>
                     {:else if projectDeploymentResult.refreshState === "failed"}
-                      <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Deployment state could not be refreshed</strong><p>{projectDeploymentResult.refreshError}</p></div><button class="secondary compact" on:click={() => refreshDeploymentResult()}>Retry refresh</button></div>
+                      <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Deployment state could not be refreshed</strong><p>{projectDeploymentResult.refreshError}</p></div><button class="secondary compact" onclick={() => refreshDeploymentResult()}>Retry refresh</button></div>
                     {:else if deploymentServices.length > 0}
                       <div class="deployed-service-grid">
                         {#each deploymentServices as service}
@@ -3815,8 +3803,8 @@
                             {#if service.endpoint}<code>{service.endpoint}</code>{:else}<span>No public endpoint returned</span>{/if}
                             <small>{service.resources.length} Azure resource{service.resources.length === 1 ? "" : "s"}</small>
                             <div>
-                              {#if service.endpoint}<button class="secondary compact" on:click={() => openProjectUrl(service.endpoint)}>Open endpoint</button>{/if}
-                              {#if service.resources[0]}<button class="secondary compact" on:click={() => openProjectUrl(service.resources[0].portalUrl)}>Open in Azure</button>{/if}
+                              {#if service.endpoint}<button class="secondary compact" onclick={() => openProjectUrl(service.endpoint)}>Open endpoint</button>{/if}
+                              {#if service.resources[0]}<button class="secondary compact" onclick={() => openProjectUrl(service.resources[0].portalUrl)}>Open in Azure</button>{/if}
                             </div>
                           </article>
                         {/each}
@@ -3825,10 +3813,10 @@
                       <div class="callout info"><Icon name="cloud" size={17} /><div><strong>No deployed service endpoints were returned</strong><p>The operation result is still recorded. Inspect structured state for infrastructure-only templates or resources without public ingress.</p></div></div>
                     {/if}
                     <div class="project-deployment-actions">
-                      <button class="secondary" on:click={() => (outputOpen = true)}><Icon name="terminal" size={14} /> View output</button>
-                      <button class="secondary" on:click={() => (projectTab = "resources")}><Icon name="cloud" size={14} /> View structured state</button>
+                      <button class="secondary" onclick={() => (outputOpen = true)}><Icon name="terminal" size={14} /> View output</button>
+                      <button class="secondary" onclick={() => (projectTab = "resources")}><Icon name="cloud" size={14} /> View structured state</button>
                       {#if projectDeploymentResult.event.state !== "succeeded" && !projectRequiresInteractiveTerminal}
-                        <button class="primary" disabled={Boolean(activeOperationId) || !projectContractReady || !projectExecutionAccepted || !projectConfigurationReady} on:click={() => runProjectAction("preview")}><Icon name="search" size={14} /> Preview before retry</button>
+                        <button class="primary" disabled={Boolean(activeOperationId) || !projectContractReady || !projectExecutionAccepted || !projectConfigurationReady} onclick={() => runProjectAction("preview")}><Icon name="search" size={14} /> Preview before retry</button>
                       {/if}
                     </div>
                   {/if}
@@ -3840,7 +3828,7 @@
                   <p>The terminal opens in this project with a command for the selected environment. Opening it does not run a deployment. Review the template's instructions before running azd.</p>
                   {#if !selectedProject.environment}<p>Select or create an environment in Environments first.</p>{/if}
                   {#if hasUnsavedProjectEdits}<p>Save or discard your configuration and advanced-variable edits before opening the terminal.</p>{/if}
-                  <button class="primary" disabled={!projectEnvironmentReady || terminalOpening || Boolean(activeOperationId)} on:click={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Open deployment terminal</button>
+                  <button class="primary" disabled={!projectEnvironmentReady || terminalOpening || Boolean(activeOperationId)} onclick={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Open deployment terminal</button>
                 </section>
               {:else}
               <section class="workspace-panel full project-preflight" aria-label="Deployment preflight">
@@ -3853,11 +3841,11 @@
                   {/if}
                 </div>
                 {#if !selectedProject.environment}
-                  <div class="callout info"><Icon name="cloud" size={17} /><div><strong>Choose an environment</strong><p>Select or create an environment before previewing and deploying this project.</p><button class="secondary compact" on:click={() => (projectTab = "environments")}>Manage environments</button></div></div>
+                  <div class="callout info"><Icon name="cloud" size={17} /><div><strong>Choose an environment</strong><p>Select or create an environment before previewing and deploying this project.</p><button class="secondary compact" onclick={() => (projectTab = "environments")}>Manage environments</button></div></div>
                 {:else if environmentConfigurationState === "error"}
-                  <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Configuration unavailable</strong><p>Load the saved environment configuration before previewing or deploying.</p><button class="secondary compact" on:click={() => (projectTab = "environments")}>Review configuration</button></div></div>
+                  <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Configuration unavailable</strong><p>Load the saved environment configuration before previewing or deploying.</p><button class="secondary compact" onclick={() => (projectTab = "environments")}>Review configuration</button></div></div>
                 {:else if hasUnsavedProjectEdits}
-                  <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Save configuration changes</strong><p>Preview and deployment use saved environment values. Save or discard your edits before continuing.</p><button class="secondary compact" on:click={() => (projectTab = "environments")}>Review unsaved changes</button></div></div>
+                  <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Save configuration changes</strong><p>Preview and deployment use saved environment values. Save or discard your edits before continuing.</p><button class="secondary compact" onclick={() => (projectTab = "environments")}>Review unsaved changes</button></div></div>
                 {:else if missingProjectConfiguration.length > 0}
                   <div class="callout warning"><Icon name="warning" size={17} /><div><strong>Configuration required</strong><p>Set {missingProjectConfiguration.map((field) => field.label).join(", ")} before previewing this environment.</p></div></div>
                 {:else if projectPreviewReady && projectPreview?.event.outcome}
@@ -3880,13 +3868,13 @@
                   <button
                     class="secondary"
                     disabled={Boolean(activeOperationId) || !projectContractReady || !projectExecutionAccepted || !projectConfigurationReady}
-                    on:click={() => runProjectAction("preview")}
+                    onclick={() => runProjectAction("preview")}
                   ><Icon name="search" size={15} /> {projectPreviewReady ? "Run preview again" : "Run infrastructure preview"}</button>
                   <button
                     class="primary"
                     disabled={Boolean(activeOperationId) || !projectContractReady || !projectExecutionAccepted || !projectConfigurationReady || !projectPreviewReady}
                     title={!projectPreviewReady ? "Complete a current infrastructure preview first" : undefined}
-                    on:click={() => runProjectAction("up")}
+                    onclick={() => runProjectAction("up")}
                   ><Icon name="play" size={15} /> Deploy with azd up</button>
                 </div>
               </section>
@@ -3895,10 +3883,10 @@
                 <div class="section-toolbar"><div><h2>Lifecycle</h2><p>Run individual azd stages when you do not need the full guided workflow.</p></div></div>
                 <div class="lifecycle-actions">
                   {#if !projectRequiresInteractiveTerminal}
-                  <button disabled={!projectContractReady || !projectExecutionAccepted || !projectConfigurationReady} on:click={() => runProjectAction("provision")}><Icon name="cloud" size={19} /><strong>Provision</strong>{" "}<span>Apply infrastructure changes</span></button>
-                  <button disabled={!projectContractReady || !projectExecutionAccepted || !projectConfigurationReady} on:click={() => runProjectAction("deploy")}><Icon name="play" size={19} /><strong>Deploy</strong>{" "}<span>Deploy all application services</span></button>
+                  <button disabled={!projectContractReady || !projectExecutionAccepted || !projectConfigurationReady} onclick={() => runProjectAction("provision")}><Icon name="cloud" size={19} /><strong>Provision</strong>{" "}<span>Apply infrastructure changes</span></button>
+                  <button disabled={!projectContractReady || !projectExecutionAccepted || !projectConfigurationReady} onclick={() => runProjectAction("deploy")}><Icon name="play" size={19} /><strong>Deploy</strong>{" "}<span>Deploy all application services</span></button>
                   {/if}
-                  <button on:click={() => runProjectAction("refresh")}><Icon name="refresh" size={19} /><strong>Refresh</strong>{" "}<span>Refresh environment state</span></button>
+                  <button onclick={() => runProjectAction("refresh")}><Icon name="refresh" size={19} /><strong>Refresh</strong>{" "}<span>Refresh environment state</span></button>
                 </div>
               </section>
             </div>
@@ -3909,15 +3897,15 @@
               {/if}
               <div class="environment-toolbar">
                 <div><h2>Project environments</h2><p>azd owns the values under <code>.azure</code>; the app only invokes supported environment commands.</p></div>
-                <button class="primary" disabled={environmentBusy || environmentConfigurationBusy} on:click={openEnvironmentEditor}><Icon name="plus" size={15} /> New environment</button>
+                <button class="primary" disabled={environmentBusy || environmentConfigurationBusy} onclick={openEnvironmentEditor}><Icon name="plus" size={15} /> New environment</button>
               </div>
               {#if environmentEditorOpen}
-                <form class="environment-form" on:submit|preventDefault={createEnvironment}>
+                <form class="environment-form" onsubmit={(event) => { event.preventDefault(); void createEnvironment(); }}>
                   <label><span>Environment name</span><input bind:value={environmentName} required maxlength="64" pattern={"[A-Za-z0-9()._-]{1,64}"} placeholder="staging" /></label>
                   <label><span>Subscription ID <small>Optional</small></span><input bind:value={environmentSubscription} placeholder="00000000-0000-0000-0000-000000000000" /></label>
                   <label><span>Azure location <small>Optional</small></span><input bind:value={environmentLocation} placeholder="westus2" /></label>
                   <div class="environment-form-actions">
-                    <button type="button" class="secondary" disabled={environmentBusy || environmentConfigurationBusy} on:click={() => (environmentEditorOpen = false)}>Cancel</button>
+                    <button type="button" class="secondary" disabled={environmentBusy || environmentConfigurationBusy} onclick={() => (environmentEditorOpen = false)}>Cancel</button>
                     <button type="submit" class="primary" disabled={environmentBusy || environmentConfigurationBusy || !environmentName.trim()}>{environmentBusy ? "Creating…" : "Create environment"}</button>
                   </div>
                 </form>
@@ -3936,7 +3924,7 @@
                     {#if environment.isDefault}
                       <span class="current-environment-label">Selected</span>
                     {:else}
-                      <button class="secondary compact" disabled={environmentBusy || environmentConfigurationBusy} aria-label={`Use ${environment.name} environment`} on:click={() => selectEnvironment(environment)}>Use environment</button>
+                      <button class="secondary compact" disabled={environmentBusy || environmentConfigurationBusy} aria-label={`Use ${environment.name} environment`} onclick={() => selectEnvironment(environment)}>Use environment</button>
                     {/if}
                   </div>
                 {/each}
@@ -3958,7 +3946,7 @@
                 {#if !selectedProject.environment && !environmentBusy}
                   <div class="empty-configuration"><strong>No environment selected</strong><span>Choose an existing environment or use New environment above to configure this project.</span></div>
                 {:else if environmentConfigurationState === "error" && !environmentBusy}
-                  <button class="secondary" on:click={() => selectedProject?.environment && loadEnvironmentConfiguration(selectedProject.path, selectedProject.environment, true)}>Retry configuration read</button>
+                  <button class="secondary" onclick={() => selectedProject?.environment && loadEnvironmentConfiguration(selectedProject.path, selectedProject.environment, true)}>Retry configuration read</button>
                 {:else if environmentConfigurationState !== "ready" || environmentBusy}
                   <div class="project-loading"><span class="spinner"></span><span>Reading safe environment metadata…</span></div>
                 {:else}
@@ -3980,9 +3968,9 @@
                           acknowledgementAvailable={field.type !== "acknowledgement" || canAcknowledge(selectedProjectTemplate?.entry.manifest, field.id, projectConfigurationWizardValues, providerViews)}
                           optionsTenantId={String(projectConfigurationWizardValues.tenantId || "")}
                           providerCount={field.acknowledgementProvider ? providerViews[providerKey(field.acknowledgementProvider)]?.ids.length : undefined}
-                          on:providerRefresh={refreshProviderViews}
+                          onProviderRefresh={refreshProviderViews}
                           configuredSensitive={Boolean(projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.sensitive && projectEnvironmentValues.find((value) => value.name === field.environmentVariable)?.isSet)}
-                          on:change={(event) => setProjectConfigurationValue(field, event.detail)}
+                          onChange={(value) => setProjectConfigurationValue(field, value)}
                         />
                       {/each}
                     </div>
@@ -3991,13 +3979,13 @@
                   {/if}
                   {#if selectedProjectTemplate && acknowledgementFields(selectedProjectTemplate.entry.manifest).length > 0}
                     <WizardConfigurationReview pages={calculateWizardPlan(selectedProjectTemplate.entry, projectConfigurationWizardValues, undefined, projectAcknowledgements, providerViews).pages}
-                      values={projectConfigurationWizardValues} acknowledgementProofs={projectAcknowledgements} {providerViews} on:edit={() => (projectTab = "environments")} />
+                      values={projectConfigurationWizardValues} acknowledgementProofs={projectAcknowledgements} {providerViews} onEdit={() => (projectTab = "environments")} />
                   {/if}
                   {#if visibleProjectConfigurationFields.length > 0 || environmentConfigurationDirty.length > 0}
                     <div class="environment-configuration-actions">
                       <span>{environmentConfigurationDirty.length === 0 ? "No unsaved changes" : `${environmentConfigurationDirty.length} unsaved`}</span>
-                      <button class="secondary" disabled={environmentConfigurationBusy || environmentConfigurationDirty.length === 0} on:click={discardEnvironmentConfigurationChanges}>Discard changes</button>
-                      <button class="primary" disabled={environmentConfigurationBusy || (environmentConfigurationDirty.length === 0 && uninitializedAcknowledgementControllers.length === 0)} on:click={saveEnvironmentConfiguration}>{environmentConfigurationBusy ? "Saving…" : "Save configuration"}</button>
+                      <button class="secondary" disabled={environmentConfigurationBusy || environmentConfigurationDirty.length === 0} onclick={discardEnvironmentConfigurationChanges}>Discard changes</button>
+                      <button class="primary" disabled={environmentConfigurationBusy || (environmentConfigurationDirty.length === 0 && uninitializedAcknowledgementControllers.length === 0)} onclick={saveEnvironmentConfiguration}>{environmentConfigurationBusy ? "Saving…" : "Save configuration"}</button>
                     </div>
                   {/if}
                   <div class="raw-environment-editor">
@@ -4007,14 +3995,14 @@
                         {#each projectEnvironmentValues.filter((value) => !value.declared) as value}<code>{value.name}</code>{/each}
                       </div>
                     {/if}
-                    <form on:submit|preventDefault={setRawEnvironmentVariable}>
-                      <label><span>Variable name</span><input bind:value={rawVariableName} on:input={() => (projectPreview = null)} required maxlength="128" pattern="[A-Z][A-Z0-9_]*" placeholder="CUSTOM_SETTING" /></label>
-                      <label><span>New value</span><input bind:value={rawVariableValue} on:input={() => (projectPreview = null)} type="password" required autocomplete="new-password" placeholder="Write-only value" /></label>
+                    <form onsubmit={(event) => { event.preventDefault(); void setRawEnvironmentVariable(); }}>
+                      <label><span>Variable name</span><input bind:value={rawVariableName} oninput={() => (projectPreview = null)} required maxlength="128" pattern="[A-Z][A-Z0-9_]*" placeholder="CUSTOM_SETTING" /></label>
+                      <label><span>New value</span><input bind:value={rawVariableValue} oninput={() => (projectPreview = null)} type="password" required autocomplete="new-password" placeholder="Write-only value" /></label>
                       {#if rawVariableName.trim() === "AZURE_TENANT_ID" && selectedProjectConfigurationFields.some((field) => field.optionsProvider)}
                         <small>Changing the tenant clears saved option selections for this environment.</small>
                       {/if}
                       <button class="secondary" disabled={environmentConfigurationBusy || !rawVariableName.trim() || !rawVariableValue}>Set variable</button>
-                      <button type="button" class="secondary" disabled={environmentConfigurationBusy || (!rawVariableName && !rawVariableValue)} on:click={discardRawVariable}>Discard variable</button>
+                      <button type="button" class="secondary" disabled={environmentConfigurationBusy || (!rawVariableName && !rawVariableValue)} onclick={discardRawVariable}>Discard variable</button>
                     </form>
                   </div>
                 {/if}
@@ -4046,7 +4034,7 @@
                       class="secondary compact"
                       disabled={Boolean(activeOperationId) || (event.kind !== "refresh" && !projectContractReady) || (Boolean(event.environmentBinding) && event.environmentBinding !== "current")}
                       title={event.environmentBinding && event.environmentBinding !== "current" ? "Select the operation's original environment before retrying" : undefined}
-                      on:click={() => retryProjectOperation(event)}
+                      onclick={() => retryProjectOperation(event)}
                     >Retry</button>
                   {/if}
                 </div>
@@ -4056,7 +4044,7 @@
             <section class="resource-state" aria-label="Project resources">
               <div class="section-toolbar">
                 <div><h2>Services and Azure resources</h2><p>Current state returned by <code>azd show --output json</code> for {selectedProject.environment ?? "the active environment"}.</p></div>
-                <button class="secondary" disabled={environmentConfigurationBusy || environmentBusy} on:click={refreshSelectedProject}><Icon name="refresh" size={14} /> Refresh</button>
+                <button class="secondary" disabled={environmentConfigurationBusy || environmentBusy} onclick={refreshSelectedProject}><Icon name="refresh" size={14} /> Refresh</button>
               </div>
               {#if projectState}
                 <div class="resource-summary" aria-label="Resource summary">
@@ -4076,7 +4064,7 @@
                           <span>Public endpoint</span>
                           {#if service.endpoint}
                             <code title={service.endpoint}>{service.endpoint}</code>
-                            <button class="secondary compact" on:click={() => openProjectUrl(service.endpoint)}>Open endpoint</button>
+                            <button class="secondary compact" onclick={() => openProjectUrl(service.endpoint)}>Open endpoint</button>
                           {:else}
                             <p>No public endpoint returned.</p>
                           {/if}
@@ -4089,7 +4077,7 @@
                           {#each service.resources as resource}
                             <div class="azure-resource-row">
                               <div><strong>{resource.name}</strong><span>{resource.type}</span><small>{resource.resourceGroup}</small></div>
-                              <button class="secondary compact" aria-label={`Open ${resource.name} in Azure`} on:click={() => openProjectUrl(resource.portalUrl)}>Open in Azure</button>
+                              <button class="secondary compact" aria-label={`Open ${resource.name} in Azure`} onclick={() => openProjectUrl(resource.portalUrl)}>Open in Azure</button>
                             </div>
                           {/each}
                         </div>
@@ -4109,11 +4097,11 @@
             </section>
           {/if}
         {:else}
-          <div class="page-header"><div><span class="eyebrow">LOCAL WORKSPACES</span><h1>Projects</h1><p>Environments, deployments, and Azure resources managed through azd.</p></div><button class="primary" on:click={() => openLocalProject(false)}><Icon name="folder" size={16} /> Open local project</button></div>
+          <div class="page-header"><div><span class="eyebrow">LOCAL WORKSPACES</span><h1>Projects</h1><p>Environments, deployments, and Azure resources managed through azd.</p></div><button class="primary" onclick={() => openLocalProject(false)}><Icon name="folder" size={16} /> Open local project</button></div>
           <div class="table-card">
             <div class="table-header"><span>Project</span><span>Environment</span><span>Revision</span><span>Last activity</span><span>Status</span></div>
             {#each data.projects as project}
-              <button class="table-row" on:click={() => openProjectWorkspace(project)}>
+              <button class="table-row" onclick={() => openProjectWorkspace(project)}>
                 <span><strong>{project.name}</strong><small>{project.path}</small></span>
                 <span>{project.environment}</span><code>{project.revision}</code><span>{project.lastOperation}</span>
                 <StatusPill tone={project.state === "ready" ? "success" : "warning"} label={project.state === "prepared" ? "Prepared, deployment not observed" : project.state} />
@@ -4124,7 +4112,7 @@
       </section>
     {:else if activeNav === "connections"}
       <section class="page">
-        <div class="page-header"><div><span class="eyebrow">AUTHENTICATION</span><h1>Connections</h1><p>See which Azure tools are connected without sharing or storing their tokens.</p></div><button class="secondary" on:click={checkConnections}><Icon name="refresh" size={15} /> Check all</button></div>
+        <div class="page-header"><div><span class="eyebrow">AUTHENTICATION</span><h1>Connections</h1><p>See which Azure tools are connected without sharing or storing their tokens.</p></div><button class="secondary" onclick={checkConnections}><Icon name="refresh" size={15} /> Check all</button></div>
         <div class="callout info"><Icon name="connections" size={18} /><div><strong>Credentials stay with each tool</strong><p>Sign-in uses the tool’s native broker or system browser flow. This app retains status only.</p></div></div>
         {#if tenantMismatch}<div class="callout warning"><Icon name="warning" size={18} /><div><strong>Tenant mismatch detected</strong><p>Connected tools are using different tenants. Reconnect them before starting a deployment that requires multiple providers.</p></div></div>{/if}
         <div class="connection-grid">
@@ -4133,7 +4121,7 @@
               <div class="row"><h2>{connection.name}</h2><StatusPill tone={connection.state === "connected" ? "success" : connection.state === "expired" ? "warning" : connection.state === "checking" ? "neutral" : "danger"} label={connection.state} /></div>
               <p>{connection.account ?? "No active account detected"}</p>
               <dl><div><dt>Tenant</dt><dd>{connection.tenantId ?? "—"}</dd></div><div><dt>Subscription</dt><dd>{connection.subscriptionName ?? "—"}</dd></div><div><dt>Expires</dt><dd>{connection.expiresOn ? new Date(connection.expiresOn).toLocaleString() : "—"}</dd></div><div><dt>Credential owner</dt><dd>{connection.name}</dd></div>{#if connection.id === "graphPowerShell"}<div><dt>Granted scopes</dt><dd title={connection.grantedScopes?.join(", ")}>{connection.grantedScopes?.length ? connection.grantedScopes.join(", ") : "—"}</dd></div>{/if}</dl>
-              <button class="secondary full-width" on:click={() => connect(connection)}>{connection.state === "connected" ? "Reconnect" : "Connect"}</button>
+              <button class="secondary full-width" onclick={() => connect(connection)}>{connection.state === "connected" ? "Reconnect" : "Connect"}</button>
               {#if connection.id === "azureCli" || connection.id === "azPowerShell"}
                 <VisibleProfiles providerId={connection.id} contextKey={`${connection.account}:${connection.tenantId}:${connection.subscriptionId}:${connection.state}`} />
               {/if}
@@ -4143,7 +4131,7 @@
       </section>
     {:else if activeNav === "tools"}
       <section class="page">
-        <div class="page-header"><div><span class="eyebrow">PREREQUISITES</span><h1>Tools and modules</h1><p>Detect local versions and use vetted per-user installation paths where available.</p></div><button class="secondary" on:click={checkTools}><Icon name="refresh" size={15} /> Check all</button></div>
+        <div class="page-header"><div><span class="eyebrow">PREREQUISITES</span><h1>Tools and modules</h1><p>Detect local versions and use vetted per-user installation paths where available.</p></div><button class="secondary" onclick={checkTools}><Icon name="refresh" size={15} /> Check all</button></div>
         <div class="table-card tool-table">
           {#each data.tools as tool}
             <div class="tool-row">
@@ -4153,9 +4141,9 @@
               <div><small>Required</small><span>{tool.minimumVersion ?? "Any"}</span></div>
               <StatusPill tone={tool.updateAvailable ? "warning" : tool.state === "ready" ? "success" : "warning"} label={tool.updateAvailable ? "update available" : tool.state} />
               {#if tool.updateAvailable && tool.installCommand}
-                <button class="secondary" on:click={() => copyText(tool.installCommand!)}>Copy update preview</button>
+                <button class="secondary" onclick={() => copyText(tool.installCommand!)}>Copy update preview</button>
               {:else if tool.state !== "ready"}
-                {#if tool.canInstall}<button class="secondary" on:click={() => requestToolInstall(tool)}>Review install</button>{:else}<button class="secondary" disabled={!tool.documentationUrl} on:click={() => openProjectUrl(tool.documentationUrl)}>View instructions</button>{/if}
+                {#if tool.canInstall}<button class="secondary" onclick={() => requestToolInstall(tool)}>Review install</button>{:else}<button class="secondary" disabled={!tool.documentationUrl} onclick={() => openProjectUrl(tool.documentationUrl)}>View instructions</button>{/if}
               {/if}
             </div>
           {/each}
@@ -4168,7 +4156,7 @@
           <h2>Appearance</h2>
           <div class="segmented" role="group" aria-label="Color theme">
             {#each ["system", "dark", "light"] as option}
-              <button class:active={theme === option} aria-pressed={theme === option} on:click={() => setTheme(option as typeof theme)}>{option[0].toUpperCase() + option.slice(1)}</button>
+              <button class={{ active: theme === option }} aria-pressed={theme === option} onclick={() => setTheme(option as typeof theme)}>{option[0].toUpperCase() + option.slice(1)}</button>
             {/each}
           </div>
         </div>
@@ -4180,17 +4168,17 @@
               <div><strong>{source.label}</strong><span>{source.url} · {data.catalog.entries.filter((entry) => entry.id.startsWith(`external-${source.id}.`)).length} pinned templates</span></div>
               <div class="catalog-source-actions">
                 {#if source.requiresReview}<StatusPill tone="warning" label="Review required" />{/if}
-                <button class="secondary compact" on:click={() => openCatalogSource(source)}>Review latest</button>
+                <button class="secondary compact" onclick={() => openCatalogSource(source)}>Review latest</button>
                 {#if pendingCatalogRemovalId === source.id}
-                  <button class="secondary compact" on:click={() => (pendingCatalogRemovalId = null)}>Cancel</button>
-                  <button class="danger compact" on:click={() => removeTrustedCatalog(source)}>Confirm remove</button>
+                  <button class="secondary compact" onclick={() => (pendingCatalogRemovalId = null)}>Cancel</button>
+                  <button class="danger compact" onclick={() => removeTrustedCatalog(source)}>Confirm remove</button>
                 {:else}
-                  <button class="danger compact" on:click={() => (pendingCatalogRemovalId = source.id)}>Remove</button>
+                  <button class="danger compact" onclick={() => (pendingCatalogRemovalId = source.id)}>Remove</button>
                 {/if}
               </div>
             </div>
           {/each}
-          <button class="secondary" on:click={() => openCatalogSource()}><Icon name="github" size={15} /> Add HTTPS or GitHub source</button>
+          <button class="secondary" onclick={() => openCatalogSource()}><Icon name="github" size={15} /> Add HTTPS or GitHub source</button>
         </div>
         <div class="settings-group">
           <h2>Privacy</h2>
@@ -4203,10 +4191,10 @@
             <div><strong>Clear saved app state</strong><span>Removes project references, history, drafts, catalog trust, settings, and the app cache. Project folders and CLI credentials remain.</span></div>
             <div class="catalog-source-actions">
               {#if pendingLocalDataClear}
-                <button class="secondary compact" disabled={localDataClearing} on:click={() => (pendingLocalDataClear = false)}>Cancel</button>
-                <button class="danger compact" disabled={localDataClearing || preflightStarting || interactivePreparing || operationState === "running"} on:click={confirmClearLocalData}>{localDataClearing ? "Clearing…" : "Confirm clear"}</button>
+                <button class="secondary compact" disabled={localDataClearing} onclick={() => (pendingLocalDataClear = false)}>Cancel</button>
+                <button class="danger compact" disabled={localDataClearing || preflightStarting || interactivePreparing || operationState === "running"} onclick={confirmClearLocalData}>{localDataClearing ? "Clearing…" : "Confirm clear"}</button>
               {:else}
-                <button class="danger compact" disabled={preflightStarting || interactivePreparing || operationState === "running"} on:click={() => { pendingLocalDataClear = true; localDataClearError = ""; }}>Clear local data</button>
+                <button class="danger compact" disabled={preflightStarting || interactivePreparing || operationState === "running"} onclick={() => { pendingLocalDataClear = true; localDataClearError = ""; }}>Clear local data</button>
               {/if}
             </div>
           </div>
@@ -4235,10 +4223,10 @@
   {/if}
 
   <footer class="statusbar">
-    <button aria-pressed={outputOpen} on:click={toggleOutput}><Icon name="terminal" size={13} /> {operationState === "running" ? "azd running" : "Output"}</button>
+    <button aria-pressed={outputOpen} onclick={toggleOutput}><Icon name="terminal" size={13} /> {operationState === "running" ? "azd running" : "Output"}</button>
     <div class="status-spacer"></div>
-    <button on:click={() => navigate("connections")}><span class={`status-dot ${data.connections.some((c) => c.state === "connected") ? "online" : ""}`}></span>{data.connections.filter((c) => c.state === "connected").length} connected</button>
-    <button on:click={() => navigate("projects")}><Icon name="cloud" size={13} /> {selectedProject?.environment ?? data.projects[0]?.environment ?? "No environment"}</button>
+    <button onclick={() => navigate("connections")}><span class={`status-dot ${data.connections.some((c) => c.state === "connected") ? "online" : ""}`}></span>{data.connections.filter((c) => c.state === "connected").length} connected</button>
+    <button onclick={() => navigate("projects")}><Icon name="cloud" size={13} /> {selectedProject?.environment ?? data.projects[0]?.environment ?? "No environment"}</button>
     <span>{data.platform}</span>
   </footer>
 </div>

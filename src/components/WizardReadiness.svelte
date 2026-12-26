@@ -2,14 +2,27 @@
   import type { ConnectionStatus, ConnectionTarget, TemplateManifest, ToolStatus } from '../lib/types';
   import { connectionTargetAssessment } from '../lib/connections';
   import { toolReadiness } from '../lib/readiness';
-  export let tools: ToolStatus[];
-  export let connections: ConnectionStatus[];
-  export let manifest: TemplateManifest | undefined;
-  export let target: ConnectionTarget | null;
-  export let fresh: boolean;
-  export let interactive: boolean;
-  export let onCheckTools: () => void;
-  export let onCheckAccounts: () => void;
+  interface Props {
+    tools: ToolStatus[];
+    connections: ConnectionStatus[];
+    manifest: TemplateManifest | undefined;
+    target: ConnectionTarget | null;
+    fresh: boolean;
+    interactive: boolean;
+    onCheckTools: () => void;
+    onCheckAccounts: () => void;
+  }
+
+  let {
+    tools,
+    connections,
+    manifest,
+    target,
+    fresh,
+    interactive,
+    onCheckTools,
+    onCheckAccounts
+  }: Props = $props();
 </script>
 
 <details class="readiness" open>
@@ -18,18 +31,18 @@
   <p>Selected target: tenant <code>{target?.tenantId ?? 'not selected'}</code> · subscription <code>{target?.subscriptionId ?? 'not selected'}</code></p>
   <ul>
     {#each tools as tool}
-      {@const readiness = toolReadiness(tool, manifest)}
+      {const readiness = $derived(toolReadiness(tool, manifest))}
       <li><strong>{tool.name}</strong> — {readiness.detected}<br />{readiness.why}<br /><span>Next: {readiness.action}</span></li>
     {/each}
     {#each connections as connection}
-      {@const assessment = connectionTargetAssessment(connection, target, fresh)}
+      {const assessment = $derived(connectionTargetAssessment(connection, target, fresh))}
       <li><strong>{connection.name} account</strong> — {connection.state}; {connection.account ?? 'no account detected'}<br />{connection.reason}<br />Detected tenant: {connection.tenantId ?? 'unknown'} · subscription: {connection.subscriptionId ?? 'unknown'}<br />{#if connection.azureCloud}Provider cloud: {connection.azureCloud}<br />{/if}{connection.required ? assessment.label : 'Optional; does not block continuing'} · Next: {assessment.action}</li>
     {/each}
   </ul>
   {#if interactive}<p><strong>Terminal handoff required.</strong> After approval, prepare the project and finish its prompts in an external terminal. Opening it does not run the command or prove deployment.</p>{/if}
   <div class="actions">
-    {#if tools.length}<button class="text-button" on:click={onCheckTools}>Check tools again</button>{/if}
-    {#if connections.length}<button class="text-button" on:click={onCheckAccounts}>Check accounts again</button>{/if}
+    {#if tools.length}<button class="text-button" onclick={onCheckTools}>Check tools again</button>{/if}
+    {#if connections.length}<button class="text-button" onclick={onCheckAccounts}>Check accounts again</button>{/if}
   </div>
 </details>
 

@@ -1,29 +1,16 @@
 <script lang="ts">
-  import { onDestroy, createEventDispatcher } from 'svelte';
-  const dispatch = createEventDispatcher();
-  export let sourceContext: unknown = null;
-  export let selectedProject: { path: string; environment?: string | null } | null = null;
+  import { onDestroy, untrack } from 'svelte';
   import pimSource from '../../src-tauri/pim-template/source.json';
   import CatalogComponentPins from './CatalogComponentPins.svelte';
-  import type { CatalogEntry } from '../lib/types';
-  export let catalogEntry: CatalogEntry | undefined = undefined;
+  import type { CatalogEntry, ProjectSummary } from '../lib/types';
   const reviewedReadPlanSource = {
     repository: 'https://github.com/nathanmcnulty/azd-pim',
     commit: '48bdbadb6a02c06fb4144e616ed9562b905b36ec'
   };
-  $: reviewedNativeReadPlan = catalogEntry?.id === 'pim-pilot' &&
-    catalogEntry.source === 'bundled' && catalogEntry.trusted === true &&
-    catalogEntry.subdirectory == null &&
-    catalogEntry.repository === reviewedReadPlanSource.repository &&
-    catalogEntry.commit === reviewedReadPlanSource.commit &&
-    pimSource.repository === reviewedReadPlanSource.repository &&
-    pimSource.commit === reviewedReadPlanSource.commit;
   import PimPilot from './PimPilot.svelte';
-  export let projects: { path: string; name: string; templateId?: string | null; environment?: string | null }[] = [];
   const pilotReviewId = crypto.randomUUID();
-  function restorePilot(event: CustomEvent) {
+  function restorePilot(saved: Pick<PimPlanInput, 'account' | 'tenantId' | 'clientId' | 'configuration'>) {
     invalidate();
-    const saved = event.detail;
     account = saved.account; tenantId = saved.tenantId; clientId = saved.clientId;
     privilegedIds = saved.configuration.privilegedRoleIds.join('\n');
     lessPrivilegedIds = saved.configuration.lessPrivilegedRoleIds.join('\n');
@@ -35,15 +22,11 @@
   }
   import PimRolePicker from './PimRolePicker.svelte';
   import { cachedPimRoles, refreshPimRoles, roleChanges, roleIds, selectedRoleProblems, type PimRole, type PimRoleCatalog } from '../lib/pim-roles';
-  let catalog: PimRoleCatalog | null = null;
-  let roleNotice = '';
-  let selectedMetadata: Record<string, PimRole> = {};
-  let priorIdentity = '';
+  let catalog = $state.raw<PimRoleCatalog | null>(null);
+  let roleNotice = $state('');
+  let selectedMetadata = $state.raw<Record<string, PimRole>>({});
+  let priorIdentity = $state('');
   let identityGeneration = 0;
-  $: identity = `${account.trim().toLowerCase()}|${tenantId.trim().toLowerCase()}|${clientId.trim().toLowerCase()}`;
-  $: if (identity !== priorIdentity) void identityChanged(identity);
-  $: roleProblems = catalog ? selectedRoleProblems(catalog, privilegedIds, lessPrivilegedIds) : [];
-  $: metadataChanges = catalog ? roleChanges(selectedMetadata, catalog, [...roleIds(privilegedIds), ...roleIds(lessPrivilegedIds)]) : [];
   async function identityChanged(value: string) {
     priorIdentity = value;
     const generation = ++identityGeneration;
@@ -108,28 +91,47 @@
     } finally { if (current === epoch) busy = ''; }
   }
   import { cancelPimPlan, connectPimPlan, getPimPlanEvidence, reviewPimPlan, runPimPlan, type PimCancellationReceipt, type PimProcessEvidence, type PimPlanArtifact, type PimPlanConfiguration, type PimPlanInput, type PimPlanReview } from '../lib/pim-plan';
+  interface Props {
+    onGraphSessionChanged?: () => void;
+    onRegistered?: (project: ProjectSummary) => void;
+    onEnvironment?: (target: { projectPath: string; environment: string }) => void;
+    sourceContext?: unknown;
+    selectedProject?: { path: string; environment?: string | null } | null;
+    catalogEntry?: CatalogEntry | undefined;
+    projects?: { path: string; name: string; templateId?: string | null; environment?: string | null }[];
+  }
 
-  let account = '';
-  let tenantId = '';
-  let clientId = '';
-  let privilegedIds = '';
-  let lessPrivilegedIds = '';
-  let privilegedProfile: PimPlanConfiguration['privilegedAuthenticationProfile'] = 'mfa';
-  let lessPrivilegedProfile: PimPlanConfiguration['lessPrivilegedAuthenticationProfile'] = 'mfa';
-  let privilegedDevice: PimPlanConfiguration['privilegedDeviceRequirement'] = 'none';
-  let lessPrivilegedDevice: PimPlanConfiguration['lessPrivilegedDeviceRequirement'] = 'none';
-  let previewExistingObjects = false;
-  let review: PimPlanReview | null = null;
+  let {
+    sourceContext = null,
+    selectedProject = null,
+    catalogEntry = undefined,
+    projects = [],
+    onGraphSessionChanged,
+    onRegistered,
+    onEnvironment
+  }: Props = $props();
+
+  let account = $state('');
+  let tenantId = $state('');
+  let clientId = $state('');
+  let privilegedIds = $state('');
+  let lessPrivilegedIds = $state('');
+  let privilegedProfile = $state<PimPlanConfiguration['privilegedAuthenticationProfile']>('mfa');
+  let lessPrivilegedProfile = $state<PimPlanConfiguration['lessPrivilegedAuthenticationProfile']>('mfa');
+  let privilegedDevice = $state<PimPlanConfiguration['privilegedDeviceRequirement']>('none');
+  let lessPrivilegedDevice = $state<PimPlanConfiguration['lessPrivilegedDeviceRequirement']>('none');
+  let previewExistingObjects = $state(false);
+  let review = $state.raw<PimPlanReview | null>(null);
   let reviewedInput: PimPlanInput | null = null;
-  let artifact: PimPlanArtifact | null = null;
-  let evidence: PimProcessEvidence | null = null;
-  let copyStatus = '';
-  let cancellationReceipt: PimCancellationReceipt | null = null;
+  let artifact = $state.raw<PimPlanArtifact | null>(null);
+  let evidence = $state.raw<PimProcessEvidence | null>(null);
+  let copyStatus = $state('');
+  let cancellationReceipt = $state.raw<PimCancellationReceipt | null>(null);
   let explicitCancellationEpoch = -1;
   const pollers = new Set<ReturnType<typeof setInterval>>();
-  let connected = false;
-  let busy = '';
-  let error = '';
+  let connected = $state(false);
+  let busy = $state('');
+  let error = $state('');
   let epoch = 0;
   let pollGeneration = 0;
   let disposal: Promise<void> = Promise.resolve();
@@ -246,7 +248,7 @@
       await disposal;
       if (current !== epoch) return;
       const observed = await connectPimPlan(candidate, selected.binding.requirementsDigest)
-        .finally(() => dispatch('graphSessionChanged'));
+        .finally(() => onGraphSessionChanged?.());
       if (current === epoch) {
         if (!observed.active) throw new Error('The Graph process is no longer active. Review and sign in again.');
         acceptEvidence(observed, selected); connected = true;
@@ -307,6 +309,20 @@
     try { await navigator.clipboard.writeText(JSON.stringify(cancellationReceipt, null, 2)); if (current === epoch) copyStatus = 'Cancellation receipt copied. Keep tenant details private.'; }
     catch { if (current === epoch) copyStatus = 'Copy failed. The session remains closed.'; }
   }
+  let reviewedNativeReadPlan = $derived(catalogEntry?.id === 'pim-pilot' &&
+    catalogEntry.source === 'bundled' && catalogEntry.trusted === true &&
+    catalogEntry.subdirectory == null &&
+    catalogEntry.repository === reviewedReadPlanSource.repository &&
+    catalogEntry.commit === reviewedReadPlanSource.commit &&
+    pimSource.repository === reviewedReadPlanSource.repository &&
+    pimSource.commit === reviewedReadPlanSource.commit);
+  let identity = $derived(`${account.trim().toLowerCase()}|${tenantId.trim().toLowerCase()}|${clientId.trim().toLowerCase()}`);
+  $effect.pre(() => {
+    const current = identity;
+    if (untrack(() => priorIdentity) !== current) untrack(() => { void identityChanged(current); });
+  });
+  let roleProblems = $derived(catalog ? selectedRoleProblems(catalog, privilegedIds, lessPrivilegedIds) : []);
+  let metadataChanges = $derived(catalog ? roleChanges(selectedMetadata, catalog, [...roleIds(privilegedIds), ...roleIds(lessPrivilegedIds)]) : []);
 </script>
 
 <section class="page pim-plan">
@@ -326,7 +342,7 @@
       <p>Live tenant state is unknown.</p>
     </section>
   {/if}
-  <div class="pim-fields" on:input={invalidate} on:change={invalidate}>
+  <div class="pim-fields" oninput={invalidate} onchange={invalidate}>
     <fieldset><legend>Graph identity</legend>
       <label>Account<input type="email" autocomplete="username" bind:value={account} placeholder="you@example.com" /></label>
       <label>Tenant ID<input bind:value={tenantId} spellcheck="false" /></label>
@@ -334,12 +350,12 @@
     </fieldset>
   </div>
   <PimRolePicker {catalog} {privilegedIds} {lessPrivilegedIds} select={selectRole} />
-  <div class="hero-actions"><button class="secondary" disabled={!!busy || !connected} on:click={refreshRoles}>Refresh tenant roles</button></div>
+  <div class="hero-actions"><button class="secondary" disabled={!!busy || !connected} onclick={refreshRoles}>Refresh tenant roles</button></div>
   <p>Role discovery uses the existing owned Graph session and read permissions. Review and sign in with an empty pilot to load roles first, then select roles, configure policy and review again. Configuration changes close the old reviewed session.</p>
   {#if roleNotice}<p role="note">{roleNotice}</p>{/if}
   {#if roleProblems.length}<ul aria-label="Selected role problems">{#each roleProblems as problem}<li>{problem}</li>{/each}</ul>{/if}
-  {#if metadataChanges.length}<ul>{#each metadataChanges as change}<li>{change}</li>{/each}</ul><button class="secondary" on:click={acceptRoleChanges}>Accept current role metadata</button>{/if}
-  <div class="pim-fields" on:input={invalidate} on:change={invalidate}>
+  {#if metadataChanges.length}<ul>{#each metadataChanges as change}<li>{change}</li>{/each}</ul><button class="secondary" onclick={acceptRoleChanges}>Accept current role metadata</button>{/if}
+  <div class="pim-fields" oninput={invalidate} onchange={invalidate}>
     {#each ['privileged', 'lessPrivileged'] as tier}
       <fieldset><legend>{tier === 'privileged' ? 'Privileged roles' : 'Less-privileged roles'}</legend>
         <label>Role definition IDs{#if tier === 'privileged'}<textarea bind:value={privilegedIds} rows="3"></textarea>{:else}<textarea bind:value={lessPrivilegedIds} rows="3"></textarea>{/if}</label>
@@ -353,8 +369,8 @@
       <small>Off by default. Preview can show proposed updates to existing contexts, policies and role-context links. It does not establish ownership, adopt objects or apply changes.</small>
     </fieldset>
   </div>
-  <div class="hero-actions"><button class="secondary" disabled={!!busy} on:click={prepare}>Review configuration</button>
-    {#if busy || connected}<button class="secondary" on:click={cancelExplicitly}>{busy ? 'Cancel' : 'Disconnect and clear plan'}</button>{/if}</div>
+  <div class="hero-actions"><button class="secondary" disabled={!!busy} onclick={prepare}>Review configuration</button>
+    {#if busy || connected}<button class="secondary" onclick={cancelExplicitly}>{busy ? 'Cancel' : 'Disconnect and clear plan'}</button>{/if}</div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if busy}<p role="status">{busy}</p>{/if}
   {#if cancellationReceipt}
@@ -365,7 +381,7 @@
       <p>Review digest: <code>{cancellationReceipt.requirementsDigest}</code></p>
       <p>Process metadata at cancellation processing: {cancellationReceipt.processEvidence.context.pimReadsAttempted} plan dispatch attempts, {cancellationReceipt.processEvidence.context.pimReadsCompleted} validated completions. Worker PID: {cancellationReceipt.processEvidence.processId}.</p>
       <p>This receipt cannot authorize another read. Native request state and dispatch counters do not independently prove that an HTTP transfer was interrupted.</p>
-      <button class="secondary" on:click={copyCancellation}>Copy cancellation receipt</button>
+      <button class="secondary" onclick={copyCancellation}>Copy cancellation receipt</button>
       {#if copyStatus}<p role="status">{copyStatus}</p>{/if}
     </section>
   {/if}
@@ -389,8 +405,8 @@
       {#if review.configuration.previewExistingObjects}<p>Existing objects remain unchanged. Any adoption/update labels in the planner JSON describe proposals only. No ownership or execution approval is granted.</p>{/if}
       <p>Selected pilot: {[...review.configuration.privilegedRoleIds, ...review.configuration.lessPrivilegedRoleIds].map(id => `${catalog?.roles.find(role => role.id === id)?.displayName ?? 'Manual role'} (${id})`).join(', ') || 'No roles selected — connect to discover roles first.'}</p>
       <p>Emergency groups, notifications and session revocation are excluded.</p>
-      <div class="hero-actions"><button class="secondary" disabled={!!busy || connected} on:click={connect}>Approve sign-in</button>
-        <button class="primary" disabled={!!busy || !connected || !roleIds(privilegedIds).length && !roleIds(lessPrivilegedIds).length} on:click={generate}>Generate read-only plan</button></div>
+      <div class="hero-actions"><button class="secondary" disabled={!!busy || connected} onclick={connect}>Approve sign-in</button>
+        <button class="primary" disabled={!!busy || !connected || !roleIds(privilegedIds).length && !roleIds(lessPrivilegedIds).length} onclick={generate}>Generate read-only plan</button></div>
     </section>
   {/if}
   {#if artifact}
@@ -407,7 +423,7 @@
         {#if artifact.previewExistingObjects}<ul>{#each details.conditionalAccessPolicies as policy}<li>{policy.body?.displayName || policy.displayName || 'Conditional Access policy'}{policy.id ? ` (${policy.id})` : ''}: {policy.action === 'adoptAndUpdate' ? 'proposed update — ownership not established' : policy.action}</li>{/each}</ul>{/if}
       {/each}
       <ul>{#each artifact.plan.warnings as warning}<li>{warning}</li>{/each}</ul>
-      <button class="secondary" on:click={copyArtifact}>Copy complete plan JSON</button>
+      <button class="secondary" onclick={copyArtifact}>Copy complete plan JSON</button>
       {#if copyStatus}<p role="status">{copyStatus}</p>{/if}
       <details><summary>Complete plan JSON</summary><pre>{JSON.stringify(artifact, null, 2)}</pre></details>
     </section>
@@ -417,12 +433,12 @@
     <CatalogComponentPins entry={catalogEntry} />
   {/if}
 
-  <PimPilot on:graphSessionChanged={(event) => dispatch('graphSessionChanged', event.detail)} {selectedProject} {sourceContext} on:environment={(event) => dispatch('environment', event.detail)} on:registered={(event) => dispatch('registered', event.detail)} {projects} input={{ reviewId: pilotReviewId, account, tenantId, clientId, configuration: {
+  <PimPilot {onGraphSessionChanged} {selectedProject} {sourceContext} {onEnvironment} {onRegistered} {projects} input={{ reviewId: pilotReviewId, account, tenantId, clientId, configuration: {
     privilegedRoleIds: roleIds(privilegedIds), lessPrivilegedRoleIds: roleIds(lessPrivilegedIds),
     privilegedAuthenticationProfile: privilegedProfile, lessPrivilegedAuthenticationProfile: lessPrivilegedProfile,
     privilegedDeviceRequirement: privilegedDevice, lessPrivilegedDeviceRequirement: lessPrivilegedDevice,
     previewExistingObjects
-  } }} on:restore={restorePilot} />
+  } }} onRestore={restorePilot} />
 </section>
 
 <style>

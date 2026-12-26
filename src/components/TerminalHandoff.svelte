@@ -1,12 +1,23 @@
 <script lang="ts">
   import type { ExternalTerminalLaunch } from '../lib/types';
   import Icon from './Icon.svelte';
-  export let handoff: ExternalTerminalLaunch;
-  export let busy = false;
-  export let canRetry = true;
-  export let onCopy: (text: string) => void;
-  export let onRetry: () => void;
-  export let onDismiss: () => void;
+  interface Props {
+    handoff: ExternalTerminalLaunch;
+    busy?: boolean;
+    canRetry?: boolean;
+    onCopy: (text: string) => void;
+    onRetry: () => void;
+    onDismiss: () => void;
+  }
+
+  let {
+    handoff,
+    busy = false,
+    canRetry = true,
+    onCopy,
+    onRetry,
+    onDismiss
+  }: Props = $props();
 </script>
 
 <section class="terminal-launch-notice" aria-label="Terminal handoff">
@@ -20,10 +31,10 @@
   <p>Use this directory in your terminal. Review the source, account and selected environment before running the command yourself. {canRetry ? 'Retry opens a terminal only; it does not prepare the project again.' : 'To try again, use Open external terminal after reviewing the current project checks.'}</p>
   </div>
   <div class="terminal-launch-actions">
-    <button class="secondary compact" on:click={() => onCopy(handoff.workingDirectory)}>Copy project directory</button>
-    <button class="secondary compact" on:click={() => onCopy(handoff.command)}>Copy command</button>
-    {#if canRetry}<button class="secondary compact" disabled={busy} on:click={onRetry}>Retry terminal handoff</button>{/if}
-    <button class="secondary compact" on:click={onDismiss} aria-label="Dismiss terminal notice">Dismiss</button>
+    <button class="secondary compact" onclick={() => onCopy(handoff.workingDirectory)}>Copy project directory</button>
+    <button class="secondary compact" onclick={() => onCopy(handoff.command)}>Copy command</button>
+    {#if canRetry}<button class="secondary compact" disabled={busy} onclick={onRetry}>Retry terminal handoff</button>{/if}
+    <button class="secondary compact" onclick={onDismiss} aria-label="Dismiss terminal notice">Dismiss</button>
   </div>
 </section>
 

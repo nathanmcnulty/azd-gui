@@ -16,7 +16,7 @@ describe("security group picker", () => {
   it("searches explicitly and requires selection instead of choosing the first match", async () => {
     search.mockResolvedValue({ ...target, groups: [group], hasMore: true });
     const changed = vi.fn();
-    render(SecurityGroupPicker, { props: { target }, events: { change: changed } });
+    render(SecurityGroupPicker, { props: { target, onChange: changed } });
     expect(search).not.toHaveBeenCalled();
     await submit();
     const select = await screen.findByRole("button", { name: /Select Admin group/ });
@@ -24,7 +24,7 @@ describe("security group picker", () => {
     expect(changed).not.toHaveBeenCalled();
     expect(screen.getByText(/More matches are available/)).toBeInTheDocument();
     await fireEvent.click(select);
-    expect(changed.mock.calls[0][0].detail).toBe(group.id);
+    expect(changed.mock.calls[0][0]).toBe(group.id);
   });
 
   it("discards results when the query changes during a search", async () => {
