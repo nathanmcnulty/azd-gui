@@ -296,6 +296,55 @@ describe("desktop experience", () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
+  it.each(["true", "false"])("shows saved-target remediation only for saved review opt-in %s", async enabled => {
+    const { path, snapshot } = await ownershipProjectFixture();
+    const manifest = snapshot.entry.manifest!;
+    manifest.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    const name = "AZD_GUI_PIM_REVIEW_ENABLED";
+    manifest.configuration.groups[0].fields.push({
+      id: "reviewExistingApplication", environmentVariable: name, label: "Request read-only application review",
+      type: "boolean", default: false
+    });
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    const values = vi.spyOn(bridge, "getProjectEnvironmentValues").mockResolvedValue([
+      { name, value: enabled, sensitive: false, declared: true, isSet: true, required: false }
+    ]);
+    const load = vi.spyOn(applicationOwnership, "getProjectApplicationReviewContext")
+      .mockRejectedValue(new Error("private-context-error"));
+    const pending = vi.spyOn(applicationOwnership, "hasPendingApplicationCheckpoint").mockResolvedValue(false);
+    const verify = vi.spyOn(applicationOwnership, "verifyProjectApplication");
+    const adopt = vi.spyOn(applicationOwnership, "adoptProjectApplicationOwnership");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    const { binding } = applicationOwnershipFixture;
+    await waitFor(() => expect(values).toHaveBeenCalledWith(path, binding.environment));
+    await waitFor(() => expect(pending).toHaveBeenCalledWith(path, binding.environment));
+    const region = { name: "Application ownership review" };
+    if (enabled === "true") {
+      const panel = within(await screen.findByRole("region", region));
+      expect(panel.getByRole("status")).toHaveTextContent(/target is unavailable.*save the tenant, subscription, resource group and stable IDs, then reload/i);
+      expect(panel.getByRole("button", { name: "Verify existing application" })).toBeDisabled();
+      expect(panel.getByRole("status")).toBeVisible();
+      expect(document.body.textContent).not.toContain("private-context-error");
+      expect(panel.queryByText("Inspect pending checkpoint")).toBeNull();
+      expect(panel.queryByText("Sign in for application review")).toBeNull();
+      expect(panel.queryByText("Request ownership adoption")).toBeNull();
+      load.mockResolvedValue({ ...binding, resourceGroup: "rg-recovered", sourceContractDigest: snapshot.digest,
+        contextDigest: "c".repeat(64), reviewSignInVerified: false });
+      await fireEvent.click(panel.getByRole("button", { name: "Reload saved application target" }));
+      expect(await panel.findByText("rg-recovered")).toBeVisible();
+      expect(panel.queryByText(/target is unavailable/)).toBeNull();
+      expect(panel.getByRole("button", { name: "Verify existing application" })).toBeDisabled();
+    } else {
+      expect(screen.queryByRole("region", region)).toBeNull();
+      expect(screen.queryByText("Reload saved application target")).toBeNull();
+    }
+    expect(document.body.textContent).not.toContain("private-context-error");
+    expect(verify).not.toHaveBeenCalled();
+    expect(adopt).not.toHaveBeenCalled();
+  });
+
   it.each(["generic", "PIM"])("keeps disabled review hidden on the %s route", async (route) => {
     const { snapshot } = await ownershipProjectFixture();
     snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";

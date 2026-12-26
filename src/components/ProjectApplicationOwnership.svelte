@@ -14,6 +14,7 @@
   export let sourceContractDigest: string;
   export let context: unknown;
   export let requiresEnabledContext = false;
+  export let savedReviewEnabled = false;
   export let inputsSaved = true;
   export let sessionRevision = 0;
 
@@ -334,7 +335,7 @@
   onDestroy(() => { generation += 1; });
 </script>
 
-{#if !requiresEnabledContext || target || recoveryPending}
+{#if !requiresEnabledContext || target || recoveryPending || (savedReviewEnabled && inputsSaved && environment)}
 <section class="workspace-panel full" aria-label="Application ownership review">
   <h2>Review an existing application registration</h2>
   {#if target}

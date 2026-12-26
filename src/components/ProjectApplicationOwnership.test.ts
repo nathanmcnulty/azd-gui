@@ -232,6 +232,74 @@ it.each([false, true])("requests adoption only after a separate click and handle
   expect(adoptionButton()).toBeNull();
 });
 
+it.each([
+  ["declined", "The native adoption decision was declined. Verify again to start a new review."],
+  ["failedBeforeCommit", "Application ownership could not be recorded. Verify the target again."],
+  ["commitUncertain", "The checkpoint outcome is uncertain. Inspect the saved checkpoint before any new adoption attempt."]
+] as const)("consumes the held review after the adoption button returns %s", async (outcome, message) => {
+  const selected = { ...target, contextDigest: "d".repeat(64), reviewSignInVerified: true };
+  const selectedRequest = { ...request, contextDigest: selected.contextDigest };
+  vi.mocked(service.getProjectApplicationReviewContext)
+    .mockResolvedValueOnce({ ...target, reviewSignInVerified: true }).mockResolvedValue(selected);
+  vi.mocked(service.selectProjectApplicationDeployment).mockResolvedValue({ state: "selected", contextDigest: selected.contextDigest });
+  vi.mocked(service.verifyProjectApplication).mockResolvedValue(verified);
+  vi.mocked(service.confirmProjectApplicationReview).mockResolvedValue(receipt);
+  const adopt = vi.mocked(service.adoptProjectApplicationOwnership).mockResolvedValue({ outcome });
+  const inspect = vi.mocked(service.inspectPendingApplicationCheckpoint).mockResolvedValue({
+    result: "matchesProjection", bytes: 512, checkpointSha256: "a".repeat(64)
+  });
+  const resolve = vi.mocked(service.resolvePendingApplicationCheckpoint).mockResolvedValue("matchesProjection");
+  const button = (name: string) => screen.queryByRole("button", { name });
+  const expectConsumed = () => {
+    expect(screen.queryByText("Review receipt")).toBeNull();
+    expect(button("Request ownership adoption")).toBeNull();
+    expect(decisionButton()).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText(/Explicit ownership was recorded/)).toBeNull();
+    expect(screen.queryByText("Explicit adoption")).toBeNull();
+    expect(screen.queryByText("Export historical receipt")).toBeNull();
+    expect(adopt).toHaveBeenCalledExactlyOnceWith(selectedRequest, receipt.receiptDigest);
+    expect(service.confirmProjectApplicationReview).toHaveBeenCalledExactlyOnceWith(selectedRequest, verified.verificationDigest);
+    expect(service.verifyProjectApplication).toHaveBeenCalledExactlyOnceWith(selectedRequest);
+    expect(service.selectProjectApplicationDeployment).toHaveBeenCalledExactlyOnceWith(request);
+  };
+
+  render(ProjectApplicationOwnership, { props: { ...props, requiresEnabledContext: true } });
+  await ready();
+  await fireEvent.click(verifyButton());
+  await acknowledge();
+  expect(button("Request ownership adoption")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Record review decision" }));
+  expect(await screen.findByText("Review receipt")).toBeInTheDocument();
+  expect(adopt).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Request ownership adoption" }));
+  expect(await screen.findByText(message)).toBeVisible();
+  expectConsumed();
+  expect(inspect).not.toHaveBeenCalled();
+  expect(resolve).not.toHaveBeenCalled();
+  expect(button("Resolve pending marker")).toBeNull();
+  if (outcome !== "commitUncertain") {
+    expect(verifyButton()).toBeEnabled();
+    expect(button("Inspect pending checkpoint")).toBeNull();
+    return;
+  }
+
+  expect(verifyButton()).toBeDisabled();
+  await fireEvent.click(screen.getByRole("button", { name: "Inspect pending checkpoint" }));
+  expect(await screen.findByText("Checkpoint matches the expected adoption update")).toBeVisible();
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(props.projectPath, props.environment);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(verifyButton()).toBeDisabled();
+  expectConsumed();
+  await fireEvent.click(screen.getByRole("button", { name: "Resolve pending marker" }));
+  expect(await screen.findByText("The pending marker was cleared after native confirmation.")).toBeVisible();
+  expect(resolve).toHaveBeenCalledExactlyOnceWith(props.projectPath, props.environment);
+  expect(button("Inspect pending checkpoint")).toBeNull();
+  expect(button("Resolve pending marker")).toBeNull();
+  expect(verifyButton()).toBeEnabled();
+  expectConsumed();
+});
+
 async function chooseReceipt(contents: string) {
   const file = new File([contents], "receipt.json", { type: "application/json" });
   Object.defineProperty(file, "text", { value: async () => contents });

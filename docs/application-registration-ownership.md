@@ -593,9 +593,25 @@ A verified observation can enable the explicit review decision. Context edits
 clear the view. The native decision consumes the prior verification once
 and checks the current saved context and verified operator. The review receipt
 is session evidence. It has its own `ownershipReviewDecision` kind and carries
-no ownership source. It does not persist or authorize an adoption. Native
-receipt provenance and a separately qualified provider and adoption action
-remain follow-up work.
+no ownership source. It cannot authorize a write on its own.
+
+On an eligible Linux x64 installation, **Request ownership adoption** sends
+the held review receipt digest and selected context to the native host.
+The host checks the saved binding and verified properties, requires a
+separate one-use native confirmation and repeats its checks before the
+pinned worker may write the local PIM checkpoint. Only a verified commit
+produces the recorded historical receipt for explicit adoption. Imported
+receipts remain historical evidence.
+
+The panel consumes the review after each adoption response. A declined
+decision or a failure before commit requires fresh verification. An uncertain
+commit requires inspection and a separate resolution action. Resolution
+updates only the journal and never retries adoption.
+
+When the saved review switch is enabled but the target cannot load, the
+panel offers local guidance and a reload action. The switch alone grants
+no sign-in, verification or adoption authority. A disabled profile stays
+hidden unless there is a pending checkpoint to inspect.
 
 The review receipt hash uses `["application-registration-review-receipt",
 bindingArray, applicationId, verifiedAt, reviewedAt, verificationDigest]`,
