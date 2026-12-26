@@ -200,22 +200,23 @@ fn azd_connection_status(
         // credentials; do not infer a tenant for other or unknown identity types.
         let fresh_probe = probe
             .filter(|probe| probe["status"] == "success")
-            .filter(|probe| {
-                probe["expiresOn"]
-                    .as_str()
-                    .and_then(Timestamp::parse)
-                    .is_some_and(|expires| expires.instant() > now.instant())
-            });
+            .and_then(|probe| probe["expiresOn"].as_str())
+            .and_then(|raw| Some((raw, Timestamp::parse(raw)?)))
+            .filter(|(_, expires)| expires.instant() > now.instant());
         let current_expiration = authenticated
+            .filter(|value| value["type"] == "user")
             .and_then(|value| value["expiresOn"].as_str())
             .and_then(Timestamp::parse)
-            .is_some_and(|expires| expires.instant() > now.instant());
-        if result.state == "connected"
-            && current_expiration
-            && authenticated.is_some_and(|value| value["type"] == "user")
-            && fresh_probe.is_some()
+            .filter(|expires| expires.instant() > now.instant());
+        if let (true, Some(current), Some((raw, expires))) =
+            (result.state == "connected", current_expiration, fresh_probe)
         {
             result.tenant_id = Some(target.tenant_id.clone());
+            // Tenant readiness requires both observations. Expose the shorter
+            // deadline so the renderer also retires a previously verified target.
+            if expires.instant() < current.instant() {
+                result.expires_on = Some(raw.into());
+            }
         } else if result.state == "connected" {
             result.detail = Some("The selected tenant has not been verified for this azd credential. Check connections or reconnect with a user account.".into());
         }
@@ -564,6 +565,15 @@ mod tests {
         let result = azd_connection_status(Some(&value), Some(&target), Some(&probe), now);
         assert_eq!(result.tenant_id.as_deref(), Some(target.tenant_id.as_str()));
         assert_eq!(result.account.as_deref(), Some("admin@example.test"));
+        for (probe_expiry, expected) in [
+            ("2026-09-20T17:30:00+05:00", "2026-09-20T17:30:00+05:00"),
+            ("2026-09-20T14:00:00Z", "2026-09-20T13:00:00Z"),
+        ] {
+            let probe = serde_json::json!({"status":"success", "expiresOn":probe_expiry});
+            let result = azd_connection_status(Some(&value), Some(&target), Some(&probe), now);
+            assert_eq!(result.tenant_id.as_deref(), Some(target.tenant_id.as_str()));
+            assert_eq!(result.expires_on.as_deref(), Some(expected));
+        }
         // The CLI returns exit zero even when check-status reports unauthenticated.
         for probe in [
             serde_json::json!({"status":"unauthenticated"}),

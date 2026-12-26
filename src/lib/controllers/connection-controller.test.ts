@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshConnections } from "../bridge";
 import type { ConnectionStatus } from "../types";
 import { verifyConnectionContext } from "./connection-controller";
@@ -20,6 +20,7 @@ const graph: ConnectionStatus = {
 };
 
 beforeEach(() => refresh.mockReset());
+afterEach(() => vi.useRealTimers());
 
 describe("connection verification after explicit reconnect", () => {
   it("stops retrying when a first probe finishes after the context changes", async () => {
@@ -45,6 +46,18 @@ describe("connection verification after explicit reconnect", () => {
     expect(result?.connections.map(connection => connection.state)).toEqual(["unknown", "unknown"]);
     expect(result?.connections.every(connection => connection.grantedScopes?.length === 0)).toBe(true);
     expect(JSON.stringify(result)).not.toContain("private response fixture");
+  });
+
+  it("rejects a probe whose credential expires while the response is pending", async () => {
+    vi.setSystemTime(new Date("2026-12-23T10:00:00Z"));
+    refresh.mockImplementation(async () => {
+      vi.setSystemTime(new Date("2026-12-23T10:00:01Z"));
+      return [{ ...azure, expiresOn: "2026-12-23t05:00:01-05:00" }, graph];
+    });
+
+    const result = await verifyConnectionContext(azure, [azure, graph], target, [0]);
+    expect(result?.connected).toBe(false);
+    expect(result?.connections[0].state).toBe("expired");
   });
 
   it("keeps a successful retry bound to the selected target", async () => {

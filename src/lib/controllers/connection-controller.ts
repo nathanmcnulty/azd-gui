@@ -1,12 +1,12 @@
 import { refreshConnections } from "../bridge";
-import { connectionMeetsRequirements, connectionMeetsTarget } from "../connections";
+import { connectionMeetsRequirements, connectionMeetsTarget, expireConnections } from "../connections";
 import type { ConnectionStatus, ConnectionTarget } from "../types";
 
 export async function refreshConnectionList(
   current: ConnectionStatus[],
   target?: ConnectionTarget
 ): Promise<ConnectionStatus[]> {
-  return refreshConnections(target);
+  return expireConnections(await refreshConnections(target));
 }
 
 export function unverifiedConnections(connections: ConnectionStatus[]): ConnectionStatus[] {
@@ -58,6 +58,8 @@ export function previewConnectedProvider(
       ? {
           ...connection,
           state: "connected",
+          expiresOn: undefined,
+          wrongActiveAccount: undefined,
           account: "preview@example.com",
           tenantId: target?.tenantId ?? "72f988bf-86f1-41af-91ab-2d7cd011db47",
           subscriptionId:
