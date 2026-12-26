@@ -296,6 +296,27 @@ describe("desktop experience", () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
+  it("opens explicit checkpoint inspection even if a legacy ID is missing", async () => {
+    const { path, snapshot } = await ownershipProjectFixture();
+    snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";
+    vi.spyOn(bridge, "getProjectTemplate").mockResolvedValue(snapshot);
+    vi.spyOn(applicationOwnership, "hasPendingApplicationCheckpoint").mockResolvedValue(true);
+    const legacy = vi.spyOn(applicationOwnership, "getProjectLegacyApplicationContext").mockResolvedValue({ state: "incomplete" });
+    const inspect = vi.spyOn(applicationOwnership, "inspectPendingApplicationCheckpoint").mockResolvedValue({
+      result: "unchanged", bytes: 0, checkpointSha256: "a".repeat(64)
+    });
+    const resolve = vi.spyOn(applicationOwnership, "resolvePendingApplicationCheckpoint");
+    render(App);
+    await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /maester/i }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Inspect pending checkpoint" }));
+    expect(await screen.findByText("Original state unchanged")).toBeVisible();
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(path, applicationOwnershipFixture.binding.environment);
+    expect(legacy).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(screen.queryByText("Verify and save")).toBeNull();
+  });
+
   it("opens the private legacy review without invoking ordinary adoption or any automatic verification", async () => {
     const { path, snapshot } = await ownershipProjectFixture();
     snapshot.entry.manifest!.applicationOwnership!.enabledBy = "reviewExistingApplication";

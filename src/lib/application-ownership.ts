@@ -27,7 +27,7 @@ export interface ApplicationReviewRequest {
 }
 
 export type LegacyApplicationContext =
-  | { state: "complete" }
+  | { state: "complete"; target: ApplicationTarget; historicalReceipt: HistoricalApplicationOwnershipReceipt }
   | { state: "incomplete" | "blocked" | "pending" | "unproven" | "unsupported" }
   | { state: "eligible"; target: ApplicationReviewContext; enabled: boolean; available: boolean; explicitReview: boolean };
 

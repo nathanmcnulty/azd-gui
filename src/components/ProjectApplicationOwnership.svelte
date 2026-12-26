@@ -39,6 +39,15 @@
     return bindingKeys.every((key) => binding[key] === target[key]);
   }
 
+  function matchesMigration(record: HistoricalApplicationOwnershipReceipt, saved: ApplicationTarget) {
+    return saved?.environment === environment && saved.sourceContractDigest === sourceContractDigest
+      && !!saved.tenantId && !!saved.objectId && !!saved.expectedApplicationId
+      && record?.kind === "ownershipReceipt" && record.ownershipSource === "verifiedLegacyMigration"
+      && record.binding?.provider === "entra-application-registration" && record.binding.cloud === "AzureCloud"
+      && record.applicationId === saved.expectedApplicationId && matchesTarget(record.binding, saved)
+      && /^[0-9a-f]{64}$/.test(record.receiptDigest);
+  }
+
   let legacy: LegacyApplicationContext | null = null;
   let legacyFinished = false;
   let explicitReview = false;
@@ -47,7 +56,7 @@
     incomplete: "PIM needs both saved legacy IDs, the application object ID and the client ID. Nothing was changed.",
     blocked: "The saved IDs, state location or project cannot be verified. Leave the project unchanged and inspect its configuration.",
     pending: "A previous save needs independent checkpoint inspection. Do not retry.",
-    unproven: "A local PIM checkpoint already exists. Its origin cannot be verified here. It will be left unchanged."
+    unproven: "The local PIM checkpoint and its history could not be verified together. Nothing was changed."
   };
   let lastKey = "";
   let generation = 0;
@@ -98,6 +107,12 @@
     inspection = null;
   }
 
+  function showRecovery() {
+    legacy = null;
+    recoveryPending = true;
+    status = "Inspect the pending application checkpoint to continue. Sign in for review to renew the session if needed.";
+  }
+
   async function loadContext(message?: string) {
     const current = ++generation;
     clearEvidence();
@@ -105,12 +120,31 @@
     busy = true;
     status = "Loading the saved application target.";
     try {
+      if (requiresEnabledContext) {
+        // The native probe excludes migration fences. A matching explicit
+        // recovery must not depend on migration eligibility or writer support.
+        const pending = await hasPendingApplicationCheckpoint(projectPath, environment);
+        if (current !== generation) return;
+        if (pending) {
+          showRecovery();
+          return;
+        }
+      }
       if (requiresEnabledContext && !explicitReview) {
         const local = await getProjectLegacyApplicationContext(projectPath, environment);
         if (current !== generation) return;
         legacy = local;
         if (local) {
-          if (local.state === "complete") return;
+          if (local.state === "complete") {
+            if (!matchesMigration(local.historicalReceipt, local.target)) {
+              legacy = { state: "unproven" };
+              status = legacyMessages.unproven;
+              return;
+            }
+            historical = local.historicalReceipt;
+            status = "Historical receipt verified against the saved target and local checkpoint. It does not grant ownership.";
+            return;
+          }
           if (local.state !== "eligible") {
             status = legacyMessages[local.state];
             return;
@@ -141,10 +175,8 @@
       if (current !== generation) return;
       const pending = requiresEnabledContext && await hasPendingApplicationCheckpoint(projectPath, environment).catch(() => false);
       if (current !== generation) return;
-      recoveryPending = pending;
-      status = pending
-        ? "Inspect the pending application checkpoint to continue. Sign in for review to renew the session if needed."
-        : "The saved application target is unavailable. Save the tenant, subscription, resource group and stable IDs, then reload.";
+      if (pending) showRecovery();
+      else status = "The saved application target is unavailable. Save the tenant, subscription, resource group and stable IDs, then reload.";
     } finally {
       if (current === generation) busy = false;
     }
@@ -183,9 +215,7 @@
       }
       if (next.outcome !== "ownershipRecorded") throw new Error();
       const record = next.historicalReceipt;
-      if (record.kind !== "ownershipReceipt" || record.ownershipSource !== "verifiedLegacyMigration"
-        || record.applicationId !== displayed.expectedApplicationId || !matchesTarget(record.binding, displayed)
-        || record.binding.provider !== "entra-application-registration" || record.binding.cloud !== "AzureCloud") throw new Error();
+      if (!matchesMigration(record, displayed)) throw new Error();
       historical = record;
       status = "Application verified. PIM saved ownership in the local checkpoint.";
     } catch {
@@ -390,8 +420,31 @@
     }
   }
 
-  function exportReceipt() {
-    if (!historical || busy) return;
+  async function exportReceipt() {
+    if (!historical || busy || !inputsSaved) return;
+    if (legacy) {
+      const displayed = historical;
+      const current = ++generation;
+      busy = true;
+      try {
+        const fresh = await getProjectLegacyApplicationContext(projectPath, environment);
+        if (current !== generation) return;
+        if (fresh?.state !== "complete" || !matchesMigration(fresh.historicalReceipt, fresh.target)
+          || !matchesTarget(displayed.binding, fresh.target)
+          || displayed.receiptDigest !== fresh.historicalReceipt.receiptDigest) throw new Error();
+        historical = fresh.historicalReceipt;
+      } catch {
+        if (current === generation) {
+          historical = null;
+          target = null;
+          legacy = { state: "unproven" };
+          status = legacyMessages.unproven;
+        }
+        return;
+      } finally {
+        if (current === generation) busy = false;
+      }
+    }
     const blob = new Blob([JSON.stringify(historical, null, 2) + "\n"], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const download = document.createElement("a");
@@ -406,7 +459,7 @@
   onDestroy(() => { generation += 1; });
 </script>
 
-{#if legacy?.state !== "complete" && (legacy || !requiresEnabledContext || target || recoveryPending || (savedReviewEnabled && inputsSaved && environment))}
+{#if legacy || !requiresEnabledContext || target || recoveryPending || (savedReviewEnabled && inputsSaved && environment)}
 <section class="workspace-panel full" aria-label="Application ownership review">
   <h2>{legacy ? "Saved legacy application" : "Review an existing application registration"}</h2>
   {#if target}
@@ -447,7 +500,17 @@
       {/if}
     {/if}
     {#if historical}
-      <button class="secondary" disabled={busy} on:click={exportReceipt}>Export historical receipt</button>
+      <details>
+        <summary>Historical ownership receipt</summary>
+        <dl class="summary-list columns">
+          <div><dt>Tenant</dt><dd>{historical.binding.tenantId}</dd></div>
+          <div><dt>Object ID</dt><dd>{historical.binding.objectId}</dd></div>
+          <div><dt>Application ID</dt><dd>{historical.applicationId}</dd></div>
+          <div><dt>Recorded ownership source</dt><dd>{ownershipSources[historical.ownershipSource]}</dd></div>
+          <div><dt>Recorded at</dt><dd>{historical.recordedAt}</dd></div>
+        </dl>
+        <button class="secondary" disabled={busy || !inputsSaved} on:click={exportReceipt}>Export historical receipt</button>
+      </details>
     {/if}
   {:else}
   <button class="secondary" disabled={!target || !inputsSaved || busy || recoveryPending || (requiresEnabledContext && target.reviewSignInVerified !== true)} on:click={verify}>Verify existing application</button>

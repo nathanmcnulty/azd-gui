@@ -55,7 +55,7 @@ pub(crate) fn unique(bytes: &[u8]) -> bool {
 }
 
 // A different legacy pair must not escape uncertainty at the same file.
-fn journal(path: &str, env: &str) -> String {
+pub(in crate::application_ownership) fn journal(path: &str, env: &str) -> String {
     digest(json!(["legacy-application-checkpoint", path, env]))
 }
 
@@ -63,6 +63,43 @@ pub(crate) fn pending(db: &Database, path: &str, env: &str) -> AppResult<bool> {
     Ok(db
         .adoption_status(&journal(path, env))?
         .is_some_and(|s| s.before.is_some() || s.projected.is_some()))
+}
+
+// Private wrapper stored in the existing atomic completion transaction.
+// Old bare receipts lack byte-level evidence and cannot be upgraded by observation.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Completion {
+    operation: Uuid,
+    journal: String,
+    checkpoint_sha256: String,
+    projection: String,
+    receipt: String,
+}
+
+fn completed(
+    db: &Database,
+    key: &str,
+    target: &Target,
+    bytes: &[u8],
+) -> Option<HistoricalOwnershipReceipt> {
+    let (operation, document) = db.migration_completion(key).ok()??;
+    let saved: Completion = serde_json::from_str(&document).ok()?;
+    if saved.operation.is_nil()
+        || saved.operation.to_string() != operation
+        || saved.journal != key
+        || saved.checkpoint_sha256 != hash(bytes)
+        || checkpoint::readback(bytes)? != saved.projection
+        || !checkpoint::has_application(bytes, target, "legacyEnvironmentValidated")
+    {
+        return None;
+    }
+    let history = HistoricalOwnershipReceipt::inspect(&saved.receipt, target).ok()?;
+    matches!(
+        history.ownership_source,
+        OwnershipSource::VerifiedLegacyMigration
+    )
+    .then_some(history)
 }
 
 pub(crate) fn context(state: &crate::AppState, path: &str, env: &str) -> AppResult<Value> {
@@ -81,14 +118,33 @@ pub(crate) fn context(state: &crate::AppState, path: &str, env: &str) -> AppResu
         selected.revision.as_deref(),
     )?;
     crate::deployment::validate_environment_name(env)?;
-    let blocked = json!({"state":"blocked"});
+
     if pending(db, path, env)? {
         return Ok(json!({"state":"pending"}));
     }
+    // A migration fence always wins. Otherwise look up the exact ordinary
+    // recovery binding before imposing *any* migration-only prerequisites.
+    if read_target(db, path, env, true).is_ok() {
+        return Ok(Value::Null);
+    }
+    let key = journal(path, env);
+    let has_history = db.adoption_status(&key)?.is_some()
+        || db.latest_application_ownership_receipt(&key)?.is_some();
+    let ineligible = |reason: &str| {
+        if !has_history
+            && registered_target(db, path, env)
+                .and_then(Target::reviewable)
+                .is_ok()
+        {
+            Value::Null
+        } else {
+            json!({"state":reason})
+        }
+    };
     // An unconfigured project has nothing to migrate. Do not follow a
     // replaced registered directory to inspect an unrelated environment.
     let Ok(root) = Root::open(Path::new(path)) else {
-        return Ok(blocked);
+        return Ok(ineligible("blocked"));
     };
     if matches!(
         root.file(&format!(".azure/{env}/.env")),
@@ -98,67 +154,56 @@ pub(crate) fn context(state: &crate::AppState, path: &str, env: &str) -> AppResu
     }
     let Some(saved) = crate::evidence::read_complete_environment_snapshot(Path::new(path), env)
     else {
-        return Ok(blocked);
+        return Ok(ineligible("blocked"));
     };
     let values = &saved.values;
     let present = |name: &str| values.keys().any(|k| k.eq_ignore_ascii_case(name));
     match (present(LEGACY_OBJECT), present(LEGACY_CLIENT)) {
         (false, false) => return Ok(Value::Null),
         (true, true) => {}
-        _ => return Ok(json!({"state":"incomplete"})),
+        _ => return Ok(ineligible("incomplete")),
     }
     let Ok(target) = read_bound_target(db, path, env, false, true) else {
-        return Ok(blocked);
+        return Ok(ineligible("blocked"));
     };
     let Some(project) = Project::acquire(path, env) else {
-        return Ok(blocked);
+        return Ok(ineligible("blocked"));
     };
     let Some(bytes) = project.snapshot(path, env) else {
-        return Ok(blocked);
+        return Ok(ineligible("blocked"));
     };
-    let binding = target.adoption_binding(path);
-    let key = journal(path, env);
-    if target
-        .adoption
-        .as_ref()
-        .is_some_and(|s| s.before.is_some() || s.projected.is_some())
-    {
-        // Keep the original explicit inspection flow reachable.
-        return Ok(Value::Null);
+    if has_history {
+        // Never use an imported receipt or a file alone to establish completion.
+        // Hold both exclusions and recheck the target and bytes before disclosure.
+        let unproven = json!({"state":"unproven"});
+        if target.adoption.is_some()
+            || bytes.is_empty()
+            || project.directories[0].directory().try_lock().is_err()
+        {
+            return Ok(unproven);
+        }
+        let Some(history) = completed(db, &key, &target, &bytes) else {
+            return Ok(unproven);
+        };
+        if read_bound_target(db, path, env, false, true)? != target
+            || project.snapshot(path, env).as_ref() != Some(&bytes)
+        {
+            return Ok(unproven);
+        }
+        return Ok(json!({"state":"complete","target":target,"historicalReceipt":history}));
     }
     if !bytes.is_empty() {
-        // A matching local record without a bound completion remains an
-        // observation only. Never manufacture a historical receipt from it.
-        for (key, source) in [
-            (&key, "legacyEnvironmentValidated"),
-            (&binding, "explicitAdoption"),
-        ] {
-            if db
-                .latest_application_ownership_receipt(key)?
-                .is_some_and(|d| HistoricalOwnershipReceipt::inspect(&d, &target).is_ok())
-                && checkpoint::has_application(&bytes, &target, source)
-            {
-                return if source == "legacyEnvironmentValidated" {
-                    Ok(json!({"state":"complete"}))
-                } else {
-                    Ok(Value::Null)
-                };
-            }
-        }
-        return Ok(json!({"state":"unproven"}));
+        return Ok(ineligible("unproven"));
     }
     if target.adoption.is_some()
-        || db.adoption_status(&key)?.is_some()
-        || db.latest_application_ownership_receipt(&binding)?.is_some()
+        || db
+            .latest_application_ownership_receipt(&target.adoption_binding(path))?
+            .is_some()
     {
-        return Ok(blocked);
+        return Ok(ineligible("blocked"));
     }
     if writer::verified(path).is_none() {
-        // Retain the separate saved explicit-adoption path when configured.
-        if review_profile::enabled(values) == Some(true) && review_profile::ids(values).is_some() {
-            return Ok(Value::Null);
-        }
-        return Ok(json!({"state":"unsupported"}));
+        return Ok(ineligible("unsupported"));
     }
     let revision = state
         .application_reviews
@@ -179,7 +224,7 @@ pub(crate) fn context(state: &crate::AppState, path: &str, env: &str) -> AppResu
     context.context_digest = admission::legacy_digest(path, &context.context_digest, generation);
     context.review_sign_in_verified = Some(generation.is_some());
     if read_bound_target(db, path, env, false, true)? != context.target {
-        return Ok(blocked);
+        return Ok(ineligible("blocked"));
     }
     Ok(
         json!({"state":"eligible","target":context,"enabled":enabled,"available":available(),"explicitReview":enabled && review_profile::ids(values).is_some()}),
@@ -452,7 +497,16 @@ impl<'a> Vacant<'a> {
         ) else {
             return uncertain;
         };
-        let Ok(document) = serde_json::to_string(&history) else {
+        let Ok(receipt_document) = serde_json::to_string(&history) else {
+            return uncertain;
+        };
+        let Ok(document) = serde_json::to_string(&Completion {
+            operation: review.nonce,
+            journal: self.key.clone(),
+            checkpoint_sha256: receipt.state_sha256,
+            projection: projected,
+            receipt: receipt_document,
+        }) else {
             return uncertain;
         };
         if writer::verified(self.path).is_none()

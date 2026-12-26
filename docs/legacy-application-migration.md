@@ -12,6 +12,10 @@ Open the saved, trusted PIM review project and select its existing environment. 
 
 A missing ID, conflicting selection or unavailable evidence stops the operation. An existing checkpoint, including one with only core state, is left untouched. A local file alone cannot prove how it was created. An interrupted save needs independent inspection. Do not retry, remove the file or clear a marker to make the operation available.
 
+If an earlier explicit adoption needs inspection, choose **Inspect pending checkpoint**. That recovery remains available with one matching legacy ID missing. A pending migration has its own fence and cannot be resolved through explicit adoption.
+
+After a completed migration, reopen the same project and choose **Historical ownership receipt** to inspect or export the original receipt. No sign-in or second save is needed. The GUI rechecks the saved target and the exact checkpoint bytes before showing the receipt and again before export. A changed file, an ambiguous record or a receipt from an earlier build that lacks checkpoint evidence cannot be used to reconstruct history.
+
 An administrator may need to update the PIM project separately to an approved version that preserves migrated application records during standalone saves. Updating the GUI alone cannot provide that protection. The GUI never updates the project scripts.
 
 ## Trust and limits
@@ -21,6 +25,8 @@ An administrator may need to update the PIM project separately to an approved ve
 - Before offering confirmation and again afterward, the host verifies the scoped subscription, archived deployment, live workflow identity, independently derived callback hostname and exact Graph application. The existing callback metadata request uses a fixed listCallbackUrl POST. No provider mutation, hooks, grants, new scopes or credential refresh are authorized. ARM outputs do not prove the legacy IDs or checkpoint provenance.
 - One expiring native ticket binds the saved inputs, selection, worker generation and verified result. Only the host can construct the 20-field approved decision and 16-field evidence dictionary. The renderer receives a context digest and cannot supply approval, callbacks, a producer path or evidence. No preview handle crosses processes.
 - The GUI locks the project environment and journals intent under a distinct project and environment binding before releasing authority. The isolated worker validates fresh evidence, locks the project and can only create an absent canonical checkpoint. The GUI checks the returned IDs, legacyEnvironmentValidated source, SHA-256 and complete checkpoint projection before recording a verifiedLegacyMigration historical receipt. Unknown or inconsistent results stay fenced across restart, including after saved IDs change. No automatic retry or explicit-adoption recovery shortcut is provided.
+
+The migration journal and the receipt row must have one matching operation. A private record stores that ID, the project and environment binding, the checkpoint digest and its validated projection alongside the original sanitized receipt in the existing completion transaction. Only the receipt is exported. No raw checkpoint, private journal fields or operator account are exported.
 
 ## Offline qualification
 

@@ -607,7 +607,9 @@ pub(crate) async fn dispatch_case(
         .await
         .is_err());
         assert_eq!(adoption::legacy::attempts(path), 1);
-        assert_eq!(fs::read(checkpoint).unwrap(), bytes);
+        assert_eq!(fs::read(&checkpoint).unwrap(), bytes);
+        reopen_migration(&w, &env, &file, &checkpoint, &bytes, &result);
+        assert_eq!(counts(), (1, 2));
         eprintln!("legacy PIM confirmed once, 2 exact Graph reads, 2 scoped ARM sequences, one isolated invocation, canonical 0600 checkpoint, replay refused");
         return;
     }
@@ -1363,4 +1365,196 @@ fn legacy_private_input_admission_rejects_incomplete_ambiguous_and_existing_stat
     }
     assert_eq!(adoption::legacy::attempts(path), 0);
     assert_eq!(fs::read_to_string(file).unwrap(), env);
+}
+
+#[test]
+fn legacy_classification_preserves_matching_explicit_review_and_recovery() {
+    let (w, file, env) = setup();
+    let state = &w.fixture.state;
+    let path = &w.fixture.project;
+    let db = &state.database;
+    let local = || adoption::legacy::context(state, path, "dev").unwrap();
+    let explicit = || registered_target(db, path, "dev").and_then(Target::reviewable);
+    let partial = format!("{env}{}={OBJECT}\n", review_profile::LEGACY_OBJECT);
+    let both = format!("{partial}{}={APPLICATION}\n", review_profile::LEGACY_CLIENT);
+    for saved in [
+        &partial,
+        &both,
+        &format!("{both}AZD_PIM_STATE_PATH=other\n"),
+    ] {
+        fs::write(&file, saved).unwrap();
+        assert!(explicit().is_ok());
+        assert!(
+            local().is_null(),
+            "migration prerequisites hid ordinary review"
+        );
+    }
+    fs::write(&file, &partial).unwrap();
+    let target = explicit().unwrap();
+    let binding = target.adoption_binding(path);
+    let op = Uuid::new_v4().to_string();
+    let projected = "a".repeat(64);
+    assert!(db
+        .begin_adoption(&binding, None, &op, "absent", &projected)
+        .unwrap());
+    for saved in [
+        &partial,
+        &partial.replace(ENABLED, ""),
+        &format!("{env}{}={APPLICATION}\n", review_profile::LEGACY_CLIENT),
+    ] {
+        fs::write(&file, saved).unwrap();
+        assert!(explicit().is_err());
+        assert_eq!(
+            read_target(db, path, "dev", true)
+                .unwrap()
+                .adoption
+                .unwrap()
+                .operation,
+            op
+        );
+        assert!(local().is_null());
+    }
+    fs::write(
+        &file,
+        format!("{env}{}={OTHER}\n", review_profile::LEGACY_OBJECT),
+    )
+    .unwrap();
+    assert!(read_target(db, path, "dev", true).is_err());
+    assert_eq!(local()["state"], "incomplete");
+    fs::write(
+        &file,
+        format!("{partial}{}={OTHER}\n", review_profile::LEGACY_OBJECT),
+    )
+    .unwrap();
+    assert!(read_target(db, path, "dev", true).is_err());
+    assert_eq!(local()["state"], "blocked");
+    fs::write(&file, &partial).unwrap();
+    let key = adoption::legacy::journal(path, "dev");
+    assert!(db
+        .begin_adoption(
+            &key,
+            None,
+            &Uuid::new_v4().to_string(),
+            "absent",
+            &projected
+        )
+        .unwrap());
+    assert_eq!(local()["state"], "pending");
+    assert!(read_target(db, path, "dev", true).is_err());
+    assert_eq!(db.adoption_status(&binding).unwrap().unwrap().operation, op);
+    assert_eq!(adoption::legacy::attempts(path), 0);
+}
+
+// Start with the exact worker output, then use a new app state and a newly
+// opened database connection. No sign-in, re-enrollment or issuer survives.
+fn reopen_migration(
+    w: &Wizard,
+    env: &str,
+    file: &Path,
+    checkpoint: &Path,
+    bytes: &[u8],
+    result: &Value,
+) {
+    let db_file = w.fixture._root.path().join("test.sqlite");
+    let path = &w.fixture.project;
+    let mut restarted = Wizard::new();
+    let state = &mut restarted.fixture.state;
+    state.database = Arc::new(Database::open(&db_file).unwrap());
+    let local = || adoption::legacy::context(state, path, "dev").unwrap();
+    let loaded = local();
+    assert_eq!(loaded["state"], "complete");
+    assert_eq!(loaded["historicalReceipt"], result["historicalReceipt"]);
+    assert_eq!(loaded["target"]["objectId"], OBJECT);
+    for field in [
+        "checkpoint_sha256",
+        "projection",
+        "journal",
+        "operatorAccount",
+        "projectRoot",
+        "reviewSignInVerified",
+        "contextDigest",
+    ] {
+        assert!(!loaded.to_string().contains(field));
+    }
+    let refused = || {
+        let current = local();
+        assert!(!matches!(
+            current["state"].as_str(),
+            Some("complete" | "eligible")
+        ));
+        assert!(current.get("historicalReceipt").is_none());
+    };
+    let mut whitespace = bytes.to_vec();
+    whitespace.push(b'\n');
+    fs::write(checkpoint, whitespace).unwrap();
+    refused();
+    let mut copy: Value = serde_json::from_slice(bytes).unwrap();
+    copy["tenantId"] = json!(OTHER);
+    fs::write(checkpoint, copy.to_string()).unwrap();
+    refused();
+    fs::remove_file(checkpoint).unwrap();
+    refused();
+    fs::write(checkpoint, bytes).unwrap();
+    fs::set_permissions(checkpoint, fs::Permissions::from_mode(0o600)).unwrap();
+    for saved in [
+        env.replace(OBJECT, OTHER),
+        env.replace("rg-fixture", "rg-other"),
+        format!("{env}{}={APPLICATION}\n", review_profile::LEGACY_CLIENT),
+    ] {
+        fs::write(file, saved).unwrap();
+        refused();
+    }
+    fs::write(file, env).unwrap();
+    assert_eq!(local(), loaded);
+
+    let key = adoption::legacy::journal(path, "dev");
+    let (op, document) = state.database.migration_completion(&key).unwrap().unwrap();
+    let sql = rusqlite::Connection::open(db_file).unwrap();
+    let replace = |value: &str| {
+        assert_eq!(
+            sql.execute(
+                "UPDATE application_ownership_receipts SET document=?1 WHERE binding=?2",
+                [value, key.as_str()]
+            )
+            .unwrap(),
+            1
+        )
+    };
+    // A previously exported public receipt cannot establish exact bytes.
+    replace(&result["historicalReceipt"].to_string());
+    refused();
+    let duplicate = format!(r#"{{"operation":"{op}",{}"#, &document[1..]);
+    replace(&duplicate);
+    refused();
+    replace(&document);
+    let other = Uuid::new_v4().to_string();
+    sql.execute(
+        "INSERT INTO application_ownership_receipts(operation,binding,document) VALUES(?1,?2,?3)",
+        [&other, &key, &document],
+    )
+    .unwrap();
+    refused();
+    sql.execute(
+        "DELETE FROM application_ownership_receipts WHERE operation=?1",
+        [&other],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE application_adoptions SET operation=?1 WHERE binding=?2",
+        [&other, &key],
+    )
+    .unwrap();
+    refused();
+    sql.execute("DELETE FROM application_adoptions WHERE binding=?1", [&key])
+        .unwrap();
+    refused();
+    sql.execute(
+        "DELETE FROM application_ownership_receipts WHERE binding=?1",
+        [&key],
+    )
+    .unwrap();
+    refused();
+    assert_eq!(fs::read(checkpoint).unwrap(), bytes);
+    assert_eq!(adoption::legacy::attempts(path), 1);
+    eprintln!("Reopened exact stored receipt. Byte drift, foreign or missing state, changed inputs, ambiguous history and copied state rejected without another invocation.");
 }
