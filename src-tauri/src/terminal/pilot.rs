@@ -197,7 +197,11 @@ impl PilotTerminalReview {
         );
         let pwsh = resolve_system_executable("pwsh")?;
         let azd = resolve_system_executable("azd")?;
-        let script = self.script(&azd);
+        let az = match self.action {
+            PilotAction::Up => Some(resolve_system_executable("az")?),
+            PilotAction::Down => None,
+        };
+        let script = self.script(&azd, az.as_deref());
         let encoded = STANDARD.encode(
             script
                 .encode_utf16()
@@ -226,7 +230,7 @@ impl PilotTerminalReview {
         })
     }
 
-    fn script(&self, azd: &Path) -> String {
+    fn script(&self, azd: &Path, az: Option<&Path>) -> String {
         let ps_literal = |value: &str| format!("'{}'", value.replace('\'', "''"));
         let scope = self
             .scope
@@ -234,8 +238,10 @@ impl PilotTerminalReview {
             .map(|(key, value)| format!("    {key} = {}", ps_literal(value)))
             .collect::<Vec<_>>()
             .join("\n");
+        let az = az.map_or_else(|| "$null".into(), |path| ps_literal(&shell_path(path)));
+        let (workspace, region) = cli_pilot_workspace_keys(&self.template_id);
         format!(
-            "& {{\n$project = {}\n$environment = {}\n$azd = {}\n$action = {}\n$reviewed = @{{\n{scope}\n}}\n{}\n}}",
+            "& {{\nif ([Console]::IsInputRedirected) {{ throw 'Open an interactive terminal for this pilot.' }}\n$project = {}\n$environment = {}\n$azd = {}\n$az = {az}\n$action = {}\n$reviewed = @{{\n{scope}\n}}\n$workspaceKey = '{workspace}'\n$regionKey = '{region}'\n{}\n}}",
             ps_literal(&shell_path(Path::new(&self.source.source_path))),
             ps_literal(&self.environment), ps_literal(&shell_path(azd)),
             ps_literal(self.action.command()), include_str!("pilot.ps1")

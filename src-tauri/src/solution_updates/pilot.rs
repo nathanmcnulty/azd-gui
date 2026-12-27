@@ -107,7 +107,7 @@ pub(super) fn project_source(
     }
 
     // Historical CLI installs may predate the GUI manifest and have no saved
-    // commit. Only the exact original v1 launch manifests identify them here.
+    // commit. Match the original v1 launch manifests, allowing CRLF line endings.
     // The target helper must still check that their local files accept the patch.
     let path = Path::new(&project.path).join("azure.yaml");
     if !std::fs::symlink_metadata(&path)
@@ -115,7 +115,16 @@ pub(super) fn project_source(
     {
         return Ok(None);
     }
-    let hash = hex::encode(Sha256::digest(std::fs::read(path)?));
+    let manifest = std::fs::read(path)?;
+    let normalized = manifest
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(index, byte)| {
+            (byte != b'\r' || manifest.get(index + 1) != Some(&b'\n')).then_some(byte)
+        })
+        .collect::<Vec<_>>();
+    let hash = hex::encode(Sha256::digest(normalized));
     let (id, revision) = match hash.as_str() {
         "6630471554d43bf311f39d8f5ed3e1891363bda1a1f86d9ae0fa8c3133054589" => (
             "pim-notifications-cli",
@@ -596,6 +605,20 @@ mod tests {
             };
             database.upsert_project(&project).unwrap();
             let source = project_source(&database, &project).unwrap().unwrap();
+            let manifest_path = project_path.join("azure.yaml");
+            let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+            let crlf_manifest = manifest.replace("\r\n", "\n").replace("\n", "\r\n");
+            std::fs::write(&manifest_path, &crlf_manifest).unwrap();
+            let windows_source = project_source(&database, &project).unwrap().unwrap();
+            assert_eq!(windows_source.entry.id, source.entry.id);
+            assert_eq!(windows_source.entry.commit, source.entry.commit);
+            std::fs::write(
+                &manifest_path,
+                format!("{crlf_manifest}# local change\r\n"),
+            )
+            .unwrap();
+            assert!(project_source(&database, &project).unwrap().is_none());
+            std::fs::write(&manifest_path, manifest).unwrap();
             let upgrade = PilotUpgrade {
                 from_tag: "v1.0.0".into(),
                 from_revision: source.entry.commit.clone(),
