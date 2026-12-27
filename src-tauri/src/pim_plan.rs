@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub const SOURCE: &str = "48bdbadb6a02c06fb4144e616ed9562b905b36ec";
-pub const SCOPES: [&str; 3] = [
+pub const SOURCE: &str = "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c";
+pub const SCOPES: [&str; 4] = [
     "AuthenticationContext.Read.All",
     "Policy.Read.All",
     "RoleManagement.Read.Directory",
+    "RoleManagementPolicy.Read.Directory",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -20,7 +21,6 @@ pub struct Input {
     pub review_id: String,
     pub account: String,
     pub tenant_id: String,
-    pub client_id: String,
     pub configuration: Configuration,
 }
 
@@ -124,7 +124,6 @@ impl Input {
         }
         self.account = self.account.trim().to_ascii_lowercase();
         self.tenant_id = self.tenant_id.to_ascii_lowercase();
-        self.client_id = self.client_id.to_ascii_lowercase();
         let configuration = &mut self.configuration;
         if configuration.privileged_role_ids.len() + configuration.less_privileged_role_ids.len()
             > 200
@@ -173,7 +172,7 @@ impl Input {
             requirements_digest: digest,
             account: self.account,
             tenant_id: self.tenant_id,
-            client_id: self.client_id,
+            client_id: crate::graph_session::GRAPH_SDK_CLIENT_ID.into(),
             resource: "https://graph.microsoft.com".into(),
             purpose: Some("pimPlan".into()),
             scopes: SCOPES.iter().map(|s| (*s).into()).collect(),
@@ -205,7 +204,7 @@ mod tests {
     use serde_json::{json, Value};
     fn input() -> Value {
         json!({"reviewId":"99999999-9999-4999-8999-999999999999", "account":"operator@example.test", "tenantId":"11111111-1111-4111-8111-111111111111",
-            "clientId":"22222222-2222-4222-8222-222222222222", "configuration": {
+            "configuration": {
                 "privilegedRoleIds":["33333333-3333-4333-8333-333333333333"], "lessPrivilegedRoleIds":[],
                 "privilegedAuthenticationProfile":"mfa", "lessPrivilegedAuthenticationProfile":"mfa",
                 "privilegedDeviceRequirement":"none", "lessPrivilegedDeviceRequirement":"none"}})
@@ -224,7 +223,6 @@ mod tests {
             ("/reviewId", json!("88888888-8888-4888-8888-888888888888")),
             ("/account", json!("other@example.test")),
             ("/tenantId", json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")),
-            ("/clientId", json!("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")),
             (
                 "/configuration/privilegedRoleIds",
                 json!(["44444444-4444-4444-8444-444444444444"]),

@@ -10,26 +10,44 @@
     icon: IconName;
   }
 
-  export let selectedEntry: CatalogEntry | null;
-  export let wizardPlan: WizardPlan | null;
-  export let activeStep: number;
-  export let navigation: NavItem[];
-  export let activeNav: NavId;
-  export let expanded: boolean;
-  export let connectedConnectionCount: number;
-  export let projectCount: number;
-  export let azdVersion: string;
-  export let appVersion: string;
-  export let onNavigate: (id: NavId) => void;
-  export let onCloseDeployment: () => void;
-  export let onToggle: () => void;
+  interface Props {
+    selectedEntry: CatalogEntry | null;
+    wizardPlan: WizardPlan | null;
+    activeStep: number;
+    navigation: NavItem[];
+    activeNav: NavId;
+    expanded: boolean;
+    connectedConnectionCount: number;
+    projectCount: number;
+    azdVersion: string;
+    appVersion: string;
+    onNavigate: (id: NavId) => void;
+    onCloseDeployment: () => void;
+    onToggle: () => void;
+  }
+
+  let {
+    selectedEntry,
+    wizardPlan,
+    activeStep = $bindable(),
+    navigation,
+    activeNav,
+    expanded,
+    connectedConnectionCount,
+    projectCount,
+    azdVersion,
+    appVersion,
+    onNavigate,
+    onCloseDeployment,
+    onToggle
+  }: Props = $props();
 </script>
 
-<aside class:collapsed={!expanded} class="sidebar">
+<aside class={["sidebar", { collapsed: !expanded }]}>
   {#if selectedEntry && wizardPlan}
     <div class="sidebar-heading">
       <span>DEPLOYMENT</span>
-      <button aria-label="Close deployment" title="Close deployment" on:click={onCloseDeployment}><Icon name="close" size={15} /></button>
+      <button aria-label="Close deployment" title="Close deployment" onclick={onCloseDeployment}><Icon name="close" size={15} /></button>
     </div>
     <div class="wizard-template" title={selectedEntry.title}>
       <div class="template-monogram">{selectedEntry.title.slice(0, 2).toUpperCase()}</div>
@@ -41,10 +59,9 @@
     <nav class="step-list" aria-label="Deployment steps">
       {#each wizardPlan.pages as page, index}
         <button
-          class:active={activeStep === index}
-          class:complete={index < activeStep || page.complete}
+          class={{ active: activeStep === index, complete: index < activeStep || page.complete }}
           disabled={index > activeStep}
-          on:click={() => (activeStep = index)}
+          onclick={() => (activeStep = index)}
           aria-current={activeStep === index ? "step" : undefined}
           aria-label={`${index + 1}. ${page.title}`}
           title={page.title}
@@ -64,11 +81,11 @@
     <nav class="sidebar-nav" aria-label="Primary navigation">
       {#each navigation as item}
         <button
-          class:active={activeNav === item.id}
+          class={{ active: activeNav === item.id }}
           aria-current={activeNav === item.id ? "page" : undefined}
           aria-label={item.id === "connections" ? `${item.label}, ${connectedConnectionCount} connected` : item.id === "projects" ? `${item.label}, ${projectCount} projects` : item.label}
           title={item.label}
-          on:click={() => onNavigate(item.id)}
+          onclick={() => onNavigate(item.id)}
         >
           <Icon name={item.icon} size={22} />
           <span class="nav-label">{item.label}</span>
@@ -92,7 +109,7 @@
       aria-label={expanded ? "Collapse navigation" : "Expand navigation"}
       aria-expanded={expanded}
       title={expanded ? "Collapse navigation" : "Expand navigation"}
-      on:click={onToggle}
+      onclick={onToggle}
     ><Icon name="chevron" size={15} /></button>
   </div>
 </aside>

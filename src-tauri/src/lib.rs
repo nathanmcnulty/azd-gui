@@ -31,6 +31,7 @@ mod redaction;
 mod report_artifacts;
 mod requirements;
 mod security_groups;
+mod solution_updates;
 mod terminal;
 mod timestamp;
 mod tools;
@@ -78,6 +79,7 @@ pub struct AppState {
     tool_install_approvals: tools::ToolInstallApprovals,
     graph_sessions: graph_session::GraphSessions,
     option_views: options_provider::Cache,
+    pilot_upgrade: solution_updates::pilot::Pending,
 }
 
 impl AppState {
@@ -214,6 +216,7 @@ async fn clear_local_app_data(app: AppHandle, state: State<'_, AppState>) -> App
     }
     std::fs::create_dir_all(&state.template_cache)?;
     state.graph_sessions.dispose().await;
+    state.pilot_upgrade.clear()?;
     state.database.clear_local_data()?;
     state
         .inspected_manifests
@@ -251,8 +254,12 @@ fn inspect_local_template(
 async fn inspect_github_template(
     state: State<'_, AppState>,
     url: String,
+    revision: Option<String>,
 ) -> AppResult<TemplateInspection> {
-    let inspection = catalog::inspect_github(&url).await?;
+    let inspection = match revision {
+        Some(revision) => catalog::inspect_github_at_revision(&url, &revision).await?,
+        None => catalog::inspect_github(&url).await?,
+    };
     remember_inspection_manifest(state.inner(), &inspection)?;
     Ok(inspection)
 }
@@ -412,6 +419,13 @@ async fn discover_azure_scope(
 }
 
 #[tauri::command]
+async fn list_log_analytics_workspaces(
+    subscription_id: String,
+) -> AppResult<Vec<azure::AzureWorkspace>> {
+    azure::list_workspaces(&subscription_id).await
+}
+
+#[tauri::command]
 async fn search_security_groups(
     tenant_id: String,
     subscription_id: String,
@@ -445,7 +459,7 @@ fn start_login(
     target: Option<ConnectionTarget>,
 ) -> AppResult<String> {
     if provider_id == "graphPowerShell" {
-        return Err(AppError::Invalid("Graph sign-in requires the owned session adapter with an exact account, tenant, client and requirement snapshot.".into()));
+        return Err(AppError::Invalid("Graph sign-in requires the owned session adapter with an exact account, tenant and requirement snapshot.".into()));
     }
     let spec = connections::login_spec(&provider_id, &scopes, target.as_ref())?;
     spawn_operation(
@@ -889,12 +903,60 @@ async fn cancel_operation(state: State<'_, AppState>, operation_id: String) -> A
 }
 
 #[tauri::command]
-fn open_external_terminal(
+async fn open_external_terminal(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_path: String,
     environment: Option<String>,
+    pilot_action: Option<terminal::PilotAction>,
 ) -> AppResult<terminal::TerminalLaunch> {
-    terminal::open_recorded(&state.database, &project_path, environment.as_deref())
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    let Some(action) = pilot_action else {
+        return terminal::open_recorded(&state.database, &project_path, environment.as_deref());
+    };
+    let environment = environment
+        .as_deref()
+        .ok_or_else(|| AppError::Invalid("Select a saved CLI pilot environment first.".into()))?;
+    if !state.operations.is_idle().await {
+        return Err(AppError::Invalid(
+            "Wait for the current operation to finish.".into(),
+        ));
+    }
+    let reviewed = terminal::PilotTerminalReview::inspect(
+        &state.database,
+        &project_path,
+        environment,
+        action,
+    )?;
+    let label = format!("Launch azd {}", action.command());
+    let approved = app
+        .dialog()
+        .message(reviewed.confirmation())
+        .title(label.clone())
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(label, "Cancel".into()))
+        .blocking_show();
+    if !approved {
+        return Err(AppError::Invalid(
+            "Interactive azd launch cancelled.".into(),
+        ));
+    }
+    let _lock = state.environment_writes.lock().await;
+    let _guard = state.operations.begin_environment_change()?;
+    let current = terminal::PilotTerminalReview::inspect(
+        &state.database,
+        &project_path,
+        environment,
+        action,
+    )?;
+    if current != reviewed {
+        return Err(AppError::Invalid(
+            "Project files or saved Azure scope changed during review. Review the project again."
+                .into(),
+        ));
+    }
+    current.launch(&state.database)
 }
 
 #[tauri::command]
@@ -1420,21 +1482,20 @@ async fn request_graph_session(
     selection: requirements::RequirementSelection,
     expected_digest: String,
     account: String,
-    client_id: String,
 ) -> AppResult<Option<graph_session::GraphBinding>> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let snapshot = selected_requirements(state.inner(), &selection, &expected_digest)?;
-    let binding = graph_session::GraphBinding::from_requirements(&snapshot, account, client_id)?;
+    let binding = graph_session::GraphBinding::from_requirements(&snapshot, account)?;
     let ticket = state.graph_sessions.begin(&binding)?;
     state.execution_approvals.clear()?;
     let arm_notice = if graph_session::GraphWorker::saved_review(&snapshot) {
-        "\n\nPrior-deployment selection can also use existing delegated Azure Resource Manager user_impersonation permission for the same account. It uses silent acquisition only."
+        "\n\nPrior-deployment selection uses the existing Azure CLI session for the same administrator."
     } else {
         ""
     };
     let approved=app.dialog().message(format!(
-        "Approve Graph sign-in in one owned PowerShell session.\n\nAccount: {}\nTenant: {}\nClient: {}\nResource: {}\nRequested delegated scopes: {}\nRead probe: {}\nRequirement snapshot: {}\n\nNo tokens are exported. Separate azd hooks cannot use this session's evidence. Do not accept unexpected consent or alternate authentication flows.{arm_notice}",
-        binding.account,binding.tenant_id,binding.client_id,binding.resource,binding.scopes.join(", "),binding.probe_uri,binding.requirements_digest))
+        "Approve Graph sign-in in one owned PowerShell session.\n\nAccount: {}\nTenant: {}\nClient: Microsoft Graph Command Line Tools\nResource: {}\nRequested delegated scopes: {}\nRead probe: {}\nRequirement snapshot: {}\n\nThe Graph PowerShell SDK owns this session. Separate azd hooks cannot use its evidence. Do not accept unexpected consent or alternate authentication flows.{arm_notice}",
+        binding.account,binding.tenant_id,binding.resource,binding.scopes.join(", "),binding.probe_uri,binding.requirements_digest))
         .title("Confirm exact Graph session sign-in").kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("Sign in to owned session".into(),"Cancel".into())).blocking_show();
     if !approved {
@@ -1520,8 +1581,8 @@ async fn request_pim_plan_session(
     let ticket = state.graph_sessions.begin(&binding)?;
     state.execution_approvals.clear()?;
     let approved = app.dialog().message(format!(
-        "Approve sign-in for the pinned azd-pim read-only planner.\n\nAccount: {}\nTenant: {}\nClient: {}\nTemplate commit: {}\nRequested read permissions: {}\nVerification GET after sign-in: {}\nReview digest: {}\n\n{}\n\nThe planner can propose policy changes but cannot apply them. Stop if the browser asks for new consent or unexpected permissions.",
-        binding.account, binding.tenant_id, binding.client_id, pim_plan::SOURCE, binding.scopes.join(", "), binding.probe_uri, binding.requirements_digest, existing_objects_notice))
+        "Approve sign-in for the pinned azd-pim read-only planner.\n\nAccount: {}\nTenant: {}\nClient: Microsoft Graph Command Line Tools\nTemplate commit: {}\nRequested read permissions: {}\nVerification GET after sign-in: {}\nReview digest: {}\n\n{}\n\nThe planner can propose policy changes but cannot apply them. Stop if the browser asks for new consent or unexpected permissions.",
+        binding.account, binding.tenant_id, pim_plan::SOURCE, binding.scopes.join(", "), binding.probe_uri, binding.requirements_digest, existing_objects_notice))
         .title("Confirm PIM planner sign-in")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("Sign in to plan".into(), "Cancel".into())).blocking_show();
@@ -1661,6 +1722,7 @@ mod requirement_snapshot_caller_tests {
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
             option_views: Default::default(),
+            pilot_upgrade: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(
@@ -2070,7 +2132,6 @@ mod requirement_snapshot_caller_tests {
         let mut binding = graph_session::GraphBinding::from_requirements(
             &snapshot,
             "operator@example.test".into(),
-            "22222222-2222-4222-8222-222222222222".into(),
         )
         .unwrap();
         binding.requirements_digest = "b".repeat(64);
@@ -3344,6 +3405,7 @@ pub fn run() {
                 tool_install_approvals: tools::ToolInstallApprovals::default(),
                 graph_sessions: crate::graph_session::GraphSessions::default(),
                 option_views: Default::default(),
+                pilot_upgrade: Default::default(),
             });
             Ok(())
         })
@@ -3362,6 +3424,7 @@ pub fn run() {
             check_connections,
             list_visible_profiles,
             discover_azure_scope,
+            list_log_analytics_workspaces,
             search_security_groups,
             run_permission_checks,
             start_login,
@@ -3416,6 +3479,10 @@ pub fn run() {
             get_project_component_provenance,
             get_template_component_provenance,
             component_updates::check_component_updates,
+            solution_updates::check_solution_update,
+            solution_updates::pilot::preview_pilot_upgrade,
+            solution_updates::pilot::apply_pilot_upgrade,
+            solution_updates::pilot::discard_pilot_upgrade,
             get_project_report_artifacts,
             list_project_environments,
             create_project_environment,
@@ -3965,6 +4032,7 @@ mod draft_tests {
             tool_install_approvals: crate::tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
             option_views: Default::default(),
+            pilot_upgrade: Default::default(),
         };
 
         let (allowed, sensitive) = draft_keys(&state, "entra-health-monitoring").unwrap();
@@ -4018,6 +4086,7 @@ mod acknowledgement_caller_tests {
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
             option_views: Default::default(),
+            pilot_upgrade: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(fixture_manifest());

@@ -4,6 +4,9 @@ use crate::{
     error::{AppError, AppResult},
 };
 use serde::Serialize;
+
+mod pilot;
+pub(crate) use pilot::{PilotAction, PilotTerminalReview};
 use std::{ffi::OsString, io, path::Path};
 
 fn shell_path(path: &Path) -> String {
@@ -21,6 +24,8 @@ use std::process::Command;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalLaunch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<PilotAction>,
     pub project_path: String,
     pub environment: Option<String>,
     pub working_directory: String,
@@ -153,6 +158,7 @@ pub fn describe(project_path: &str, environment: Option<&str>) -> AppResult<Term
 
     let directory = canonical.display().to_string();
     Ok(TerminalLaunch {
+        action: None,
         project_path: directory.clone(),
         environment: environment.map(str::to_string),
         working_directory: shell_path(&canonical),
@@ -172,13 +178,22 @@ pub fn describe(project_path: &str, environment: Option<&str>) -> AppResult<Term
 }
 
 fn launch_with(
-    mut handoff: TerminalLaunch,
+    handoff: TerminalLaunch,
     platform: &str,
     resolve: impl Fn(&str) -> AppResult<std::path::PathBuf>,
     launch: impl Fn(&TerminalProvider, &Path, &Path) -> io::Result<()>,
 ) -> TerminalLaunch {
+    let candidates = providers(platform, Path::new(&handoff.working_directory));
+    launch_candidates(handoff, candidates, resolve, launch)
+}
+
+fn launch_candidates(
+    mut handoff: TerminalLaunch,
+    candidates: Vec<TerminalProvider>,
+    resolve: impl Fn(&str) -> AppResult<std::path::PathBuf>,
+    launch: impl Fn(&TerminalProvider, &Path, &Path) -> io::Result<()>,
+) -> TerminalLaunch {
     let project = Path::new(&handoff.working_directory);
-    let candidates = providers(platform, project);
     let mut unavailable = Vec::new();
     for candidate in candidates {
         let executable = match resolve(candidate.program) {
@@ -229,15 +244,25 @@ fn open_recorded_with(
     launch: impl FnOnce(TerminalLaunch) -> TerminalLaunch,
 ) -> AppResult<TerminalLaunch> {
     ensure_allowed(database, project_path)?;
-    let mut handoff = describe(project_path, environment)?;
+    let handoff = describe(project_path, environment)?;
     let Some(project) = database.project_by_path(project_path)? else {
         return Ok(launch(handoff));
     };
+    record_launch(database, project, handoff, launch)
+}
+
+fn record_launch(
+    database: &crate::persistence::Database,
+    project: crate::models::ProjectSummary,
+    mut handoff: TerminalLaunch,
+    launch: impl FnOnce(TerminalLaunch) -> TerminalLaunch,
+) -> AppResult<TerminalLaunch> {
+    let lifecycle = handoff.action.is_some();
     // This context binds history to a project/environment only. It carries no
     // lifecycle operation, approval or evidence authority for template reports.
     let context = crate::evidence::OperationEvidenceContext {
         project_id: project.id,
-        environment: environment.unwrap_or_default().into(),
+        environment: handoff.environment.clone().unwrap_or_default(),
         azure_cloud: None,
         tenant_id: None,
         subscription_id: None,
@@ -259,13 +284,21 @@ fn open_recorded_with(
         state: if result.opened { "succeeded" } else { "failed" }.into(),
         timestamp: crate::timestamp::now(), stream: "system".into(),
         level: if result.opened { "info" } else { "error" }.into(),
-        message: result.detail.clone().unwrap_or_else(|| "Terminal opened. Prepared, deployment not observed. No command was executed by the app.".into()),
+        message: result.detail.clone().unwrap_or_else(|| if lifecycle {
+            "Interactive azd handed off to the terminal. Outcome unverified.".into()
+        } else {
+            "Terminal opened. Prepared, deployment not observed. No command was executed by the app.".into()
+        }),
         progress: None, environment_binding: None, exit_code: None,
         outcome: Some(crate::models::OperationOutcome {
-            resource_state: "unchanged".into(),
-            summary: if result.opened { "Terminal opened. Prepared, deployment not observed." } else { "Terminal launch failed. Prepared, deployment not observed." }.into(),
-            guidance: "Copy the command and project directory, or retry just the terminal handoff. Opening a terminal never runs the command or proves deployment.".into(),
-            retryable: true,
+            resource_state: if lifecycle && result.opened { "unknown" } else { "unchanged" }.into(),
+            summary: if lifecycle && result.opened { "Interactive azd handed off. Outcome unverified." } else if result.opened { "Terminal opened. Prepared, deployment not observed." } else { "Terminal launch failed." }.into(),
+            guidance: if lifecycle {
+                "Review the terminal output before running another operation."
+            } else {
+                "Copy the command and project directory, or retry just the terminal handoff. Opening a terminal never runs the command or proves deployment."
+            }.into(),
+            retryable: !lifecycle || !result.opened,
         }),
     };
     if let Err(error) =

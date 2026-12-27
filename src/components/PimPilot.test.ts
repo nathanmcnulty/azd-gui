@@ -5,7 +5,7 @@ import * as planApi from '../lib/pim-plan';
 import PimPilot from './PimPilot.svelte';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: () => true }));
-const input = { reviewId: 'review', account: 'operator@example.test', tenantId: 'tenant-id', clientId: 'client', configuration: {
+const input = { reviewId: 'review', account: 'operator@example.test', tenantId: 'tenant-id', configuration: {
   previewExistingObjects: true, privilegedRoleIds: ['role'], lessPrivilegedRoleIds: [],
   privilegedAuthenticationProfile: 'mfa' as const, lessPrivilegedAuthenticationProfile: 'mfa' as const,
   privilegedDeviceRequirement: 'none' as const, lessPrivilegedDeviceRequirement: 'none' as const,

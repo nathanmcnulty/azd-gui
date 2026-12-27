@@ -1,11 +1,20 @@
 <script lang="ts">
   import { roleIds, type PimRoleCatalog } from '../lib/pim-roles';
-  export let catalog: PimRoleCatalog | null = null;
-  export let privilegedIds = '';
-  export let lessPrivilegedIds = '';
-  export let select: (id: string, privileged: boolean, checked: boolean) => void;
-  let search = '';
-  $: matches = catalog?.roles.filter(role => `${role.displayName} ${role.id}`.toLowerCase().includes(search.toLowerCase())) ?? [];
+  interface Props {
+    catalog?: PimRoleCatalog | null;
+    privilegedIds?: string;
+    lessPrivilegedIds?: string;
+    select: (id: string, privileged: boolean, checked: boolean) => void;
+  }
+
+  let {
+    catalog = null,
+    privilegedIds = '',
+    lessPrivilegedIds = '',
+    select
+  }: Props = $props();
+  let search = $state('');
+  let matches = $derived(catalog?.roles.filter(role => `${role.displayName} ${role.id}`.toLowerCase().includes(search.toLowerCase())) ?? []);
 </script>
 <section aria-label="Tenant role picker" class="pim-review">
   <h2>Select pilot roles</h2>
@@ -18,7 +27,7 @@
         <label class="pim-role-option"><input type="checkbox"
           checked={roleIds(privilegedIds).includes(role.id) || roleIds(lessPrivilegedIds).includes(role.id)}
           disabled={(role.isPrivileged === null || role.isEnabled !== true) && !roleIds(privilegedIds).includes(role.id) && !roleIds(lessPrivilegedIds).includes(role.id)}
-          on:change={event => select(role.id, role.isPrivileged === true, event.currentTarget.checked)} />
+          onchange={event => select(role.id, role.isPrivileged === true, event.currentTarget.checked)} />
           <span>{role.displayName} — {role.isPrivileged === null ? 'Unknown privilege' : role.isPrivileged ? 'Privileged' : 'Less privileged'}; {role.isBuiltIn === null ? 'Unknown role type' : role.isBuiltIn ? 'Microsoft built-in' : 'Custom role'}{role.isEnabled !== true ? '; disabled or availability unknown' : ''}<br /><small>{role.id}</small></span>
         </label>
       {:else}<p>{catalog.roles.length ? 'No roles match this search.' : 'The complete tenant role list is empty.'}</p>{/each}

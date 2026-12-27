@@ -1,21 +1,22 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import { openExternalUrl } from "../lib/bridge";
   import { checkComponentUpdates, type ComponentUpdates } from "../lib/component-updates";
   import { reviewedCatalogComponentSnapshot } from "../lib/catalog-component-locks";
   import type { CatalogEntry } from "../lib/types";
 
-  export let entry: CatalogEntry;
-  let guideOpenFailed = false;
-  let updates: ComponentUpdates | null = null;
-  let checking = false;
+  interface Props {
+    entry: CatalogEntry;
+  }
+
+  let { entry }: Props = $props();
+  let guideOpenFailed = $state(false);
+  let updates = $state.raw<ComponentUpdates | null>(null);
+  let checking = $state(false);
   let request = 0;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
-  $: snapshot = reviewedCatalogComponentSnapshot(entry);
-  $: if (entry) guideOpenFailed = false;
-  $: void refreshUpdates(snapshot);
 
   async function refreshUpdates(selected: ReturnType<typeof reviewedCatalogComponentSnapshot>, force = false) {
     const id = ++request;
@@ -47,6 +48,14 @@
       if (entry === selected) guideOpenFailed = true;
     }
   }
+  let snapshot = $derived(reviewedCatalogComponentSnapshot(entry));
+  $effect.pre(() => {
+    if (entry) guideOpenFailed = false;
+  });
+  $effect.pre(() => {
+    const current = snapshot;
+    untrack(() => { void refreshUpdates(current); });
+  });
 </script>
 
 {#if snapshot}
@@ -58,10 +67,10 @@
       </div>
       <div>
         {#if snapshot.lock.components.length}
-          <button class="secondary compact" disabled={checking} on:click={() => refreshUpdates(snapshot, true)}>Check for updates</button>
+          <button class="secondary compact" disabled={checking} onclick={() => refreshUpdates(snapshot, true)}>Check for updates</button>
         {/if}
         {#if snapshot.updateGuideUrl}
-          <button class="secondary compact" on:click={openUpdateGuide}>Open update guide</button>
+          <button class="secondary compact" onclick={openUpdateGuide}>Open update guide</button>
         {/if}
       </div>
     </div>
@@ -76,7 +85,7 @@
       <p>Update information is unavailable.</p>
     {/if}
     {#each snapshot.lock.components as component, index (component.id)}
-      {@const update = updates?.state === "fresh" && updates.updates[index]?.id === component.id ? updates.updates[index] : undefined}
+      {const update = $derived(updates?.state === "fresh" && updates.updates[index]?.id === component.id ? updates.updates[index] : undefined)}
       <article aria-label={component.id}>
         <h3>{component.id}</h3>
         <dl class="summary-list">

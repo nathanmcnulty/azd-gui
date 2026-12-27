@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AzdGui.GraphAdapter;
-using Microsoft.Identity.Client;
 
 namespace AzdGui.GraphAdapter.Tests;
 
@@ -12,83 +11,60 @@ public static class TestFactory
     public static OwnedGraphSession Create(string bindingJson, string controlFile)
     {
         var options = JsonSerializer.Deserialize<SessionOptions>(bindingJson, Bootstrap.JsonOptions)!;
-        var backend = new FakeMsalSession(options, controlFile);
-        return new OwnedGraphSession(options, backend, new HttpClient(new FakeHttpHandler(backend)), new FakeClock(backend));
+        var backend = new FakeGraphCredential(options, controlFile);
+        return new OwnedGraphSession(options, backend.ReadContext, backend.Send, backend.GetArmSubject, (_, request) => backend.Send(request));
     }
-}
-
-internal sealed class FakeClock(FakeMsalSession backend) : TimeProvider
-{
-    public override DateTimeOffset GetUtcNow() =>
-        DateTimeOffset.UtcNow.AddHours(backend.Control.Mode == "applicationExpired" ? 1 : 0);
 }
 
 internal sealed record Control(string Account, string Mode, int DelayMs, int AuthDelayMs = 0, bool ExtraGrants = false, int ResponseStatus = 200, bool SpoofPimProgress = false,
     string? FailWriteSuffix = null, int FailWriteStatus = 400, bool LosePostResponse = false, int WriteDelayMs = 0);
-internal sealed record Account(string Username, string Identifier, string Environment = "login.microsoftonline.com") : IAccount
-{
-    public AccountId HomeAccountId => new(Identifier);
-}
+internal sealed record Account(string Username, string Identifier, string Environment = "login.microsoftonline.com");
 
-internal sealed class FakeMsalSession(SessionOptions options, string controlFile) : IMsalSession
+internal sealed class FakeGraphCredential(SessionOptions options, string controlFile)
 {
     private readonly string owner = Guid.NewGuid().ToString();
-    private IAccount? selected;
-    private string? lastToken;
-    private string? lastProbeToken;
-    private string? lastArmToken;
-    private int tokenGeneration;
+    private Account? selected;
     private string ReviewId => Control.Mode == "otherReviewUser"
         ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : "abababab-abab-4bab-8bab-abababababab";
     internal Control Control => JsonSerializer.Deserialize<Control>(File.ReadAllText(controlFile), Bootstrap.JsonOptions)!;
     public string ClientId => Control.Mode == "client" ? "44444444-4444-4444-8444-444444444444" : options.ClientId;
     internal void Log(object value) => File.AppendAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "calls.jsonl"), JsonSerializer.Serialize(value) + "\n");
 
-    private void ValidateRequest(string[] scopes)
+    public GraphContext ReadContext(bool interactive)
     {
-        var expected = options.Scopes.Select(scope => options.Resource + "/" + scope);
-        if (!scopes.SequenceEqual(expected, StringComparer.OrdinalIgnoreCase)) throw new InvalidOperationException("Requested scopes changed or broadened.");
-    }
-
-    public async Task<AuthenticationResult> AuthenticateAsync(string[] scopes, string account, CancellationToken cancellation)
-    {
-        ValidateRequest(scopes);
-        if (account != options.Account) throw new InvalidOperationException("Login hint changed.");
         var control = Control;
-        if (control.AuthDelayMs > 0)
+        if (interactive)
         {
-            Log(new { kind = "authenticate-start", pid = Environment.ProcessId });
-            await Task.Delay(control.AuthDelayMs, cancellation);
+            if (control.AuthDelayMs > 0)
+            {
+                Log(new { kind = "authenticate-start", pid = Environment.ProcessId });
+                Task.Delay(control.AuthDelayMs).GetAwaiter().GetResult();
+            }
+            selected = new Account(control.Account, "operator-home-account.11111111-1111-4111-8111-111111111111");
+            Log(new { kind = "connect", pid = Environment.ProcessId, scopes = options.Scopes,
+                requestedScopes = options.Scopes.Select(scope => options.Resource + "/" + scope), owner });
         }
-        selected = new Account(control.Account, "operator-home-account.11111111-1111-4111-8111-111111111111");
-        Log(new { kind = "connect", pid = Environment.ProcessId, scopes = options.Scopes, requestedScopes = scopes, owner });
+        else if (control.Mode is "silentRequired" or "missing" or "cached" or "applicationExpired")
+            throw new GraphBoundaryException("GraphInteractionRequired");
         return Result();
     }
 
-    public Task<AuthenticationResult> RefreshAsync(string[] scopes, IAccount account, CancellationToken cancellation)
+    public string GetArmSubject(string subscription)
     {
-        if (!ReferenceEquals(account, selected)) throw new InvalidOperationException("Selected account instance replaced.");
-        if (options.SavedReview && scopes.SequenceEqual(new[] {"https://management.azure.com/user_impersonation"}))
-        {
-            var mode = Control.Mode;
-            if (mode == "armConsentRequired") throw new MsalUiRequiredException("offline", "Consent required.");
-            lastArmToken = "offline-arm-token-" + owner;
-            return Task.FromResult(new AuthenticationResult(lastArmToken, false,
-                mode == "armForeignSubject" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : ReviewId,
-                DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow.AddMinutes(10), options.TenantId,
-                selected!, "", mode == "armForeignScope" ? ["User.Read"] : ["user_impersonation"],
-                Guid.NewGuid(), null!, "Bearer"));
-        }
-        ValidateRequest(scopes);
-        if (Control.Mode is "silentRequired" or "missing") throw new MsalUiRequiredException("offline", "No silent credential; no interactive fallback.");
-        return Task.FromResult(Result());
+        if (!Guid.TryParseExact(subscription, "D", out _)) throw new InvalidOperationException("Missing subscription.");
+        var mode = Control.Mode;
+        if (mode is "armConsentRequired" or "armForeignScope") throw new GraphBoundaryException("ArmReviewUnavailable");
+        return mode == "armForeignSubject" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : ReviewId;
     }
 
-    private AuthenticationResult Result()
+    public HttpResponseMessage Send(HttpRequestMessage request) =>
+        SendAsync(request, CancellationToken.None).GetAwaiter().GetResult();
+
+    private GraphContext Result()
     {
         var control = Control;
-        var actual = control.Mode == "account" ? new Account("other@example.test", selected!.HomeAccountId.Identifier)
-            : control.Mode == "authority" ? new Account(options.Account, selected!.HomeAccountId.Identifier, "login.microsoftonline.us")
+        var actual = control.Mode == "account" ? new Account("other@example.test", selected!.Identifier)
+            : control.Mode == "authority" ? new Account(options.Account, selected!.Identifier, "login.microsoftonline.us")
             : control.Mode == "principal" ? new Account(options.Account, "different-home-account.11111111-1111-4111-8111-111111111111") : selected!;
         var grants = options.Scopes.ToList();
         if (control.ExtraGrants) grants.Add("User.Read");
@@ -96,12 +72,13 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         if (control.Mode == "scopes") grants.Clear();
         if (control.Mode == "unrequestedApplicationGrant") grants.Add("Application.Read.All");
         if (control.Mode == "resource") grants = ["https://graph.microsoft.us/Directory.Read.All"];
-        lastToken = "offline-only-token-" + owner + "-" + (++tokenGeneration);
         var unique = options.ProbeUri == "https://graph.microsoft.com/v1.0/me?$select=id"
             ? ReviewId : "synthetic-user";
-        return new AuthenticationResult(lastToken, false, control.Mode == "object" ? "different-user-object" : unique, DateTimeOffset.UtcNow.AddMinutes(control.Mode == "cached" ? -1 : 10),
-            DateTimeOffset.UtcNow.AddMinutes(10), control.Mode == "tenant" ? "33333333-3333-4333-8333-333333333333" : options.TenantId,
-            control.Mode == "appOnly" ? null! : actual, "", grants, Guid.NewGuid(), null!, "Bearer");
+        return new GraphContext(ClientId, control.Mode == "tenant" ? "33333333-3333-4333-8333-333333333333" : options.TenantId,
+            actual!.Username, actual.Identifier, control.Mode == "object" ? "different-user-object" : unique,
+            grants.ToArray(), control.Mode == "appOnly" ? "AppOnly" : "Delegated", "Process",
+            actual.Environment == "login.microsoftonline.com" ? "Global" : "USGov");
+
     }
 
     internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
@@ -109,8 +86,6 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         var control = Control;
         if (request.RequestUri?.Host == "management.azure.com")
         {
-            if (lastArmToken is null || request.Headers.Authorization?.Parameter != lastArmToken)
-                throw new InvalidOperationException("Expected the independent ARM credential.");
             var uri = request.RequestUri;
             Log(new { kind = "arm-read", method = request.Method.Method, path = uri.AbsolutePath, query = uri.Query });
             return new HttpResponseMessage(HttpStatusCode.OK) {
@@ -119,8 +94,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         }
         if (request.RequestUri?.AbsolutePath.StartsWith("/v1.0/applications/", StringComparison.Ordinal) == true)
         {
-            if (request.Method != HttpMethod.Get || request.Content is not null || request.Headers.Authorization?.Scheme != "Bearer" ||
-                request.Headers.Authorization.Parameter != lastProbeToken || lastProbeToken != lastToken)
+            if (request.Method != HttpMethod.Get || request.Content is not null)
                 throw new InvalidOperationException("Expected the already verified credential and one bodyless GET.");
             Log(new { kind = "application-read", pid = Environment.ProcessId, uri = request.RequestUri.AbsoluteUri, method = request.Method.Method });
             var responseBody = Path.Combine(Path.GetDirectoryName(controlFile)!, "application.json");
@@ -130,8 +104,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
                     : new StringContent(File.ReadAllText(responseBody))
             };
         }
-        if (request.RequestUri is null || (Control.Mode != "pilot" && request.Method != HttpMethod.Get) || (Control.Mode is not ("pim" or "pilot") && request.RequestUri.AbsoluteUri != options.ProbeUri) ||
-            request.Headers.Authorization?.Scheme != "Bearer" || request.Headers.Authorization.Parameter != lastToken)
+        if (request.RequestUri is null || (Control.Mode != "pilot" && request.Method != HttpMethod.Get) || (Control.Mode is not ("pim" or "pilot") && request.RequestUri.AbsoluteUri != options.ProbeUri))
             throw new InvalidOperationException("Protected HTTP request used another credential or resource.");
         if (control.Mode == "pilot" && request.Method != HttpMethod.Get) return await SendPilotWriteAsync(request, control, cancellation);
         Log(new { kind = "protected-read-start", pid = Environment.ProcessId, uri = request.RequestUri.AbsoluteUri, owner });
@@ -148,8 +121,6 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
                 PrincipalFingerprint: new string('a', 64), VerificationReads: 1, PimReadsAttempted: 1, PimReadsCompleted: 1)
         }, Bootstrap.JsonOptions));
         var response = new HttpResponseMessage(control.ResponseStatus != 200 ? (HttpStatusCode)control.ResponseStatus : control.Mode == "denied" ? HttpStatusCode.Forbidden : control.Mode == "redirect" ? HttpStatusCode.Found : HttpStatusCode.OK);
-        if (response.IsSuccessStatusCode && request.RequestUri.AbsoluteUri == options.ProbeUri)
-            lastProbeToken = request.Headers.Authorization!.Parameter;
         if (options.ProbeUri == "https://graph.microsoft.com/v1.0/me?$select=id")
         {
             var path = Path.Combine(Path.GetDirectoryName(controlFile)!, "me.json");
@@ -162,10 +133,26 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         if (control.Mode is "pim" or "pilot")
         {
             var fixtures = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "responses.json")))!;
-            response.Content = new StringContent(request.RequestUri!.AbsoluteUri == options.ProbeUri ? "{\"value\":[]}" : fixtures[request.RequestUri.OriginalString].GetRawText());
+            var uri = request.RequestUri!.OriginalString;
+            if (request.RequestUri.AbsoluteUri == options.ProbeUri)
+                response.Content = new StringContent("{\"value\":[]}");
+            else if (control.Mode == "pilot" && uri.Contains("/roleManagementPolicies/", StringComparison.Ordinal))
+            {
+                // The recovery read reflects writes made to the synthetic tenant.
+                var segments = uri.Split('/');
+                var policy = fixtures[RolePolicies].GetProperty("value").EnumerateArray()
+                    .Single(candidate => candidate.GetProperty("id").GetString() == segments[^3]);
+                var rule = policy.GetProperty("rules").EnumerateArray()
+                    .Single(candidate => candidate.GetProperty("id").GetString() == segments[^1]);
+                response.Content = new StringContent(rule.GetRawText());
+            }
+            else
+                response.Content = new StringContent(fixtures[uri].GetRawText());
         }
         return response;
     }
+
+    private const string RolePolicies = "https://graph.microsoft.com/v1.0/policies/roleManagementPolicies?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$expand=rules&$top=999";
 
     private sealed class NonSeekableBody(byte[] bytes) : MemoryStream(bytes)
     {
@@ -215,7 +202,7 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
         }
         else if (uri.Contains("/roleManagementPolicies/", StringComparison.Ordinal))
         {
-            var policies = responses["https://graph.microsoft.com/v1.0/policies/roleManagementPolicies?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$expand=rules&$top=999"]!["value"]!.AsArray();
+            var policies = responses[RolePolicies]!["value"]!.AsArray();
             var segments = uri.Split('/');
             var policy = policies.OfType<JsonObject>().Single(value => value["id"]!.GetValue<string>() == segments[^3]);
             var rule = policy["rules"]!.AsArray().OfType<JsonObject>().Single(value => value["id"]!.GetValue<string>() == segments[^1]);
@@ -234,9 +221,4 @@ internal sealed class FakeMsalSession(SessionOptions options, string controlFile
             Content = new StringContent(created?.ToJsonString() ?? "")
         };
     }
-}
-
-internal sealed class FakeHttpHandler(FakeMsalSession backend) : HttpMessageHandler
-{
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => backend.SendAsync(request, cancellationToken);
 }

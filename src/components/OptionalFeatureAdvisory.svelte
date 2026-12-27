@@ -1,19 +1,29 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { getOptionalFeatureAdvisory } from "../lib/bridge";
   import { evidenceBindingDetail } from "../lib/evidence-presentation";
   import type { ConfigurationField, OptionalFeatureAdvisory, RequirementSelection, RequirementSnapshot } from "../lib/types";
 
-  export let field: ConfigurationField;
-  export let enabled: boolean;
-  export let review: { selection: RequirementSelection; snapshot: RequirementSnapshot } | null;
-  export let receiptProjectPath: string | undefined;
-  export let contextKey: string;
+  interface Props {
+    field: ConfigurationField;
+    enabled: boolean;
+    review: { selection: RequirementSelection; snapshot: RequirementSnapshot } | null;
+    receiptProjectPath: string | undefined;
+    contextKey: string;
+  }
 
-  let open = false;
+  let {
+    field,
+    enabled,
+    review,
+    receiptProjectPath,
+    contextKey
+  }: Props = $props();
+
+  let open = $state(false);
   let request = 0;
-  let loading = false;
-  let advisory: OptionalFeatureAdvisory | null = null;
+  let loading = $state(false);
+  let advisory = $state.raw<OptionalFeatureAdvisory | null>(null);
 
   async function load(
     expanded: boolean, reviewed: typeof review, fieldId: string, projectPath: string | undefined, _context: string
@@ -32,7 +42,10 @@
     }
   }
 
-  $: void load(open, review, field.id, receiptProjectPath, contextKey);
+  $effect.pre(() => {
+    const args = [open, review, field.id, receiptProjectPath, contextKey] as const;
+    untrack(() => { void load(...args); });
+  });
   onDestroy(() => { request += 1; });
 </script>
 
@@ -42,7 +55,7 @@
   {#if loading}
     <p role="status">Reading the reviewed requirements…</p>
   {:else if advisory}
-    {@const receipt = advisory.receipt}
+    {const receipt = $derived(advisory.receipt)}
     {#if advisory.delta.addedScopes.length}
       <p>Scopes added when enabled</p>
       <ul aria-label="Added scopes">

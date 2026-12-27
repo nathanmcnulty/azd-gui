@@ -10,7 +10,7 @@
       "summary": "Discover and secure identities that can access Microsoft 365 and Azure.",
       "description": "A cross-platform deployment with conditional collection, reporting, and Microsoft Graph options.",
       "repository": "https://github.com/nathanmcnulty/azd-myworkid",
-      "commit": "0a6f0aedbfd2bc3fee47b10f37fda47ed744286c",
+      "commit": "00f38a41eb0a80308ca630688cf73188794e24a5",
       "tags": ["Identity", "Microsoft Graph", "App Service"],
       "platforms": ["windows", "macos", "linux"],
       "manifest": "manifests/myworkid.json"
@@ -19,10 +19,9 @@
       "id": "maester-automation",
       "title": "Maester — Automation Account",
       "summary": "Schedule Maester security tests with Azure Automation.",
-      "description": "A pinned deployment choice from the automation-account subdirectory.",
-      "repository": "https://github.com/nathanmcnulty/azd-maester",
-      "commit": "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff",
-      "subdirectory": "automation-account",
+      "description": "Deploy the standalone Maester Automation template.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-azureautomation",
+      "commit": "691100f37460b36df45109d03468769762ce1955",
       "tags": ["Maester", "Security", "Automation"],
       "platforms": ["windows", "macos", "linux"],
       "manifest": "manifests/maester-automation.json"
@@ -33,7 +32,7 @@
       "summary": "Deploy tenant health collection and reporting resources.",
       "description": "A Windows-specific deployment using Azure CLI for Microsoft Graph setup.",
       "repository": "https://github.com/nathanmcnulty/azd-entra-health-monitoring",
-      "commit": "6bc4790be80fb902072d164b9d91268922cd5195",
+      "commit": "8c5b4a1d21ebcccacfd500348f78b74b5cf2d2a2",
       "tags": ["Entra", "Health", "Monitoring"],
       "platforms": ["windows"],
       "manifest": "manifests/entra-health-monitoring.json"
@@ -44,7 +43,7 @@
       "summary": "Start with one empty resource group to check your deployment setup.",
       "description": "Creates one resource group and validates access in your selected subscription. No applications, identities, or role assignments. Use a new environment name and remove the dedicated group when finished; cleanup deletes anything later placed in it.",
       "repository": "https://github.com/nathanmcnulty/azd-reference",
-      "commit": "abc6e896620990e68360a63dd14efda66a3f75cd",
+      "commit": "043a564f4f3382a2e199e19dc072404252022b2b",
       "subdirectory": "examples/deployment-check",
       "tags": ["Start here", "Azure", "Validation"],
       "platforms": ["windows"],
@@ -56,7 +55,7 @@
       "summary": "Configure selected Entra roles, inspect saved attempts and verify core PIM controls.",
       "description": "Uses the supported native azd-pim planner and recovery engine. Sign-in and application require separate explicit review. No generic template hooks.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "48bdbadb6a02c06fb4144e616ed9562b905b36ec",
+      "commit": "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c",
       "tags": [
         "Identity",
         "PIM",
@@ -73,7 +72,7 @@
       "summary": "Verify an existing deployment and review an application ownership checkpoint.",
       "description": "Uses the saved project and a delegated Graph and ARM session. The native approval records only local ownership.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "6b12bf8e5d0abc82ba7bb74f6e44b86572dc8c50",
+      "commit": "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c",
       "tags": [
         "Identity",
         "PIM"
@@ -82,6 +81,280 @@
         "linux"
       ],
       "manifest": "manifests/pim-application-adoption.json"
+    },
+    {
+      "id": "pim-notifications-cli",
+      "title": "PIM notifications (CLI-assisted)",
+      "summary": "Prepare a local project that uses an existing Log Analytics workspace.",
+      "description": "Prepare selected-role PIM notification settings. Admins run the standard PIM CLI flow and review any enforcement in their terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-pim",
+      "commit": "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c",
+      "tags": [
+        "Entra",
+        "Log Analytics",
+        "CLI-assisted"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/pim-notifications-cli.json",
+      "manifestSha256": "44f1a956ed1e5dda1dc2d5bf64cb1341ee2f43e8c90bc3df3dbc20cda4da0fe6"
+    },
+    {
+      "id": "risk-based-ca-cli",
+      "title": "Risk-Based Conditional Access (CLI-assisted)",
+      "summary": "Prepare a local project that uses an existing Log Analytics workspace.",
+      "description": "Prepare report-only Conditional Access and Log Analytics notifications. Admins run the standard Risk-Based CA CLI flow in their terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-risk-based-ca",
+      "commit": "dafc3e929c51715614e6b80554c747a482368d8d",
+      "tags": [
+        "Entra",
+        "Log Analytics",
+        "CLI-assisted"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/risk-based-ca-cli.json",
+      "manifestSha256": "0a7b78f64765800d67a7040c16e4af18bf84dd1be38bbfb3dc3b4684954ee082"
+    },
+    {
+      "id": "auth-notifications",
+      "localOnly": true,
+      "title": "Authentication Method Notifications",
+      "summary": "Notify users when a new Entra authentication method is registered.",
+      "description": "Install Node.js 26 and run npm ci in the prepared project before configuring delivery in the terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-auth-notifications",
+      "commit": "fd76fa2cfea1162b22692c01ab3fb021b17f62b9",
+      "tags": [
+        "Entra",
+        "Notifications"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/notification-workspace-cli.json"
+    },
+    {
+      "id": "device-notifications",
+      "title": "Device Lifecycle Notifications",
+      "summary": "Notify users or administrators about device lifecycle events.",
+      "description": "Review Intune and Entra monitoring scope, notification routes, and collection in the solution's terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-device-notifications",
+      "commit": "2aab1f30d171823488aeb49a90319af4f0c2521a",
+      "tags": [
+        "Intune",
+        "Notifications"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/notification-workspace-cli.json"
+    },
+    {
+      "id": "emergency-access",
+      "title": "Emergency Access",
+      "summary": "Monitor emergency-access account activity and configure alerts.",
+      "description": "Use the terminal to review the existing emergency access group and choose the alert delivery mode.",
+      "repository": "https://github.com/nathanmcnulty/azd-emergency-access",
+      "commit": "776e1af880e0adbf22b95550c09f28ed0ed7850a",
+      "tags": [
+        "Entra",
+        "Azure Monitor"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "sysmon",
+      "title": "Sysmon",
+      "summary": "Prepare Windows Sysmon collection and optional Azure Monitor routing.",
+      "description": "Review endpoint targeting and deployment effects in the terminal before configuring rollout.",
+      "repository": "https://github.com/nathanmcnulty/azd-sysmon",
+      "commit": "5a6ed9652b9cf5b8328f701c82494908916cff8f",
+      "tags": [
+        "Windows endpoints",
+        "Azure Monitor"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "maester-azuredevops",
+      "title": "Maester — Azure DevOps",
+      "summary": "Run Maester assessments through Azure DevOps.",
+      "description": "Configure the Azure DevOps project, pipeline, and service connection in the solution's terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-azuredevops",
+      "commit": "776f0914672831c782d0a6057ecf1f19119a18df",
+      "tags": [
+        "Maester",
+        "Azure DevOps"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "maester-containerappjob",
+      "title": "Maester — Container Apps Job",
+      "summary": "Run Maester assessments as an Azure Container Apps Job.",
+      "description": "Choose job triggers, registry options, and assessment permissions in the solution's terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-containerappjob",
+      "commit": "f4d6cc7e98761931e27142aa2b3f71f743d82514",
+      "tags": [
+        "Maester",
+        "Container Apps"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "maester-functionapp",
+      "title": "Maester — Function App",
+      "summary": "Run scheduled Maester assessments with Azure Functions.",
+      "description": "Review the Function hosting plan, assessment permissions, and reporting options in the terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-functionapp",
+      "commit": "0b0d6352bbeae00af7f6e214e27cf3d8e4bedaa6",
+      "tags": [
+        "Maester",
+        "Azure Functions"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "advanced-auditing",
+      "title": "Advanced Auditing",
+      "summary": "Configure Microsoft 365 audit ingestion, retention, and mailbox auditing.",
+      "description": "Review tenant-wide Exchange and Purview changes in the terminal. End-to-end validation of the current Exchange Online PowerShell runtime is pending.",
+      "repository": "https://github.com/nathanmcnulty/azd-advanced-auditing",
+      "commit": "1946fb58b67a0b3eb3b1707e4ee0054e99660041",
+      "tags": [
+        "Microsoft 365",
+        "Auditing"
+      ],
+      "platforms": [
+        "windows"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "device-cleanup",
+      "title": "Device Cleanup",
+      "summary": "Schedule discovery of stale Entra and Intune devices.",
+      "description": "Run azd hooks run preprovision with the saved environment and review the plan before azd up. See docs/configuration.md for the review reference and activation steps.",
+      "repository": "https://github.com/nathanmcnulty/azd-device-cleanup",
+      "commit": "c209015881563e70dd4b4352a7fb00d2c14db76b",
+      "tags": [
+        "Entra",
+        "Intune"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "entra-iga",
+      "localOnly": true,
+      "title": "Entra Identity Governance Automation",
+      "summary": "Deploy the Entra identity governance reconciler.",
+      "description": "Review the Azure Function runtime, workload identity grants, and reconciliation configuration before running azd up in the terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-entra-iga",
+      "commit": "8dc8d9b8cd9769c40c1e5cd3687b76cbfbd4fac0",
+      "tags": [
+        "Entra",
+        "Governance"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "global-secure-access",
+      "title": "Global Secure Access",
+      "summary": "Set up the Azure foundation for optional Global Secure Access features.",
+      "description": "The standard deployment creates the Azure foundation. Review each optional Graph feature, licensing, and connector prerequisites in the terminal before enabling it.",
+      "repository": "https://github.com/nathanmcnulty/azd-global-secure-access",
+      "commit": "1e558024c7522c66d1123849dab296102f8071dc",
+      "tags": [
+        "Entra",
+        "Global Secure Access"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/global-secure-access.json"
+    },
+    {
+      "id": "verified-id",
+      "title": "Verified ID",
+      "summary": "Configure an Entra Verified ID deployment and its Azure resources.",
+      "description": "Review the authority, domain verification, operator permissions, and Key Vault configuration in the terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-verified-id",
+      "commit": "3ab2f46d8f6f92788effd8dadf4267702302ad9f",
+      "tags": [
+        "Entra",
+        "Verified ID"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "santa",
+      "title": "Santa — Intune Monitor pilot",
+      "summary": "Stage Santa configuration profiles and the verified PKG for one Intune-managed Mac.",
+      "description": "Install Python 3 on the management host. Follow docs/deployment.md to stage the pilot group and verify the enrolled Mac before the opt-in Intune deployment.",
+      "repository": "https://github.com/nathanmcnulty/azd-santa",
+      "commit": "efff414ca669dab0204a0076ba69686fd9feee43",
+      "tags": [
+        "Intune",
+        "macOS endpoints"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
     }
   ]
 }

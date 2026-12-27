@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import {
     getProjectApplicationReviewContext, selectProjectApplicationDeployment, verifyProjectApplication, confirmProjectApplicationReview,
     adoptProjectApplicationOwnership, getProjectApplicationOwnershipReceipt,
@@ -9,13 +9,25 @@
     type HistoricalApplicationOwnershipReceipt, type ApplicationCheckpointInspection
   } from "../lib/application-ownership";
 
-  export let projectPath: string;
-  export let environment: string;
-  export let sourceContractDigest: string;
-  export let context: unknown;
-  export let requiresEnabledContext = false;
-  export let inputsSaved = true;
-  export let sessionRevision = 0;
+  interface Props {
+    projectPath: string;
+    environment: string;
+    sourceContractDigest: string;
+    context: unknown;
+    requiresEnabledContext?: boolean;
+    inputsSaved?: boolean;
+    sessionRevision?: number;
+  }
+
+  let {
+    projectPath,
+    environment,
+    sourceContractDigest,
+    context,
+    requiresEnabledContext = false,
+    inputsSaved = true,
+    sessionRevision = 0
+  }: Props = $props();
 
   const explanations = {
     unavailable: "A verified application read is unavailable.",
@@ -37,27 +49,24 @@
     return bindingKeys.every((key) => binding[key] === target[key]);
   }
 
-  let lastKey = "";
+  let lastKey = $state("");
   let generation = 0;
-  let busy = false;
-  let accepted = false;
-  let reviewAccount = "";
-  let reviewClient = "";
-  let target: ApplicationReviewContext | null = null;
-  let result: Extract<ApplicationVerification, { state: "verified" }> | null = null;
-  let receipt: ApplicationReviewReceipt | null = null;
-  let status = "";
-  let historical: HistoricalApplicationOwnershipReceipt | null = null;
-  let receiptStatus = "";
-  let recoveryPending = false;
-  let inspection: ApplicationCheckpointInspection | null = null;
+  let busy = $state(false);
+  let accepted = $state(false);
+  let reviewAccount = $state("");
+  let target = $state.raw<ApplicationReviewContext | null>(null);
+  let result = $state.raw<Extract<ApplicationVerification, { state: "verified" }> | null>(null);
+  let receipt = $state.raw<ApplicationReviewReceipt | null>(null);
+  let status = $state("");
+  let historical = $state.raw<HistoricalApplicationOwnershipReceipt | null>(null);
+  let receiptStatus = $state("");
+  let recoveryPending = $state(false);
+  let inspection = $state.raw<ApplicationCheckpointInspection | null>(null);
   const ownershipSources = {
     created: "Created",
     verifiedLegacyMigration: "Verified legacy migration",
     explicitlyAdopted: "Explicit adoption"
   };
-  $: key = JSON.stringify([projectPath, environment, sourceContractDigest, context, inputsSaved, requiresEnabledContext, requiresEnabledContext ? sessionRevision : 0]);
-  $: if (key !== lastKey) reset(key);
 
   function reset(value: string) {
     const changed = lastKey !== "" && (target !== null || busy);
@@ -112,12 +121,12 @@
   }
 
   async function signIn() {
-    if ((!target && !recoveryPending) || !inputsSaved || busy || !reviewAccount.trim() || !reviewClient.trim()) return;
+    if ((!target && !recoveryPending) || !inputsSaved || busy || !reviewAccount.trim()) return;
     const current = ++generation;
     busy = true;
     clearEvidence();
     try {
-      await signInForApplicationReview(projectPath, environment, reviewAccount, reviewClient);
+      await signInForApplicationReview(projectPath, environment, reviewAccount);
       if (current === generation) await loadContext("Review session verified. Select an existing deployment to continue.");
     } catch {
       if (current === generation) await loadContext("Review sign-in failed or was cancelled.");
@@ -332,6 +341,11 @@
   }
 
   onDestroy(() => { generation += 1; });
+  let key = $derived(JSON.stringify([projectPath, environment, sourceContractDigest, context, inputsSaved, requiresEnabledContext, requiresEnabledContext ? sessionRevision : 0]));
+  $effect.pre(() => {
+    const current = key;
+    if (untrack(() => lastKey) !== current) untrack(() => reset(current));
+  });
 </script>
 
 {#if !requiresEnabledContext || target || recoveryPending}
@@ -357,24 +371,23 @@
     {/if}
     {#if !target?.reviewSignInVerified}
       <label>Delegated operator account <input type="email" bind:value={reviewAccount} disabled={busy} /></label>
-      <label>Approved sign-in client ID <input bind:value={reviewClient} disabled={busy} /></label>
-      <button class="secondary" disabled={busy || !inputsSaved || !reviewAccount.trim() || !reviewClient.trim()} on:click={signIn}>Sign in for application review</button>
+      <button class="secondary" disabled={busy || !inputsSaved || !reviewAccount.trim()} onclick={signIn}>Sign in for application review</button>
     {/if}
     {#if !result && !receipt}
-      <button class="secondary" disabled={busy} on:click={() => loadContext()}>Recheck review sign-in locally</button>
+      <button class="secondary" disabled={busy} onclick={() => loadContext()}>Recheck review sign-in locally</button>
     {/if}
   {/if}
   <p role="status">{status}</p>
-  <button class="secondary" disabled={!target || !inputsSaved || busy || recoveryPending || (requiresEnabledContext && target.reviewSignInVerified !== true)} on:click={verify}>Verify existing application</button>
+  <button class="secondary" disabled={!target || !inputsSaved || busy || recoveryPending || (requiresEnabledContext && target.reviewSignInVerified !== true)} onclick={verify}>Verify existing application</button>
   {#if recoveryPending}
-    <button class="secondary" disabled={busy || !inputsSaved} on:click={inspectCheckpoint}>Inspect pending checkpoint</button>
+    <button class="secondary" disabled={busy || !inputsSaved} onclick={inspectCheckpoint}>Inspect pending checkpoint</button>
     {#if inspection}
       <p>{inspection.result === "unchanged" ? "Original state unchanged" : "Checkpoint matches the expected adoption update"}</p>
-      <button class="secondary" disabled={busy || !inputsSaved} on:click={resolveCheckpoint}>Resolve pending marker</button>
+      <button class="secondary" disabled={busy || !inputsSaved} onclick={resolveCheckpoint}>Resolve pending marker</button>
     {/if}
   {/if}
   {#if !target && inputsSaved && environment && !busy}
-    <button class="secondary" on:click={() => loadContext()}>Reload saved application target</button>
+    <button class="secondary" onclick={() => loadContext()}>Reload saved application target</button>
   {/if}
   {#if result}
     <dl class="summary-list columns">
@@ -385,19 +398,19 @@
       <div><dt>Verified at</dt><dd><time datetime={result.checkedAt}>{result.checkedAt}</time></dd></div>
     </dl>
     <label><input type="checkbox" bind:checked={accepted} /> I reviewed this exact verified application</label>
-    <button class="secondary" disabled={!accepted || busy} on:click={review}>Record review decision</button>
+    <button class="secondary" disabled={!accepted || busy} onclick={review}>Record review decision</button>
   {/if}
   {#if receipt}
     <details><summary>Review receipt</summary><pre>{JSON.stringify(receipt, null, 2)}</pre></details>
     {#if requiresEnabledContext}
-      <button class="secondary" disabled={!inputsSaved || busy} on:click={adopt}>Request ownership adoption</button>
+      <button class="secondary" disabled={!inputsSaved || busy} onclick={adopt}>Request ownership adoption</button>
     {/if}
   {/if}
   {#if target}
     <details>
       <summary>Historical ownership receipt</summary>
-      <button class="secondary" disabled={!inputsSaved || busy} on:click={loadRecordedReceipt}>Load recorded receipt</button>
-      <label>Open a receipt <input type="file" accept=".json,application/json" disabled={!inputsSaved || busy} on:change={inspectReceipt} /></label>
+      <button class="secondary" disabled={!inputsSaved || busy} onclick={loadRecordedReceipt}>Load recorded receipt</button>
+      <label>Open a receipt <input type="file" accept=".json,application/json" disabled={!inputsSaved || busy} onchange={inspectReceipt} /></label>
       {#if receiptStatus}<p role="status">{receiptStatus}</p>{/if}
       {#if historical}
         <dl class="summary-list columns">
@@ -405,7 +418,7 @@
           <div><dt>Recorded ownership source</dt><dd>{ownershipSources[historical.ownershipSource]}</dd></div>
           <div><dt>Recorded at</dt><dd><time datetime={historical.recordedAt}>{historical.recordedAt}</time></dd></div>
         </dl>
-        <button class="secondary" disabled={busy} on:click={exportReceipt}>Export historical receipt</button>
+        <button class="secondary" disabled={busy} onclick={exportReceipt}>Export historical receipt</button>
       {/if}
     </details>
   {/if}

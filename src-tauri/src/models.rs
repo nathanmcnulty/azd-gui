@@ -44,6 +44,8 @@ pub struct CatalogEntry {
     /// SHA-256 declared by an external catalog for its fetched manifest sidecar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -76,6 +78,8 @@ pub struct CatalogFileEntry {
     pub manifest: Option<String>,
     #[serde(default)]
     pub manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -58,6 +58,7 @@
           "uniqueItems": true
         },
         "manifest": { "type": "string", "pattern": "^(?![\\\\/]|.*\\.\\.).+\\.json$" },
+        "localOnly": { "type": "boolean" },
         "manifestSha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" }
       }
     }

@@ -26,7 +26,6 @@ public static class PimReaderChecks
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Check(request.Method == HttpMethod.Get, "Reader attempted a write.");
-            Check(request.Headers.Authorization?.Scheme == "Bearer", "Reader omitted its managed authorization.");
             if (request.RequestUri?.AbsoluteUri == "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id")
                 return Task.FromResult(Json("{\"value\":[]}"));
             return Task.FromResult(respond(++Calls));
@@ -37,6 +36,7 @@ public static class PimReaderChecks
         public OwnedGraphSession Session { get; }
         public Handler Http { get; }
         private readonly string control;
+        private readonly HttpMessageInvoker invoker;
         public Fixture(string root, Func<int, HttpResponseMessage> response, string[]? scopes = null)
         {
             var directory = Path.Combine(root, Guid.NewGuid().ToString());
@@ -44,16 +44,18 @@ public static class PimReaderChecks
             control = Path.Combine(directory, "control.json");
             Mode("good");
             var options = new SessionOptions("offline-fixture", "operator@example.test",
-                "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222",
-                "https://graph.microsoft.com", scopes ?? ["RoleManagement.Read.Directory", "Policy.Read.All", "AuthenticationContext.Read.All"],
+                "11111111-1111-4111-8111-111111111111", "14d82eec-204b-4c2f-b7e8-296a70dab67e",
+                "https://graph.microsoft.com", scopes ?? ["RoleManagement.Read.Directory", "RoleManagementPolicy.Read.Directory", "Policy.Read.All", "AuthenticationContext.Read.All"],
                 "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id", "pimPlan");
             Http = new Handler(response);
-            Session = new OwnedGraphSession(options, new FakeMsalSession(options, control), new HttpClient(Http));
+            var fake = new FakeGraphCredential(options, control);
+            invoker = new HttpMessageInvoker(Http);
+            Session = new OwnedGraphSession(options, fake.ReadContext, request => invoker.SendAsync(request, CancellationToken.None).GetAwaiter().GetResult());
             Session.Authenticate();
             Session.Probe();
         }
         public void Mode(string mode) => File.WriteAllText(control, JsonSerializer.Serialize(new Control("operator@example.test", mode, 0), Bootstrap.JsonOptions));
-        public void Dispose() => Session.Dispose();
+        public void Dispose() { Session.Dispose(); invoker.Dispose(); }
     }
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
 
@@ -68,9 +70,63 @@ public static class PimReaderChecks
         protected override bool TryComputeLength(out long length) { length = 0; return false; }
     }
 
+    private sealed class WriteStatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(status));
+        }
+    }
+
+    private static int VerifySingleRequestTransport()
+    {
+        var checks = 0;
+        foreach (var method in new[] { HttpMethod.Get, HttpMethod.Patch })
+        foreach (var status in new[] { HttpStatusCode.Found, HttpStatusCode.Unauthorized, HttpStatusCode.ServiceUnavailable })
+        {
+            var terminal = new WriteStatusHandler(status);
+            var guard = new GraphRequestTransport(terminal);
+            using var client = new HttpMessageInvoker(guard);
+            using var request = new HttpRequestMessage(method, Initial);
+            guard.ArmOneRequest();
+            if (status == HttpStatusCode.Unauthorized)
+                Reject(() => client.SendAsync(request, CancellationToken.None).GetAwaiter().GetResult().Dispose());
+            else
+            {
+                using var response = client.SendAsync(request, CancellationToken.None).GetAwaiter().GetResult();
+                Check(response.StatusCode == status, "Terminal changed the Graph response.");
+            }
+            using var repeated = new HttpRequestMessage(method, Initial);
+            Reject(() => client.SendAsync(repeated, CancellationToken.None).GetAwaiter().GetResult().Dispose());
+            Check(terminal.Calls == 1, "A Graph request was replayed.");
+            checks++;
+        }
+        return checks;
+    }
+
     public static int Run(string root)
     {
-        int checks = 0;
+        int checks = VerifySingleRequestTransport();
+        const string policyAssignments = "https://graph.microsoft.com/v1.0/policies/roleManagementPolicyAssignments?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$top=999";
+        using (var fixture = new Fixture(root, _ => Json("{\"value\":[]}")))
+        {
+            fixture.Session.ReadPimJson(policyAssignments);
+            Check(fixture.Http.Calls == 1, "The read-only role policy scope must permit the policy assignment read.");
+        }
+        using (var fixture = new Fixture(root, _ => Json("{\"value\":[]}"), ["Policy.Read.All", "RoleManagement.Read.Directory"]))
+        {
+            Reject(() => fixture.Session.ReadPimJson(policyAssignments));
+            Check(fixture.Http.Calls == 0, "A policy read without its registered scope reached Graph.");
+        }
+        using (var fixture = new Fixture(root, _ => Json("{\"value\":[]}")))
+        {
+            fixture.Mode("client");
+            Reject(() => fixture.Session.ReadPimJson(Initial));
+            Check(fixture.Http.Calls == 0, "Client mismatch dispatched HTTP.");
+            checks++;
+        }
         foreach (var uri in new[] { "https://graph.microsoft.com/v1.0/users", Next, Initial + "&$expand=roleAssignments", "http://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions", "https://graph.microsoft.com/v1.0/policies/authenticationStrengthPolicies?$top=100" })
         {
             using var fixture = new Fixture(root, _ => Json("{\"value\":[]}"));

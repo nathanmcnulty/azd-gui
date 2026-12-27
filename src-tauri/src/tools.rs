@@ -318,7 +318,7 @@ pub async fn check_all(include_azd_updates: bool) -> Vec<ToolStatus> {
             "Microsoft.Graph",
             "Microsoft Graph PowerShell",
             "powershellModule",
-            Some("2.0.0"),
+            Some("2.42.0"),
             graph_module,
             "psResource",
             Some("Microsoft.Graph"),

@@ -21,14 +21,14 @@ const MAX_TEMPLATE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 use uuid::Uuid;
 
 pub(crate) fn validate_environment_name(value: &str) -> AppResult<()> {
-    if value.is_empty()
+    if matches!(value, "" | "." | "..")
         || value.len() > 64
         || !value
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || "-()_.".contains(character))
     {
         return Err(AppError::Invalid(
-            "Environment name may contain letters, numbers, hyphens, underscores, periods, and parentheses."
+            "Use 1–64 letters, numbers, hyphens, underscores, periods, or parentheses. Choose a name other than a bare \".\" or \"..\"."
                 .into(),
         ));
     }
@@ -254,7 +254,7 @@ async fn run_checked(spec: CommandSpec, label: &str, timeout: Duration) -> AppRe
     Ok(output.stdout)
 }
 
-fn validate_template_tree(output: &str) -> AppResult<()> {
+pub(crate) fn validate_template_tree(output: &str) -> AppResult<()> {
     if output.contains("[output truncated]") {
         return Err(AppError::Invalid(
             "Template tree listing exceeded the inspection limit.".into(),
@@ -407,7 +407,15 @@ async fn resolve_entry_with_local_source(
     inspected_local_source: Option<&Path>,
 ) -> AppResult<CatalogEntry> {
     let entry = match request.source_mode.as_str() {
-        "catalog" => entry_by_id(&request.template_id)?,
+        "catalog" => {
+            let entry = entry_by_id(&request.template_id)?;
+            if entry.local_only == Some(true) {
+                return Err(AppError::Invalid(
+                    "This private template requires an authorized local checkout and its documented azd CLI workflow.".into(),
+                ));
+            }
+            entry
+        }
         "externalCatalog" => database
             .accepted_catalog_entry(&request.template_id)?
             .ok_or_else(|| {
@@ -516,9 +524,38 @@ pub async fn prepare(
         )
         .await?,
     );
-    crate::graph_session::reject_unadapted_execution(&ProjectTemplateSnapshot::new(
-        entry.as_ref().expect("resolved template").clone(),
-    )?)?;
+    let selected_entry = entry.as_ref().expect("resolved template");
+    let cli_pilot =
+        request.source_mode == "catalog" && crate::catalog::is_cli_pilot(selected_entry);
+    let standalone_cli = request.source_mode == "catalog"
+        && crate::catalog::standalone_template_name(selected_entry).is_some();
+    if standalone_cli
+        && !selected_entry
+            .platforms
+            .iter()
+            .any(|os| os == std::env::consts::OS)
+    {
+        return Err(AppError::Invalid(format!(
+            "{} supports preparation on {}.",
+            selected_entry.title,
+            selected_entry.platforms.join(", ")
+        )));
+    }
+    if standalone_cli
+        && matches!(
+            selected_entry.id.as_str(),
+            "auth-notifications" | "device-notifications"
+        )
+    {
+        validate_optional_monitor_workspace(&request)?;
+    }
+    if cli_pilot {
+        validate_cli_pilot_target(&request, selected_entry)?;
+    } else {
+        crate::graph_session::reject_unadapted_execution(&ProjectTemplateSnapshot::new(
+            selected_entry.clone(),
+        )?)?;
+    }
     if let Some(manifest) = entry.as_ref().and_then(|entry| entry.manifest.as_ref()) {
         crate::options_provider::reject_fixture_execution(manifest)?;
         crate::acknowledgements::validate_preparation(
@@ -549,15 +586,30 @@ pub async fn prepare(
         .ensure_ready()
         .await?;
     }
-    // Verify external content before creating a destination or recording a project.
+    // Verify reviewed source content before creating a destination or recording a project.
     // Retain this exact checkout through azd init; do not fetch it a second time.
-    let external_checkout = if request.source_mode == "externalCatalog" {
+    let reviewed_checkout = if request.source_mode == "externalCatalog"
+        || cli_pilot
+        || standalone_cli
+    {
         let entry = entry.as_ref().expect("resolved template");
         let checkout =
-            checkout_pinned_template(cache_root, &entry.repository, &entry.commit, &entry.id)
-                .await?;
+            checkout_pinned_template(cache_root, &entry.repository, &entry.commit, &entry.id).await;
+        let checkout = match checkout {
+            Err(error) if cli_pilot || standalone_cli => return Err(AppError::Invalid(format!(
+                "Could not retrieve the exact catalog source {} at {}. A local-only commit must be published to the configured repository before catalog preparation. {error}",
+                entry.repository, entry.commit
+            ))),
+            result => result?,
+        };
         let source = template_path(checkout.path(), entry)?;
-        crate::catalog::validate_external_checkout(entry, &source)?;
+        if cli_pilot {
+            crate::catalog::validate_cli_pilot_checkout(entry, &source)?;
+        } else if standalone_cli {
+            crate::catalog::validate_standalone_cli_checkout(entry, &source)?;
+        } else {
+            crate::catalog::validate_external_checkout(entry, &source)?;
+        }
         Some(checkout)
     } else {
         None
@@ -575,6 +627,13 @@ pub async fn prepare(
                 .and_then(|sessions| sessions.acknowledgement_catalog())
                 .as_deref(),
         )?;
+    }
+    if request.source_mode == "github" && database.project_by_path(&request.destination)?.is_some()
+    {
+        return Err(AppError::Invalid(
+            "Choose a fresh destination for the GitHub template. This folder is already registered."
+                .into(),
+        ));
     }
     let environment_assignments = environment_assignments(&request, entry.as_ref())?;
     let destination = ensure_destination(&request.destination, existing_project)?;
@@ -607,9 +666,9 @@ pub async fn prepare(
     if !existing_project {
         let mut temporary_checkout = None;
         let source = match request.source_mode.as_str() {
-            "externalCatalog" => {
+            "externalCatalog" | "catalog" if reviewed_checkout.is_some() => {
                 template_path(
-                    external_checkout.as_ref().expect("verified external checkout").path(),
+                    reviewed_checkout.as_ref().expect("verified checkout").path(),
                     entry.as_ref().expect("resolved template"),
                 )?
             }
@@ -691,6 +750,7 @@ pub async fn prepare(
                         platforms: vec![],
                         manifest: None,
                         manifest_sha256: None,
+                        local_only: None,
                         source: Some("external".into()),
                         trusted: false,
                     },
@@ -705,29 +765,7 @@ pub async fn prepare(
                 ))
             }
         };
-        let mut args = vec![
-            "init".into(),
-            "--template".into(),
-            source.display().to_string(),
-            "--environment".into(),
-            request.environment.clone(),
-            "--location".into(),
-            request.location.clone(),
-            "--no-prompt".into(),
-        ];
-        if let Some(subscription) = request
-            .subscription
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        {
-            args.extend(["--subscription".into(), subscription.into()]);
-        }
-        run_checked(
-            CommandSpec::new(Executable::Azd, args).cwd(&destination),
-            "Initializing azd project",
-            Duration::from_secs(180),
-        )
-        .await?;
+        initialize_azd_project(&source, &destination, &request).await?;
         drop(temporary_checkout);
     } else if !destination.join("azure.yaml").is_file() {
         return Err(AppError::Invalid(
@@ -784,6 +822,124 @@ pub async fn prepare(
     Ok(project)
 }
 
+async fn initialize_azd_project(
+    source: &Path,
+    destination: &Path,
+    request: &PrepareDeploymentRequest,
+) -> AppResult<()> {
+    let mut args = vec![
+        "init".into(),
+        "--template".into(),
+        source.display().to_string(),
+        "--environment".into(),
+        request.environment.clone(),
+        "--location".into(),
+        request.location.clone(),
+        "--no-prompt".into(),
+    ];
+    if let Some(subscription) = request
+        .subscription
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        args.extend(["--subscription".into(), subscription.into()]);
+    }
+    run_checked(
+        CommandSpec::new(Executable::Azd, args).cwd(destination),
+        "Initializing azd project",
+        Duration::from_secs(180),
+    )
+    .await?;
+    Ok(())
+}
+
+fn validate_cli_pilot_target(
+    request: &PrepareDeploymentRequest,
+    entry: &CatalogEntry,
+) -> AppResult<()> {
+    let (id_key, location_key) = cli_pilot_workspace_keys(&entry.id);
+    let value = |key: &str| {
+        request
+            .environment_values
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+    };
+    validate_cli_pilot_workspace(
+        request.subscription.as_deref(),
+        request.resource_group.as_deref(),
+        value(id_key).unwrap_or_default(),
+        value(location_key).unwrap_or_default(),
+    )
+}
+
+pub(crate) fn cli_pilot_workspace_keys(template_id: &str) -> (&'static str, &'static str) {
+    if template_id == "pim-notifications-cli" {
+        (
+            "AZD_PIM_SENTINEL_WORKSPACE_RESOURCE_ID",
+            "AZD_PIM_SENTINEL_WORKSPACE_LOCATION",
+        )
+    } else {
+        (
+            "AZD_CA_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID",
+            "AZD_CA_LOG_ANALYTICS_WORKSPACE_LOCATION",
+        )
+    }
+}
+
+fn validate_optional_monitor_workspace(request: &PrepareDeploymentRequest) -> AppResult<()> {
+    let value = |key| {
+        request
+            .environment_values
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim()
+    };
+    let id = value("AZD_MONITOR_WORKSPACE_RESOURCE_ID");
+    let location = value("AZD_MONITOR_WORKSPACE_LOCATION");
+    if id.is_empty() && location.is_empty() {
+        return Ok(());
+    }
+    if !location.eq_ignore_ascii_case(&request.location) || location.is_empty() {
+        return Err(AppError::Invalid(
+            "Select a shared workspace in the deployment region, or leave both workspace values blank.".into(),
+        ));
+    }
+    let deployment_group = format!("rg-{}", request.environment);
+    validate_cli_pilot_workspace(
+        request.subscription.as_deref(),
+        Some(&deployment_group),
+        id,
+        location,
+    )
+}
+
+pub(crate) fn validate_cli_pilot_workspace(
+    subscription: Option<&str>,
+    resource_group: Option<&str>,
+    id: &str,
+    location: &str,
+) -> AppResult<()> {
+    static WORKSPACE_ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^/subscriptions/([0-9a-f-]{36})/resourceGroups/([a-z0-9._()-]{1,90})",
+            r"/providers/Microsoft\.OperationalInsights/workspaces/[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$"
+        ))
+        .expect("static Log Analytics resource ID pattern")
+    });
+    let correct_target = WORKSPACE_ID.captures(id).is_some_and(|parts| {
+        subscription.is_some_and(|expected| expected.eq_ignore_ascii_case(&parts[1]))
+            && resource_group
+                .is_some_and(|target| !target.is_empty() && !target.eq_ignore_ascii_case(&parts[2]))
+    });
+    if !correct_target || validate_location(location).is_err() {
+        return Err(AppError::Invalid(
+            "Select a workspace and region in the deployment subscription, outside the dedicated deployment resource group.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn ensure_reviewed_contract_digest(
     request: &PrepareDeploymentRequest,
     snapshot: &ProjectTemplateSnapshot,
@@ -799,14 +955,25 @@ fn ensure_reviewed_contract_digest(
 #[cfg(test)]
 mod tests {
     use super::{
-        environment_assignments, environment_exists, validate_optional_guid,
-        validate_resource_group, validate_template_tree, MAX_TEMPLATE_FILE_BYTES,
+        environment_assignments, environment_exists, validate_environment_name,
+        validate_optional_guid, validate_resource_group, validate_template_tree,
+        MAX_TEMPLATE_FILE_BYTES,
     };
     use crate::{
         catalog::entry_by_id,
         models::{PrepareDeploymentRequest, ProjectEnvironment, ProjectTemplateSnapshot},
     };
     use serde_json::json;
+
+    #[test]
+    fn environment_names_accept_periods_and_parentheses_but_reject_path_components() {
+        for name in ["lab.v1(test)", "sandbox_2", "pilot-west"] {
+            assert!(validate_environment_name(name).is_ok(), "{name}");
+        }
+        for name in ["", ".", "..", "../pilot", "pilot/test"] {
+            assert!(validate_environment_name(name).is_err(), "{name}");
+        }
+    }
 
     #[test]
     fn template_tree_limits_files_and_total_content() {
@@ -932,6 +1099,30 @@ mod tests {
     }
 
     #[test]
+    fn cli_pilot_requires_a_same_subscription_workspace_in_another_group() {
+        let subscription = "11111111-1111-1111-1111-111111111111";
+        for (id, prefix) in [
+            ("pim-notifications-cli", "AZD_PIM_SENTINEL_WORKSPACE"),
+            ("risk-based-ca-cli", "AZD_CA_LOG_ANALYTICS_WORKSPACE"),
+        ] {
+            let entry = entry_by_id(id).unwrap();
+            let mut request = myworkid_request();
+            request.subscription = Some(subscription.into());
+            request.resource_group = Some("dedicated".into());
+            request.environment_values = HashMap::from([
+                (format!("{prefix}_RESOURCE_ID"), json!(format!("/subscriptions/{subscription}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-logs"))),
+                (format!("{prefix}_LOCATION"), json!("eastus")),
+            ]);
+            assert!(super::validate_cli_pilot_target(&request, &entry).is_ok());
+            request.resource_group = Some("FOUNDATION".into());
+            assert!(super::validate_cli_pilot_target(&request, &entry).is_err());
+            request.resource_group = Some("dedicated".into());
+            request.subscription = Some("22222222-2222-2222-2222-222222222222".into());
+            assert!(super::validate_cli_pilot_target(&request, &entry).is_err());
+        }
+    }
+
+    #[test]
     fn changed_manifest_invalidates_the_reviewed_preparation_contract() {
         let entry = entry_by_id("myworkid").unwrap();
         let snapshot = ProjectTemplateSnapshot::new(entry.clone()).unwrap();
@@ -959,8 +1150,30 @@ mod tests {
         let source = root.path().join("fixture-source");
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("azure.yaml"), "name: local-preparation-smoke\n").unwrap();
+        // The inferred deployment contract requires a signed-in azd connection.
+        // This fixture exercises local initialization and needs only the azd executable.
+        std::fs::write(
+            source.join("azd-gui.json"),
+            json!({
+                "schemaVersion": "1.0",
+                "prerequisites": [{
+                    "id": "azd",
+                    "name": "Azure Developer CLI",
+                    "kind": "tool",
+                    "required": true
+                }],
+                "connections": [],
+                "configuration": { "groups": [] }
+            })
+            .to_string(),
+        )
+        .unwrap();
         let inspection = crate::catalog::inspect_local(source.to_str().unwrap()).unwrap();
+        assert_eq!(inspection.manifest_source, "embedded");
         let mut request = myworkid_request();
+        request.reviewed_contract_digest = ProjectTemplateSnapshot::new(inspection.entry.clone())
+            .unwrap()
+            .digest;
         request.template_id = inspection.entry.id;
         request.source_mode = "localTemplate".into();
         request.source_path = Some(source.display().to_string());
@@ -970,20 +1183,259 @@ mod tests {
             .join("selected-destination")
             .display()
             .to_string();
-        request.tenant = None;
-        request.subscription = None;
-        request.resource_group = None;
+        request.resource_group = Some("rg-local-preparation-smoke".into());
+        let tenant = request.tenant.clone().unwrap();
+        let subscription = request.subscription.clone().unwrap();
         request.environment_values.clear();
         let database = crate::persistence::Database::open(&root.path().join("review.db")).unwrap();
         let project = super::prepare(request, &root.path().join("cache"), &database, None)
             .await
             .unwrap();
-        assert!(std::path::Path::new(&project.path)
-            .join("azure.yaml")
-            .is_file());
-        assert!(std::path::Path::new(&project.path)
-            .join(".azure/dev/.env")
-            .is_file());
+        let destination = std::path::Path::new(&project.path);
+        assert!(destination.join("azure.yaml").is_file());
+        assert!(destination.join(".azure/dev/.env").is_file());
+        let values = crate::azd::environment_get_values(destination, "dev")
+            .await
+            .unwrap();
+        assert_eq!(values["AZURE_TENANT_ID"], tenant);
+        assert_eq!(values["AZURE_SUBSCRIPTION_ID"], subscription);
+        assert_eq!(values["AZURE_RESOURCE_GROUP"], "rg-local-preparation-smoke");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed azd and both exact local template archives in AZD_GUI_TEST_CLI_PILOT_SOURCES"]
+    async fn installed_azd_prepares_the_selected_destination_for_cli_pilots() {
+        let sources = std::path::PathBuf::from(
+            std::env::var_os("AZD_GUI_TEST_CLI_PILOT_SOURCES")
+                .expect("stage the pinned pilot fixtures"),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let database = crate::persistence::Database::open(&root.path().join("review.db")).unwrap();
+        for (id, workspace_prefix, mode_key, mode) in [
+            (
+                "pim-notifications-cli",
+                "AZD_PIM_SENTINEL_WORKSPACE",
+                "AZD_PIM_MODE",
+                "plan",
+            ),
+            (
+                "risk-based-ca-cli",
+                "AZD_CA_LOG_ANALYTICS_WORKSPACE",
+                "AZD_CA_POLICY_STATE",
+                "reportOnly",
+            ),
+        ] {
+            let entry = entry_by_id(id).unwrap();
+            let source = sources.join(id);
+            let destination = root.path().join(id);
+            assert!(crate::catalog::is_cli_pilot(&entry));
+            crate::catalog::validate_cli_pilot_checkout(&entry, &source).unwrap();
+
+            let mut request = myworkid_request();
+            request.template_id = id.into();
+            request.destination = destination.display().to_string();
+            request.environment = format!("{id}.lab(test)");
+            request.resource_group = Some(format!("{id}-rg"));
+            let workspace = format!(
+                "/subscriptions/{}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-logs",
+                request.subscription.as_deref().unwrap()
+            );
+            request.environment_values = HashMap::from([
+                (format!("{workspace_prefix}_RESOURCE_ID"), json!(workspace)),
+                (format!("{workspace_prefix}_LOCATION"), json!("eastus")),
+                (mode_key.into(), json!(mode)),
+            ]);
+            if id == "risk-based-ca-cli" {
+                request.environment_values.extend([
+                    ("AZD_CA_NOTIFICATION_MODE".into(), json!("logAnalytics")),
+                    (
+                        "AZD_CA_EMERGENCY_ACCESS_GROUP_ID".into(),
+                        json!("33333333-3333-3333-3333-333333333333"),
+                    ),
+                ]);
+            }
+            super::validate_cli_pilot_target(&request, &entry).unwrap();
+            let assignments = environment_assignments(&request, Some(&entry)).unwrap();
+            std::fs::create_dir(&destination).unwrap();
+            // Exercise the materialization used after source and readiness approval, without contacting Azure.
+            super::initialize_azd_project(&source, &destination, &request)
+                .await
+                .unwrap();
+            crate::azd::environment_set_values(&destination, &request.environment, &assignments)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                std::fs::read(destination.join("azure.yaml")).unwrap(),
+                std::fs::read(source.join("azure.yaml")).unwrap()
+            );
+            assert!(destination
+                .join(".azure")
+                .join(&request.environment)
+                .join(".env")
+                .is_file());
+            assert!(!destination.join("reports").exists());
+            let values = crate::azd::environment_get_values(&destination, &request.environment)
+                .await
+                .unwrap();
+            for (key, expected) in assignments {
+                assert_eq!(
+                    values.get(&key),
+                    Some(&expected),
+                    "wrong saved value for {key}"
+                );
+            }
+            let project = crate::models::ProjectSummary {
+                id: id.into(),
+                name: id.into(),
+                path: destination.canonicalize().unwrap().display().to_string(),
+                environment: Some(request.environment.clone()),
+                template_id: Some(id.into()),
+                revision: Some(entry.commit.clone()),
+                last_operation: None,
+                state: "prepared".into(),
+            };
+            database.upsert_project(&project).unwrap();
+            let snapshot = ProjectTemplateSnapshot::new(entry).unwrap();
+            database.save_project_template(&project, &snapshot).unwrap();
+            for action in [
+                crate::terminal::PilotAction::Up,
+                crate::terminal::PilotAction::Down,
+            ] {
+                let review = crate::terminal::PilotTerminalReview::inspect(
+                    &database,
+                    &project.path,
+                    &request.environment,
+                    action,
+                )
+                .unwrap();
+                let confirmation = review.confirmation();
+                for detail in [
+                    &project.path,
+                    &request.environment,
+                    &values["AZURE_TENANT_ID"],
+                    &values["AZURE_SUBSCRIPTION_ID"],
+                    &values["AZURE_RESOURCE_GROUP"],
+                    &values["AZD_GUI_AZURE_CLOUD"],
+                    &values[&format!("{workspace_prefix}_RESOURCE_ID")],
+                ] {
+                    assert!(
+                        confirmation.contains(detail.as_str()),
+                        "missing reviewed value {detail}"
+                    );
+                }
+                assert!(confirmation.contains(&format!("azd {}", action.command())));
+                assert!(confirmation.contains(&format!("{workspace_prefix}_LOCATION: eastus")));
+            }
+            assert!(crate::terminal::PilotTerminalReview::inspect(
+                &database,
+                &project.path,
+                "another-environment",
+                crate::terminal::PilotAction::Up,
+            )
+            .is_err());
+            crate::azd::environment_set_values(
+                &destination,
+                &request.environment,
+                &[("AZURE_RESOURCE_GROUP".into(), "foundation".into())],
+            )
+            .await
+            .unwrap();
+            assert!(crate::terminal::PilotTerminalReview::inspect(
+                &database,
+                &project.path,
+                &request.environment,
+                crate::terminal::PilotAction::Down,
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed azd and exact standalone archives in AZD_GUI_TEST_STANDALONE_SOURCES"]
+    async fn installed_azd_prepares_reviewed_standalone_catalog_projects() {
+        let sources = std::path::PathBuf::from(
+            std::env::var_os("AZD_GUI_TEST_STANDALONE_SOURCES")
+                .expect("stage the standalone archives"),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let entries = crate::catalog::bundled_catalog().unwrap().entries;
+        let mut tested = 0;
+        for entry in entries
+            .iter()
+            .filter(|entry| crate::catalog::standalone_template_name(entry).is_some())
+        {
+            let source = sources.join(&entry.id);
+            crate::catalog::validate_standalone_cli_checkout(entry, &source).unwrap();
+            let mut request = myworkid_request();
+            request.template_id = entry.id.clone();
+            request.environment = "portfolio-lab".into();
+            request.destination = root.path().join(&entry.id).display().to_string();
+            request.resource_group = None;
+            request.environment_values.clear();
+            let destination = std::path::Path::new(&request.destination);
+            std::fs::create_dir(destination).unwrap();
+            super::initialize_azd_project(&source, destination, &request)
+                .await
+                .unwrap();
+            let before = crate::azd::environment_get_values(destination, &request.environment)
+                .await
+                .unwrap();
+            assert!(!before.contains_key("AZD_MONITOR_WORKSPACE_RESOURCE_ID"));
+            if matches!(
+                entry.id.as_str(),
+                "auth-notifications" | "device-notifications"
+            ) {
+                let workspace = format!("/subscriptions/{}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-logs", request.subscription.as_deref().unwrap());
+                request
+                    .environment_values
+                    .insert("AZD_MONITOR_WORKSPACE_RESOURCE_ID".into(), json!(workspace));
+                assert!(super::validate_optional_monitor_workspace(&request).is_err());
+                request.environment_values.insert(
+                    "AZD_MONITOR_WORKSPACE_LOCATION".into(),
+                    json!(request.location),
+                );
+                super::validate_optional_monitor_workspace(&request).unwrap();
+                let assignments = environment_assignments(&request, Some(entry)).unwrap();
+                crate::azd::environment_set_values(destination, &request.environment, &assignments)
+                    .await
+                    .unwrap();
+                let saved = crate::azd::environment_get_values(destination, &request.environment)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    saved.get("AZD_MONITOR_WORKSPACE_RESOURCE_ID"),
+                    Some(&workspace)
+                );
+                assert_eq!(
+                    saved.get("AZD_MONITOR_WORKSPACE_LOCATION"),
+                    Some(&request.location)
+                );
+            }
+            assert_eq!(
+                std::fs::read(destination.join("azure.yaml")).unwrap(),
+                std::fs::read(source.join("azure.yaml")).unwrap()
+            );
+            assert!(!destination.join("reports").exists());
+            tested += 1;
+        }
+        assert_eq!(tested, 16);
+    }
+
+    #[tokio::test]
+    async fn private_templates_require_the_local_cli_before_any_checkout() {
+        let cache = tempfile::tempdir().unwrap();
+        let database =
+            crate::persistence::Database::open(&cache.path().join("projects.db")).unwrap();
+        for id in ["auth-notifications", "entra-iga"] {
+            let mut request = myworkid_request();
+            request.template_id = id.into();
+            request.source_revision = Some(entry_by_id(id).unwrap().commit);
+            let error = super::resolve_entry_with_local_source(&request, &database, None)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("authorized local checkout"));
+        }
     }
 
     #[tokio::test]

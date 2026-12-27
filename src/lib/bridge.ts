@@ -28,6 +28,7 @@ import type {
   ExecutionApprovalGrant,
   ExecutionApprovalRequest,
   ExternalTerminalLaunch,
+  PilotTerminalAction,
   OperationEvent,
   PermissionCheckRequest,
   PermissionCheckResult,
@@ -150,7 +151,7 @@ export async function inspectLocalTemplate(path: string): Promise<TemplateInspec
   return invoke<TemplateInspection>("inspect_local_template", { path });
 }
 
-export async function inspectGitHubTemplate(url: string): Promise<TemplateInspection> {
+export async function inspectGitHubTemplate(url: string, revision?: string): Promise<TemplateInspection> {
   if (!isTauri()) {
     const entry = structuredClone(
       mockBootstrap.catalog.entries.find((candidate) => candidate.id === "maester-automation")!
@@ -158,7 +159,7 @@ export async function inspectGitHubTemplate(url: string): Promise<TemplateInspec
     entry.id = "github-template";
     entry.title = url.split("/").filter(Boolean).at(-1) ?? "GitHub template";
     entry.repository = url;
-    entry.commit = "0123456789abcdef0123456789abcdef01234567";
+    entry.commit = revision ?? "0123456789abcdef0123456789abcdef01234567";
     entry.source = "external";
     entry.trusted = false;
     previewInspectedEntries.set(entry.id, structuredClone(entry));
@@ -170,7 +171,7 @@ export async function inspectGitHubTemplate(url: string): Promise<TemplateInspec
       warnings: ["This repository requires review. Review the pinned revision before deployment."]
     };
   }
-  return invoke<TemplateInspection>("inspect_github_template", { url });
+  return invoke<TemplateInspection>("inspect_github_template", revision ? { url, revision } : { url });
 }
 
 export async function previewExternalCatalog(url: string): Promise<ExternalCatalogPreview> {
@@ -300,6 +301,11 @@ export async function listVisibleProfiles(providerId: ProfileProvider): Promise<
   return invoke<VisibleProfiles>("list_visible_profiles", { providerId });
 }
 
+export async function listLogAnalyticsWorkspaces(subscriptionId: string): Promise<{ id: string; location: string }[]> {
+  if (!isTauri()) return [];
+  return invoke("list_log_analytics_workspaces", { subscriptionId });
+}
+
 export async function discoverAzureScope(
   subscriptionId?: string,
   refresh = false
@@ -371,19 +377,21 @@ export async function requestExecutionApproval(
 
 export async function openExternalTerminal(
   projectPath: string,
-  environment?: string
+  environment?: string,
+  pilotAction?: PilotTerminalAction
 ): Promise<ExternalTerminalLaunch> {
   if (!isTauri()) {
     return {
       projectPath,
       environment,
       workingDirectory: projectPath,
-      command: environment ? `azd up --environment ${environment}` : "azd up",
+      command: environment ? `azd ${pilotAction ?? "up"} --environment ${environment}` : "azd up",
+      ...(pilotAction ? { action: pilotAction } : {}),
       opened: true,
       historical: false
     };
   }
-  return invoke<ExternalTerminalLaunch>("open_external_terminal", { projectPath, environment });
+  return invoke<ExternalTerminalLaunch>("open_external_terminal", { projectPath, environment, ...(pilotAction ? { pilotAction } : {}) });
 }
 
 export async function getExternalTerminalHandoff(projectPath: string, environment?: string): Promise<ExternalTerminalLaunch | null> {
@@ -470,10 +478,10 @@ export async function checkRequirementPermissions(
 }
 
 export async function requestGraphSession(
-  selection: RequirementSelection, snapshot: RequirementSnapshot, account: string, clientId: string
+  selection: RequirementSelection, snapshot: RequirementSnapshot, account: string
 ): Promise<void> {
   if (!isTauri()) return;
-  await invoke("request_graph_session", { selection, expectedDigest: snapshot.digest, account, clientId });
+  await invoke("request_graph_session", { selection, expectedDigest: snapshot.digest, account });
 }
 
 export async function disposeGraphSession(): Promise<void> {

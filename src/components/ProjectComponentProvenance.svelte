@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
   import { getProjectComponentProvenance, getTemplateComponentProvenance, openExternalUrl } from "../lib/bridge";
@@ -8,17 +8,21 @@
   import { componentReasonText, componentStatusLabels, type ComponentProvenanceRead } from "../lib/component-provenance";
   import type { CatalogEntry, LocalSourceBinding, ProjectSummary } from "../lib/types";
 
-  export let project: ProjectSummary | undefined = undefined;
-  export let projectEntry: CatalogEntry | undefined = undefined;
-  export let template: LocalSourceBinding | undefined = undefined;
+  interface Props {
+    project?: ProjectSummary | undefined;
+    projectEntry?: CatalogEntry | undefined;
+    template?: LocalSourceBinding | undefined;
+  }
+
+  let { project = undefined, projectEntry = undefined, template = undefined }: Props = $props();
   const absent: ComponentProvenanceRead = { state: "notFound", unknownMetadata: false, components: [] };
-  let result = absent;
-  let loading = false;
+  let result = $state.raw(absent);
+  let loading = $state(false);
   let request = 0;
-  let currentSource = "";
-  let failedGuideFor: string | undefined;
-  let updates: ComponentUpdates | null = null;
-  let checking = false;
+  let currentSource = $state("");
+  let failedGuideFor = $state<string | undefined | undefined>();
+  let updates = $state.raw<ComponentUpdates | null>(null);
+  let checking = $state(false);
   let updateRequest = 0;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
@@ -80,11 +84,14 @@
     }
   }
 
-  $: guideUrl = !template && projectEntry && project?.templateId === projectEntry.id
+  let guideUrl = $derived(!template && projectEntry && project?.templateId === projectEntry.id
     && project.revision === projectEntry.commit && result.state === "available" && result.components.length > 0
-    ? reviewedCatalogComponentSnapshot(projectEntry)?.updateGuideUrl : undefined;
-  $: sourceKey = template ? template.sourcePath + "|" + template.contentDigest : project?.path ?? "";
-  $: if (sourceKey !== currentSource) void refresh(sourceKey, project?.path ?? "", template);
+    ? reviewedCatalogComponentSnapshot(projectEntry)?.updateGuideUrl : undefined);
+  let sourceKey = $derived(template ? template.sourcePath + "|" + template.contentDigest : project?.path ?? "");
+  $effect.pre(() => {
+    const source = sourceKey;
+    if (source !== untrack(() => currentSource)) untrack(() => { void refresh(source, project?.path ?? "", template); });
+  });
   onDestroy(() => { request += 1; updateRequest += 1; clearTimeout(expiry); });
 </script>
 
@@ -114,7 +121,7 @@
         <p class="callout warning">Update information is stale. Last successful check: {updates.checkedAt}.</p>
       {/if}
       {#each result.components as component}
-        {@const update = updates?.updates.find((item) => item.id === component.id)}
+        {const update = $derived(updates?.updates.find((item) => item.id === component.id))}
         <article aria-label={`Component ${component.id}`}>
           <div class="section-toolbar">
             <h3>{component.id}</h3>
@@ -167,12 +174,12 @@
     {/if}
     <div class="project-deployment-actions">
       {#if guideUrl}
-        <button class="secondary compact" disabled={loading} on:click={openUpdateGuide}>Open update guide</button>
+        <button class="secondary compact" disabled={loading} onclick={openUpdateGuide}>Open update guide</button>
       {/if}
       {#if result.state === "available" && result.components.length}
-        <button class="secondary compact" disabled={checking || loading} on:click={() => refresh(sourceKey, project?.path ?? "", template, true)}><Icon name="refresh" size={14} /> Check for updates</button>
+        <button class="secondary compact" disabled={checking || loading} onclick={() => refresh(sourceKey, project?.path ?? "", template, true)}><Icon name="refresh" size={14} /> Check for updates</button>
       {/if}
-      <button class="secondary compact" disabled={loading} on:click={() => refresh(sourceKey, project?.path ?? "", template)}><Icon name="refresh" size={14} /> Refresh components</button>
+      <button class="secondary compact" disabled={loading} onclick={() => refresh(sourceKey, project?.path ?? "", template)}><Icon name="refresh" size={14} /> Refresh components</button>
     </div>
   </section>
 {/if}

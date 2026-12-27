@@ -1,0 +1,206 @@
+{
+  "$schema": "../../schemas/azd-gui.schema.json",
+  "schemaVersion": "1.0",
+  "requiresInteractiveTerminal": true,
+  "minimumAzdVersion": "1.23.5",
+  "prerequisites": [
+    {
+      "id": "azd",
+      "name": "Azure Developer CLI",
+      "kind": "tool",
+      "minimumVersion": "1.23.5",
+      "required": true,
+      "installProvider": "manual"
+    },
+    {
+      "id": "az-cli",
+      "name": "Azure CLI",
+      "kind": "tool",
+      "minimumVersion": "2.60.0",
+      "required": true,
+      "installProvider": "azdTool",
+      "installId": "az-cli",
+      "documentationUrl": "https://learn.microsoft.com/cli/azure/install-azure-cli"
+    },
+    {
+      "id": "pwsh",
+      "name": "PowerShell",
+      "kind": "tool",
+      "minimumVersion": "7.6.0",
+      "required": true,
+      "installProvider": "manual",
+      "documentationUrl": "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+    },
+    {
+      "id": "exchange-online-management",
+      "name": "ExchangeOnlineManagement",
+      "kind": "powershellModule",
+      "required": true,
+      "condition": { "field": "includeExchange", "equals": true },
+      "installProvider": "manual",
+      "documentationUrl": "https://learn.microsoft.com/powershell/exchange/exchange-online-powershell-v2"
+    }
+  ],
+  "connections": [
+    {
+      "id": "azd",
+      "name": "Azure Developer CLI",
+      "required": true,
+      "reason": "Provision the Automation Account and supporting resources."
+    },
+    {
+      "id": "azureCli",
+      "name": "Azure CLI",
+      "required": true,
+      "scopes": ["https://management.azure.com/.default", "https://graph.microsoft.com/.default"],
+      "reason": "Run interactive ARM, Graph, Exchange, Entra role, Azure RBAC, and cleanup hooks. Redeployment can remove an existing Automation Account delete lock and replace all its job schedules. Read checks do not prove authority to make these changes."
+    }
+  ],
+  "configuration": {
+    "groups": [
+      {
+        "id": "features",
+        "title": "Maester coverage",
+        "description": "The raw template defaults the dashboard, Exchange, Teams, and Azure integrations to off. This wizard writes guided choices: Exchange, Teams, and Azure on, dashboard off, with the Extended permission profile. Turning a deployed feature off is additive: it does not remove earlier resources or assignments and can overwrite their tracked cleanup IDs. Run teardown before disabling a feature, or independently discover and remove the residual changes. Review each choice or apply Minimal pilot below.",
+        "fields": [
+          {
+            "id": "includeWebApp",
+            "environmentVariable": "INCLUDE_WEB_APP",
+            "label": "Include secured web dashboard",
+            "help": "Adds an App Service dashboard and creates or updates its Easy Auth Entra application and service principal. Grants all-principals delegated consent for openid, profile, email, and User.Read. The selected security group gates access. Review the App Service SKU and ongoing cost before enabling.",
+            "type": "boolean",
+            "default": false
+          },
+          {
+            "id": "includeExchange",
+            "environmentVariable": "INCLUDE_EXCHANGE",
+            "label": "Include Exchange checks",
+            "help": "Grants Exchange.ManageAsApp and attempts a best-effort Exchange View-Only Configuration role assignment. Setup requires ExchangeOnlineManagement on this computer; the Automation runtime module is deployed even when these checks are off. Automated teardown does not guarantee cleanup of Exchange service-principal and role assignments; review them separately.",
+            "type": "boolean",
+            "default": true
+          },
+          {
+            "id": "includeTeams",
+            "environmentVariable": "INCLUDE_TEAMS",
+            "label": "Include Teams checks",
+            "help": "Assigns the Entra Teams Reader role to the automation identity.",
+            "type": "boolean",
+            "default": true
+          },
+          {
+            "id": "includeAzure",
+            "environmentVariable": "INCLUDE_AZURE",
+            "label": "Include Azure checks",
+            "help": "Assigns Azure Reader to the automation identity at each configured scope, or the selected subscription when scopes are blank. A management-group scope extends read access across its descendant subscriptions; choose the narrowest scope needed.",
+            "type": "boolean",
+            "default": true
+          }
+        ]
+      },
+      {
+        "id": "webApp",
+        "title": "Web dashboard",
+        "condition": { "field": "includeWebApp", "equals": true },
+        "fields": [
+          {
+            "id": "securityGroupObjectId",
+            "lookup": "securityGroup",
+            "environmentVariable": "SECURITY_GROUP_OBJECT_ID",
+            "label": "Allowed security group",
+            "type": "entraObject",
+            "required": true,
+            "help": "Object ID of the Entra security group allowed through App Service Easy Auth."
+          },
+          {
+            "id": "webAppSku",
+            "environmentVariable": "WEB_APP_SKU",
+            "label": "App Service SKU",
+            "type": "text",
+            "required": true,
+            "default": "F1",
+            "help": "F1 is the Free tier with shared capacity and limits. Choosing a paid App Service SKU adds ongoing cost; check regional availability and pricing before deployment."
+          }
+        ]
+      },
+      {
+        "id": "notifications",
+        "title": "Notifications",
+        "fields": [
+          {
+            "id": "mailRecipient",
+            "environmentVariable": "MAIL_RECIPIENT",
+            "label": "Mail recipient",
+            "type": "text",
+            "help": "Optional recipient for Maester email notifications. Providing a recipient also grants Microsoft Graph Mail.Send to the automation identity."
+          }
+        ]
+      },
+      {
+        "id": "advancedPermissions",
+        "title": "Advanced permissions",
+        "fields": [
+          {
+            "id": "permissionProfile",
+            "environmentVariable": "PERMISSION_PROFILE",
+            "label": "Permission profile",
+            "help": "Minimal grants eight baseline Graph application read roles to the automation identity and still makes directory permission assignments. Extended adds eleven application roles for device, security, SharePoint, and hunting coverage. Neither profile is a read-only setup; review directory changes before deployment.",
+            "type": "select",
+            "required": true,
+            "default": "Extended",
+            "options": [
+              { "label": "Extended", "value": "Extended" },
+              { "label": "Minimal", "value": "Minimal" }
+            ]
+          },
+          {
+            "id": "azureRbacScopes",
+            "environmentVariable": "AZURE_RBAC_SCOPES",
+            "label": "Azure RBAC scopes",
+            "type": "text",
+            "condition": { "field": "includeAzure", "equals": true },
+            "help": "Optional semicolon-separated ARM scope IDs for Azure Reader assignments. Blank means the selected subscription. Management-group scopes also cover descendant subscriptions; use narrower scopes when possible."
+          }
+        ]
+      }
+    ]
+  },
+  "recommendationProfiles": [
+    {
+      "id": "minimalPilot",
+      "title": "Minimal pilot",
+      "description": "Disables the dashboard, Exchange, Teams, and Azure checks while keeping the Minimal profile's eight baseline managed-identity Graph application read roles. This still creates directory permission assignments. No email recipient is configured, so no Mail.Send grant is requested.",
+      "values": {
+        "includeWebApp": false,
+        "includeExchange": false,
+        "includeTeams": false,
+        "includeAzure": false,
+        "permissionProfile": "Minimal",
+        "mailRecipient": ""
+      }
+    }
+  ],
+  "permissionChecks": [
+    {
+      "id": "entra-directory-access",
+      "name": "Directory write authority requires operator review",
+      "provider": "graph",
+      "required": true,
+      "description": "Directory read access cannot prove authority to assign application permissions, Entra roles, or delegated consent. Review the privileges required by your selected features before running the interactive hooks."
+    },
+    {
+      "id": "azure-subscription-access",
+      "name": "Azure subscription access",
+      "provider": "azure",
+      "required": true,
+      "description": "Azure CLI can complete a live ARM read of the selected enabled subscription in the selected tenant."
+    },
+    {
+      "id": "graph-directory-read",
+      "name": "Dashboard directory access",
+      "provider": "graph",
+      "required": true,
+      "condition": { "field": "includeWebApp", "equals": true },
+      "description": "Check Graph directory reachability for dashboard setup. This read does not prove application creation or delegated consent authority."
+    }
+  ]
+}

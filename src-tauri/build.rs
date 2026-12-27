@@ -31,7 +31,7 @@ fn main() {
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         .env("DOTNET_NOLOGO", "1")
         .output()
-        .expect(".NET 8 SDK is required to build the owned Graph adapter");
+        .expect(".NET 11 SDK is required to build the owned Graph adapter");
     if !result.status.success() {
         panic!(
             "Owned Graph adapter build failed: {}\n{}",

@@ -14,7 +14,7 @@
         "Application.Read.All",
         "User.Read"
       ],
-      "reason": "Read the signed-in user's ID for the session probe and verify one application by object ID."
+      "reason": "Use your own delegated public-client app to verify the signed-in identity and inspect one application by object ID."
     }
   ],
   "configuration": {

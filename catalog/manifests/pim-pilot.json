@@ -7,9 +7,12 @@
       "name": "Owned native PIM session",
       "required": true,
       "scopes": [
-        "Policy.Read.All"
+        "AuthenticationContext.Read.All",
+        "Policy.Read.All",
+        "RoleManagement.Read.Directory",
+        "RoleManagementPolicy.Read.Directory"
       ],
-      "reason": "Use the supported native PIM workflow. Generic Graph hooks remain blocked."
+      "reason": "Sign in through Microsoft Graph PowerShell as the selected administrator."
     }
   ],
   "configuration": {

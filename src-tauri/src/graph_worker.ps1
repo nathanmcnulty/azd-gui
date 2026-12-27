@@ -1,6 +1,6 @@
-param([string] $AdapterModule = (Join-Path $PSScriptRoot 'GraphAdapter.psm1'))
+param([string] $AdapterModule = (Join-Path $PSScriptRoot 'GraphAdapter.psm1'), [string]$AzureCliPath)
 # One credential and its protected reads live in this PowerShell process.
-# Tokens stay inside managed code. Only registered RPC results cross stdout.
+# Tokens stay inside the worker. Only registered RPC results cross stdout.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -35,33 +35,33 @@ function Get-PimPlannerFailureCode {
         # Locations identify explicit throws in the exact embedded planner, not
         # tenant-controlled names, IDs or exception text. A changed pin must be
         # reviewed with this map; otherwise diagnostics remain safely generic.
-        if ((Get-FileHash -LiteralPath $planner -Algorithm SHA256).Hash -ine '6d9fd45b095ce0f1447e34cf7c90fd272a67a94dc07a4069eb14728cd342e60c') { return $fallback }
+        if ((Get-FileHash -LiteralPath $planner -Algorithm SHA256).Hash -ine 'c70cb7f8de941d346b0289a80e33d5c2bbbc403db59780e85815e9bb6d929b4e') { return $fallback }
         if ($Record.Exception -is [System.Management.Automation.PropertyNotFoundException]) {
             switch ($lineNumber) {
-                { $_ -in @(322, 323, 324) } { return 'PimRoleReferenceDataInvalid' }
-                { $_ -in @(569, 575, 584) } { return 'PimContextIdentityDataInvalid' }
-                { $_ -in @(585, 586, 587, 588, 589) } { return 'PimContextSlotDataInvalid' }
-                { $_ -in @(877, 878, 879, 880, 881, 882, 883, 884, 885) } { return 'PimRolePolicyDataInvalid' }
+                { $_ -in @(344, 345, 346) } { return 'PimRoleReferenceDataInvalid' }
+                { $_ -in @(607, 613, 622) } { return 'PimContextIdentityDataInvalid' }
+                { $_ -in @(623, 624, 625, 626, 627) } { return 'PimContextSlotDataInvalid' }
+                { $_ -in @(915, 916, 917, 918, 919, 920, 921, 922, 923) } { return 'PimRolePolicyDataInvalid' }
             }
             return 'PimPlannerPolicyDataInvalid'
         }
         switch ($lineNumber) {
-            571 { return 'PimContextDuplicateNames' }
-            575 { return 'PimContextAlreadyExists' }
-            596 { return 'PimContextSlotsFull' }
-            756 { return 'PimConditionalAccessDuplicateNames' }
-            770 { return 'PimConditionalAccessCreatePending' }
-            774 { return 'PimConditionalAccessAlreadyExists' }
-            887 { return 'PimRoleContextConflict' }
-            { $_ -in @(297, 303, 307, 312, 316) } { return 'PimConditionalAccessReferenceDataInvalid' }
-            { $_ -in @(878, 880, 882, 884) } { return 'PimRolePolicyDataInvalid' }
-            { $_ -in @(212, 217, 222, 618) } {
+            609 { return 'PimContextDuplicateNames' }
+            613 { return 'PimContextAlreadyExists' }
+            634 { return 'PimContextSlotsFull' }
+            794 { return 'PimConditionalAccessDuplicateNames' }
+            808 { return 'PimConditionalAccessCreatePending' }
+            812 { return 'PimConditionalAccessAlreadyExists' }
+            925 { return 'PimRoleContextConflict' }
+            { $_ -in @(319, 325, 329, 334, 338) } { return 'PimConditionalAccessReferenceDataInvalid' }
+            { $_ -in @(916, 918, 920, 922) } { return 'PimRolePolicyDataInvalid' }
+            { $_ -in @(234, 239, 244, 656) } {
                 return 'PimPlannerPolicyDataInvalid'
             }
         }
     } catch {
         # Diagnostic lookup can never export a path/error or replace the actual
-        # Graph/MSAL classification performed by the caller below.
+        # Graph SDK classification performed by the caller below.
     }
     return $fallback
 }
@@ -82,7 +82,9 @@ try {
                 if ($null -ne $binding) { throw 'Fresh process required.' }
                 $binding = $request.binding
                 $session = [string]$request.sessionId
-                $owned = New-OwnedGraphSession -BindingJson ($binding | ConvertTo-Json -Depth 12 -Compress)
+                $sessionOptions = @{ BindingJson = ($binding | ConvertTo-Json -Depth 12 -Compress) }
+                if ($AzureCliPath) { $sessionOptions.AzureCliPath = $AzureCliPath }
+                $owned = New-OwnedGraphSession @sessionOptions
             }
             elseif ($null -eq $binding -or $request.sessionId -cne $session -or
                 $request.requirementsDigest -cne $binding.requirementsDigest) { throw 'Session binding mismatch.' }
@@ -123,7 +125,7 @@ try {
             }
             elseif ($request.action -eq 'pimPlan') {
                 if (-not $connected) { throw 'No owned authenticated session.' }
-                $requiredScopes = @('AuthenticationContext.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory')
+                $requiredScopes = @('AuthenticationContext.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory', 'RoleManagementPolicy.Read.Directory')
                 if ($binding.purpose -cne 'pimPlan') { throw 'PIM session purpose required.' }
                 if ((($binding.scopes | Sort-Object) -join ',') -cne ($requiredScopes -join ',')) { throw 'PIM read-only scope contract mismatch.' }
                 # These modules are embedded from the pinned public template by
@@ -169,20 +171,20 @@ try {
             [Console]::Out.Flush()
         }
         catch {
-            # Never serialize raw SDK errors, AuthenticationResult or HTTP error bodies.
+            # Never serialize raw SDK errors or HTTP error bodies.
             $code = if ($request -and $request.action -eq 'authenticate') { 'GraphAuthenticationFailed' } elseif ($request -and $request.action -ceq 'applicationRead') { 'ApplicationReadRejected' } elseif ($request -and $request.action -eq 'pimPlan') { 'PimPlannerRejectedConfiguration' } else { 'PimReadFailed' }
             if ($request -and $request.action -in @('pimPlan', 'pimPilotReview', 'pimPilotApply')) { $code = Get-PimPlannerFailureCode -Record $_ }
             $exception = $_.Exception
             for ($depth = 0; $null -ne $exception -and $depth -lt 8; $depth++) {
                 if ($exception -is [AzdGui.GraphAdapter.GraphBoundaryException]) {
-                    if ($exception.Code -in @('GraphReadDenied', 'GraphReadBadRequest', 'GraphReadNotFound', 'GraphReadThrottled', 'GraphDelegatedScopeMissing', 'GraphIdentityMismatch', 'GraphIdentityOrGrantsChanged', 'ApplicationReadUnavailable', 'PimVerificationBudgetExceeded', 'PimReadBudgetOrSessionRejected', 'PimResponseLimitExceeded', 'GraphRedirectRejected', 'GraphReadFailed')) { $code = $exception.Code }
+                    if ($exception.Code -in @('GraphInteractionRequired', 'GraphReadDenied', 'GraphReadBadRequest', 'GraphReadNotFound', 'GraphReadThrottled', 'GraphDelegatedScopeMissing', 'GraphIdentityMismatch', 'GraphIdentityOrGrantsChanged', 'ApplicationReadUnavailable', 'PimVerificationBudgetExceeded', 'PimReadBudgetOrSessionRejected', 'PimResponseLimitExceeded', 'GraphRedirectRejected', 'GraphReadFailed')) { $code = $exception.Code }
                     elseif ($request.action -cne 'applicationRead') { $code = 'PimReadFailed' }
                     break
                 }
                 if ($exception -is [System.Text.Json.JsonException] -or $exception -is [System.OperationCanceledException]) { if ($request.action -cne 'applicationRead') { $code = 'PimReadFailed' }; break }
-                if ($exception -is [Microsoft.Identity.Client.MsalUiRequiredException]) { $code = 'GraphInteractionRequired'; break }
-                if ($exception -is [Microsoft.Identity.Client.MsalException]) { if ($request.action -ne 'authenticate') { $code = 'GraphTokenRefreshFailed' }; break }
-                if ($exception -is [System.Net.Http.HttpRequestException]) { $code = 'GraphReadFailed'; break }
+                if ($exception.GetType().FullName -in @('Microsoft.Identity.Client.MsalUiRequiredException', 'Azure.Identity.AuthenticationRequiredException')) { $code = 'GraphInteractionRequired'; break }
+                if ($exception.GetType().FullName -in @('Microsoft.Identity.Client.MsalException', 'Azure.Identity.AuthenticationFailedException')) { if ($request.action -ne 'authenticate') { $code = 'GraphTokenRefreshFailed' }; break }
+                if ($exception.GetType().FullName -eq 'System.Net.Http.HttpRequestException') { $code = 'GraphReadFailed'; break }
                 $exception = $exception.InnerException
             }
             $reply = [ordered]@{ sequence=$sequence; sessionId=$session; requirementsDigest=if($binding){$binding.requirementsDigest}else{''}; processId=$PID; action=if($request){[string]$request.action}else{''}; ok=$false; evidence=$null }

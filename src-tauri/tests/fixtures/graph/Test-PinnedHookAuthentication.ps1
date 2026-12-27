@@ -9,17 +9,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $modules = Join-Path $Scratch 'modules'
-$fakeSdk = Join-Path $modules 'Microsoft.Graph.Authentication/2.30.0'
+$fakeSdk = Join-Path $modules 'Microsoft.Graph.Authentication/2.42.0'
 New-Item -ItemType Directory -Path $fakeSdk -Force | Out-Null
 New-ModuleManifest -Path (Join-Path $fakeSdk 'Microsoft.Graph.Authentication.psd1') `
-    -RootModule 'Microsoft.Graph.Authentication.psm1' -ModuleVersion '2.30.0'
+    -RootModule 'Microsoft.Graph.Authentication.psm1' -ModuleVersion '2.42.0'
 @'
 function Get-MgEnvironment { [pscustomobject] @{ Name = 'Global' } }
 function Get-MgContext { $global:FakeGraphContext }
 function Connect-MgGraph {
-    param($TenantId, $Environment, $Scopes, $ContextScope, $ClientTimeout, [switch] $NoWelcome, $ErrorAction)
-    $global:Connects.Add(@{ tenant = $TenantId; contextScope = $ContextScope; scopes = $Scopes })
-    throw 'Interactive Graph fallback tripwire.'
+    $global:GraphConnectAttempts++
+    throw 'Graph SDK connect tripwire.'
 }
 function Invoke-MgGraphRequest {
     $global:GraphRequests++
@@ -29,16 +28,25 @@ Export-ModuleMember -Function Get-MgEnvironment, Get-MgContext, Connect-MgGraph,
 '@ | Set-Content -LiteralPath (Join-Path $fakeSdk 'Microsoft.Graph.Authentication.psm1')
 $env:PSModulePath = $modules
 $global:TenantId = '11111111-1111-4111-8111-111111111111'
-$global:Connects = [Collections.Generic.List[hashtable]]::new()
+$global:SubscriptionId = '22222222-2222-4222-8222-222222222222'
+$global:GraphConnectAttempts = 0
 $global:GraphRequests = 0
 $global:FakeGraphContext = $null
 $global:CliCalls = [Collections.Generic.List[string]]::new()
 $global:AllowFakeAccount = $false
+$global:AzdReads = 0
+$env:AZURE_ENV_NAME = 'pinned-hook'
+$env:AZD_NON_INTERACTIVE = 'true'
+$global:ExpectedAzdArguments = @('-C', (Get-Item -LiteralPath $Stage).FullName, 'env', 'get-values', '-e', $env:AZURE_ENV_NAME, '--no-prompt')
 
 function global:azd {
+    if ($args.Count -ne $global:ExpectedAzdArguments.Count -or
+        ($args -join [char]0) -cne ($global:ExpectedAzdArguments -join [char]0)) {
+        throw 'Unexpected azd invocation.'
+    }
+    $global:AzdReads++
     $global:LASTEXITCODE = 0
-    if (($args -join ' ') -eq 'env get-values') { return }
-    if ($args.Count -ne 4 -or ($args[0..1] -join ' ') -ne 'env set') { throw 'Unexpected azd invocation.' }
+    "AZURE_SUBSCRIPTION_ID=$global:SubscriptionId"
 }
 
 function Assert-Failure([scriptblock] $Action, [string] $Message) {
@@ -51,6 +59,7 @@ function Assert-Failure([scriptblock] $Action, [string] $Message) {
 
 Get-ChildItem Env:AZD_PIM_* | Remove-Item
 $env:AZD_PIM_ENABLE_SESSION_REVOCATION = 'true'
+$sdkClient = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
 $preHook = Join-Path $Stage 'scripts/Pre-Provision.ps1'
 $postHook = Join-Path $Stage 'scripts/Post-Provision.ps1'
 $nativeHook = Join-Path $Stage 'scripts/Post-Provision.Native.ps1'
@@ -64,9 +73,13 @@ $revocationScopes = @(
 
 # Even a matching delegated context cannot replace the hard CLI prerequisite.
 $global:FakeGraphContext = [pscustomobject] @{
-    TenantId = $TenantId; Account = 'operator@example.test'; Environment = 'Global'
+    TenantId = $TenantId; ClientId = $sdkClient; Account = 'operator@example.test'; Environment = 'Global'
     AuthType = 'Delegated'; ContextScope = 'Process'; Scopes = $revocationScopes
 }
+$global:ExpectedAccountCommand = "account show --subscription $SubscriptionId --output json"
+$readScopes = @('AuthenticationContext.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory', 'RoleManagementPolicy.Read.Directory')
+$resourceScopes = ($readScopes | ForEach-Object { "https://graph.microsoft.com/$_" }) -join ' '
+$global:ExpectedTokenCommand = "account get-access-token --subscription $SubscriptionId --scope $resourceScopes --query accessToken --output tsv --only-show-errors"
 $global:NativeTrialMarker = $null
 if (-not $NativeWrapperTrial) {
     foreach ($hook in @($preHook, $postHook)) {
@@ -77,9 +90,13 @@ if (-not $NativeWrapperTrial) {
 function global:az {
     $command = $args -join ' '
     $global:CliCalls.Add($command)
-    if ($command -ceq 'account show --output json' -and $global:AllowFakeAccount) {
+    if ($command -ceq $global:ExpectedAccountCommand -and $global:AllowFakeAccount) {
         $global:LASTEXITCODE = 0
         return '{"tenantId":"11111111-1111-4111-8111-111111111111","user":{"type":"user","name":"operator@example.test"}}'
+    }
+    if ($command -ceq $global:ExpectedTokenCommand -and $global:AllowFakeAccount) {
+        $global:LASTEXITCODE = 1
+        return
     }
     if ($global:NativeTrialMarker) {
         Set-Content -LiteralPath $global:NativeTrialMarker -Value $command
@@ -90,30 +107,27 @@ function global:az {
 if ($NativeWrapperTrial) {
     $global:NativeTrialMarker = Join-Path $Scratch 'wrapper-cli-attempt'
     & $nativeHook
-    if ($LASTEXITCODE -ne 1) { throw 'The native wrapper did not reject the ambient CLI attempt.' }
+    if ($LASTEXITCODE -ne 1 -or $AzdReads -ne 1 -or $GraphConnectAttempts -ne 0 -or $GraphRequests -ne 0) {
+        throw 'The native wrapper did not reject the ambient CLI attempt in isolation.'
+    }
     exit $LASTEXITCODE
 }
 
 $global:AllowFakeAccount = $true
 $global:FakeGraphContext.Scopes = @('User.Read')
 foreach ($hook in @($preHook, $postHook)) {
-    Assert-Failure { & $hook } 'Interactive Microsoft Graph authentication*'
+    Assert-Failure { & $hook } 'Azure CLI could not acquire the required delegated Microsoft Graph scopes silently*'
 }
 $global:FakeGraphContext = $null
-if ($Connects.Count -ne 2 -or $CliCalls.Count -ne 2 -or
-    @($CliCalls | Where-Object { $_ -cne 'account show --output json' }).Count -gt 0) {
-    throw 'Expected one CLI account lookup and one blocked SDK connect per hook.'
-}
-foreach ($call in $Connects) {
-    if ($call.tenant -cne $TenantId -or $call.contextScope -cne 'CurrentUser' -or
-        (($call.scopes | Sort-Object) -join ',') -cne (($revocationScopes | Sort-Object) -join ',')) {
-        throw 'The SDK replacement or revocation scope contract changed.'
-    }
+$expectedCliCalls = @($ExpectedAccountCommand, $ExpectedTokenCommand, $ExpectedAccountCommand, $ExpectedTokenCommand)
+if ($AzdReads -ne 4 -or $GraphConnectAttempts -ne 0 -or $GraphRequests -ne 0 -or
+    ($CliCalls -join [char]0) -cne ($expectedCliCalls -join [char]0)) {
+    throw 'Expected each hook to read the selected azd environment and stop after its read-only CLI token request failed.'
 }
 $optionalModule = Import-Module $optional -Force -PassThru
-Assert-Failure { & $optionalModule { Invoke-AzdPimAzRest -Method GET -Uri 'https://management.azure.com/' } } `
+Assert-Failure { & $optionalModule { Invoke-AzdPimAzRest -Method GET -Uri 'https://management.azure.com/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/fixture?api-version=2025-04-01' } } `
     'Azure CLI credential tripwire.'
-if ($CliCalls.Count -ne 3 -or $CliCalls[2] -cne 'account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv') {
+if ($CliCalls.Count -ne 5 -or $CliCalls[4] -cne 'rest --method GET --url https://management.azure.com/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/fixture?api-version=2025-04-01 --subscription 22222222-2222-4222-8222-222222222222 --resource https://management.azure.com/ --only-show-errors --output json') {
     throw 'The pinned optional ARM credential source changed.'
 }
 
@@ -144,7 +158,7 @@ $reader.Fail = $false
 $reader.Requests.Clear()
 $plan = New-AzdPimReadPlan -Configuration $config -ReadContext $reader
 if ($plan.tenantId -ne $TenantId -or @($plan.tiers.privileged.roles).Count -ne 1 -or
-    $reader.Requests.Count -lt 4 -or $GraphRequests -ne 0 -or $Connects.Count -ne 2 -or $CliCalls.Count -ne 3 -or
+    $reader.Requests.Count -lt 4 -or $GraphRequests -ne 0 -or $GraphConnectAttempts -ne 0 -or $AzdReads -ne 4 -or $CliCalls.Count -ne 5 -or
     (Test-Path -LiteralPath (Join-Path $Stage 'reports'))) {
     throw 'The owned reader did not produce the expected plan in isolation.'
 }

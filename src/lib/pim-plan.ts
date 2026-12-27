@@ -14,7 +14,6 @@ export interface PimPlanInput {
   reviewId: string;
   account: string;
   tenantId: string;
-  clientId: string;
   configuration: PimPlanConfiguration;
 }
 export interface PimPlanReview {

@@ -2,8 +2,7 @@
 
 From Catalog, choose **Selected-role PIM pilot**, or reopen a saved PIM project.
 The Home shortcut is **Configure PIM pilot**. See [administrator journeys](ADMIN-JOURNEYS.md)
-for local draft restoration, recovery inspection and separate application approval. Enter the Graph account, tenant and an
-existing public client ID. Select role definition IDs in their appropriate tiers,
+for local draft restoration, recovery inspection and separate application approval. Enter the Graph account and tenant. Sign in through Microsoft Graph PowerShell. Select role definition IDs in their appropriate tiers,
 authentication profiles and device requirements. Review the configuration, approve
 the exact sign-in, then choose **Generate read-only plan**. The screen shows proposed
 context, Conditional Access and role-policy changes, warnings and the complete JSON
@@ -90,7 +89,7 @@ whose acknowledgement depends on a complete native provider result.
 ## Pinned planner and process boundary
 
 `src-tauri/pim-template/source.json` pins azd-pim commit
-`48bdbadb6a02c06fb4144e616ed9562b905b36ec` and the original module/license byte hashes.
+`13e2a5a9e6e672d26db5995de7dd397e1fce0a6c` and the original module/license byte hashes.
 The companion change adds `New-AzdPimReadPlan` to the template's Graph module. It
 invokes the existing `New-AzdPimPlan` with no deployment state and an explicit reader,
 rejects unsupported extensions/mode, blocks write methods and request bodies, and
@@ -103,9 +102,8 @@ template commit and permissions, including the preview choice. The native sessio
 registry checks that binding before and after the fixed `pimPlan` RPC and verifies
 the returned planner mode and both proposal flags match it. The native sign-in
 confirmation states that choice. The same PowerShell process owns the pinned
-planner and managed MSAL credential. Every protected GET silently refreshes that same
-account and validates identity, client, resource, expiry and the complete original
-grant set before sending that result's token. Tokens remain in managed code.
+planner and Graph PowerShell connection. Every protected GET rechecks that same
+account, tenant, client and original grant set. The SDK handles access tokens inside the worker.
 
 Only seven registered initial Graph queries are allowed: both privileged-role
 classification filters, directory role-policy assignments and policies/rules,
@@ -121,19 +119,16 @@ limit change; the workflow does not silently truncate their plan.
 
 ## Required delegated read permissions
 
-The workflow requests exactly these three permissions, without a write permission
-or `.default`:
+The workflow requests these four delegated read permissions.
 
 | Permission | Planner reads |
 | --- | --- |
-| `RoleManagement.Read.Directory` | Role definitions and directory role-policy assignments/policies/rules |
+| `RoleManagement.Read.Directory` | Role definitions |
+| `RoleManagementPolicy.Read.Directory` | Directory role-policy assignments, policies and rules |
 | `Policy.Read.All` | Conditional Access policies and authentication strengths |
 | `AuthenticationContext.Read.All` | Authentication context references |
 
-Microsoft documents `RoleManagement.Read.Directory` as sufficient for both
-[role definitions](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roledefinitions?view=graph-rest-beta)
-and [role-management policies](https://learn.microsoft.com/en-us/graph/api/policyroot-list-rolemanagementpolicies?view=graph-rest-1.0),
-so an additional role-policy permission is unnecessary. See also the permissions for
+Microsoft lists `RoleManagementPolicy.Read.Directory` as the least-privileged delegated scope for [role-policy assignments](https://learn.microsoft.com/en-us/graph/api/policyroot-list-rolemanagementpolicyassignments?view=graph-rest-1.0). See also the permissions for
 [Conditional Access](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-list-policies?view=graph-rest-beta),
 [authentication strengths](https://learn.microsoft.com/en-us/graph/api/authenticationstrengthroot-list-policies?view=graph-rest-1.0)
 and [authentication contexts](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-list-authenticationcontextclassreferences?view=graph-rest-1.0).
@@ -144,12 +139,12 @@ a rejected read.
 
 ## Offline verification
 
-Use the workspace's Windows build environment, Node 22, .NET 8 and PowerShell 7.6.
+Use the workspace's Windows build environment, Node 26, .NET SDK 11 and PowerShell 7.6.
 `npm run check`, `npm test`, `npm run build`, native formatting, Clippy and native tests
 cover the app regressions, configuration digests and pinned module hashes.
 
 `tools/Test-GraphProcessAdapter.ps1 -BuildRoot <private-build-directory>` builds only
-the test MSAL/network substitutes and runs the real worker integration tests. PIM
+the test SDK and HTTP substitutes and runs the real worker integration tests. PIM
 cases run the actual pinned planner through Rust, PowerShell and managed HTTP,
 including pagination, phishing-resistant/device planning, cancellation, changed
 configuration and scoped late disposal. It also preserves the existing Graph tests.

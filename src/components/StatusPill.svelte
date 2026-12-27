@@ -1,8 +1,12 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  export let tone: "success" | "warning" | "danger" | "neutral" | "accent" = "neutral";
-  export let label: string;
-  export let dot = true;
+  interface Props {
+    tone?: "success" | "warning" | "danger" | "neutral" | "accent";
+    label: string;
+    dot?: boolean;
+  }
+
+  let { tone = "neutral", label, dot = true }: Props = $props();
 </script>
 
 <span class={`status-pill ${tone}${dot ? " has-dot" : ""}`}>

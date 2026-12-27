@@ -36,9 +36,9 @@ describe("configuration review", () => {
 
   it("requests editing the matching configuration page", async () => {
     const edit = vi.fn();
-    render(WizardConfigurationReview, { props: { pages: calculateWizardPlan(entry, values).pages, values }, events: { edit } });
+    render(WizardConfigurationReview, { props: { pages: calculateWizardPlan(entry, values).pages, values, onEdit: edit } });
     await fireEvent.click(screen.getByRole("button", { name: "Edit Coverage" }));
-    expect(edit.mock.calls[0][0].detail).toBe("configuration:coverage");
+    expect(edit.mock.calls[0][0]).toBe("configuration:coverage");
   });
 });
 

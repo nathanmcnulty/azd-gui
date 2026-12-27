@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
   import { getProjectValidationReport } from "../lib/bridge";
@@ -13,11 +14,15 @@
     ValidationStatus
   } from "../lib/types";
 
-  export let project: ProjectSummary;
-  export let reportContext: unknown = null;
+  interface Props {
+    project: ProjectSummary;
+    reportContext?: unknown;
+  }
 
-  let result: ValidationReportRead = { state: "notFound" };
-  let loading = false;
+  let { project, reportContext = null }: Props = $props();
+
+  let result = $state.raw<ValidationReportRead>({ state: "notFound" });
+  let loading = $state(false);
   let request = 0;
 
   const modeDetail: Record<ValidationMode, string> = {
@@ -78,8 +83,10 @@
     }
   }
 
-  $: projectBindingKey = JSON.stringify([project, reportContext]);
-  $: if (projectBindingKey) void refresh();
+  let projectBindingKey = $derived(JSON.stringify([project, reportContext]));
+  $effect.pre(() => {
+    if (projectBindingKey) untrack(() => { void refresh(); });
+  });
 </script>
 
 <section class="workspace-panel full" aria-label="Validation report">
@@ -152,7 +159,7 @@
   {/if}
 
   <div class="project-deployment-actions">
-    <button class="secondary compact" disabled={loading} on:click={refresh}><Icon name="refresh" size={14} /> Refresh report</button>
+    <button class="secondary compact" disabled={loading} onclick={refresh}><Icon name="refresh" size={14} /> Refresh report</button>
   </div>
 </section>
 

@@ -73,7 +73,7 @@ The Connections center invokes each provider's supported login:
 
 External providers retain their credentials. The app reads account/tenant/status output and warns when connected tenants do not align. After a successful external login process it performs bounded status retries; azd's public expiry marks elapsed credentials as `expired`. Targeted Azure CLI and Azure PowerShell status checks include the selected tenant/subscription. App-owned Azure CLI reads pass `--subscription` explicitly and never change the global default with `az account set`.
 
-Graph sign-in is available only for exact native effective requirements, explicit expected account and application client, and selected tenant. One owned PowerShell process hosts an embedded MSAL application, retains its selected account in memory, silently refreshes and validates the actual result before each registered read, and uses that result's token inside managed code. No tokens enter the worker protocol, renderer or persistence. Cached SDK status is not evidence. Failure, cancellation, replacement, configuration changes or expiry revoke the session and affected approvals. See [the Graph session boundary](graph-session-boundary.md) for the fixed read registry, lifecycle, build prerequisites and execution limitations.
+Graph sign-in uses the expected administrator and tenant from the reviewed requirements. The owned PowerShell worker signs in through Microsoft Graph PowerShell with the SDK default client. It checks the resulting delegated context and dispatches registered operations. Failure, cancellation, replacement, configuration changes or expiry revoke the session and affected approvals. See [the Graph session boundary](graph-session-boundary.md).
 
 ## Persistence
 

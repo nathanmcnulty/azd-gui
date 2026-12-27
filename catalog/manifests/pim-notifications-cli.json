@@ -1,0 +1,115 @@
+{
+  "schemaVersion": "1.0",
+  "minimumAzdVersion": "1.23.0",
+  "requiresInteractiveTerminal": true,
+  "prerequisites": [
+    {
+      "id": "azd",
+      "name": "Azure Developer CLI",
+      "kind": "tool",
+      "minimumVersion": "1.23.0",
+      "required": true,
+      "installProvider": "manual"
+    },
+    {
+      "id": "az-cli",
+      "name": "Azure CLI",
+      "kind": "tool",
+      "minimumVersion": "2.60.0",
+      "required": true,
+      "installProvider": "azdTool",
+      "installId": "az-cli",
+      "documentationUrl": "https://learn.microsoft.com/cli/azure/install-azure-cli"
+    },
+    {
+      "id": "pwsh",
+      "name": "PowerShell",
+      "kind": "tool",
+      "minimumVersion": "7.6.0",
+      "required": true,
+      "installProvider": "manual",
+      "documentationUrl": "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
+    },
+    {
+      "id": "microsoft-graph-authentication",
+      "name": "Microsoft Graph PowerShell authentication",
+      "kind": "powershellModule",
+      "minimumVersion": "2.42.0",
+      "required": true,
+      "installProvider": "psResource",
+      "installId": "Microsoft.Graph.Authentication",
+      "documentationUrl": "https://learn.microsoft.com/powershell/microsoftgraph/installation"
+    }
+  ],
+  "connections": [
+    {
+      "id": "azd",
+      "name": "Azure Developer CLI",
+      "required": true,
+      "reason": "Manage the deployment environment and optional Azure workflows."
+    },
+    {
+      "id": "azureCli",
+      "name": "Azure CLI",
+      "required": true,
+      "scopes": [
+        "https://management.azure.com/.default"
+      ],
+      "reason": "Resolve the selected Azure subscription and tenant for azd."
+    }
+  ],
+  "configuration": {
+    "groups": [
+      {
+        "id": "sharedWorkspace",
+        "title": "Pilot configuration",
+        "fields": [
+          {
+            "id": "pilotMode",
+            "environmentVariable": "AZD_PIM_MODE",
+            "label": "Initial policy mode",
+            "type": "select",
+            "required": true,
+            "default": "plan",
+            "options": [
+              {
+                "label": "Plan only",
+                "value": "plan"
+              }
+            ]
+          },
+          {
+            "id": "workspaceId",
+            "environmentVariable": "AZD_PIM_SENTINEL_WORKSPACE_RESOURCE_ID",
+            "label": "Existing Log Analytics workspace resource ID",
+            "type": "text",
+            "required": true
+          },
+          {
+            "id": "workspaceLocation",
+            "environmentVariable": "AZD_PIM_SENTINEL_WORKSPACE_LOCATION",
+            "label": "Workspace location",
+            "type": "location",
+            "required": true
+          },
+          {
+            "id": "privilegedRoleIds",
+            "environmentVariable": "AZD_PIM_PRIVILEGED_ROLE_IDS",
+            "label": "Privileged role definition IDs",
+            "type": "text",
+            "placeholder": "GUID;GUID",
+            "help": "Use semicolon-separated role definition IDs. Review their classification in the CLI plan."
+          },
+          {
+            "id": "less_privilegedRoleIds",
+            "environmentVariable": "AZD_PIM_LESS_PRIVILEGED_ROLE_IDS",
+            "label": "Less-privileged role definition IDs",
+            "type": "text",
+            "placeholder": "GUID;GUID",
+            "help": "Use semicolon-separated role definition IDs. Review their classification in the CLI plan."
+          }
+        ]
+      }
+    ]
+  }
+}

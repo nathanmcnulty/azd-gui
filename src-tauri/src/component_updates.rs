@@ -323,8 +323,10 @@ fn source_client() -> Option<Client> {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(3))
+        // Allow slow direct TLS handshakes, including DNS, before enforcing
+        // the overall request deadline.
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(8))
         .user_agent("azd-gui-component-metadata")
         .build()
         .ok()

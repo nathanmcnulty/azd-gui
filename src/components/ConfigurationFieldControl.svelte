@@ -1,35 +1,48 @@
 <script lang="ts">
-  import { createEventDispatcher } from "svelte";
   import type { ConfigurationField, ConnectionTarget, WizardValues } from "../lib/types";
   import { acknowledgementMessage } from "../lib/acknowledgements";
   import DynamicOptionField from "./DynamicOptionField.svelte";
   import SecurityGroupPicker from "./SecurityGroupPicker.svelte";
 
-  export let field: ConfigurationField;
-  export let value: WizardValues[string] = "";
-  export let configuredSensitive = false;
-  export let acknowledgementAvailable = true;
-  export let providerCount: number | undefined = undefined;
-  export let optionsTenantId: string | undefined = undefined;
-  export let lookupTarget: ConnectionTarget | null = null;
+  interface Props {
+    field: ConfigurationField;
+    value?: WizardValues[string];
+    configuredSensitive?: boolean;
+    acknowledgementAvailable?: boolean;
+    providerCount?: number | undefined;
+    optionsTenantId?: string | undefined;
+    lookupTarget?: ConnectionTarget | null;
+    onChange?: (value: WizardValues[string]) => void;
+    onProviderRefresh?: () => void;
+  }
 
-  const dispatch = createEventDispatcher<{ change: WizardValues[string]; providerRefresh: void }>();
+  let {
+    field,
+    value = "",
+    configuredSensitive = false,
+    acknowledgementAvailable = true,
+    providerCount = undefined,
+    optionsTenantId = undefined,
+    lookupTarget = null,
+    onChange,
+    onProviderRefresh
+  }: Props = $props();
 
-  $: selectedValues = Array.isArray(value)
+  let selectedValues = $derived(Array.isArray(value)
     ? value
     : typeof value === "string" && value
       ? value.split(",").map((item) => item.trim()).filter(Boolean)
-      : [];
-  $: selectedOption = field.options?.find((option) => option.value === value);
-  $: sensitive = field.sensitive || field.type === "secret";
-  $: fallbackPattern = ["tenant", "subscription", "entraObject"].includes(field.type)
+      : []);
+  let selectedOption = $derived(field.options?.find((option) => option.value === value));
+  let sensitive = $derived(field.sensitive || field.type === "secret");
+  let fallbackPattern = $derived(["tenant", "subscription", "entraObject"].includes(field.type)
     ? "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
     : field.type === "location"
       ? "[A-Za-z0-9]{1,64}"
       : field.type === "resourceGroup"
         ? "[A-Za-z0-9._()\\-]{1,90}"
-        : undefined;
-  $: placeholder = configuredSensitive
+        : undefined);
+  let placeholder = $derived(configuredSensitive
     ? "Configured — enter to replace"
     : field.placeholder ??
       (field.type === "tenant" || field.type === "subscription" || field.type === "entraObject"
@@ -38,10 +51,10 @@
           ? "westus2"
           : field.type === "resourceGroup"
             ? "rg-example"
-            : "");
+            : ""));
 
   function change(value: WizardValues[string]) {
-    dispatch("change", value);
+    onChange?.(value);
   }
 
   function toggleOption(optionValue: string, checked: boolean) {
@@ -52,12 +65,12 @@
   }
 </script>
 
-<div class:full={field.type === "multiselect" || sensitive || Boolean(field.optionsProvider)} class="field">
+<div class={["field", { full: field.type === "multiselect" || sensitive || Boolean(field.optionsProvider) }]}>
   {#if field.type === "acknowledgement"}
     <label class="toggle-line card">
       <input type="checkbox" checked={value === true} disabled={!acknowledgementAvailable} required aria-required="true"
         aria-invalid={value !== true} aria-describedby={`acknowledgement-${field.id}-message`}
-        on:change={(event) => change(event.currentTarget.checked)} />
+        onchange={(event) => change(event.currentTarget.checked)} />
       <span><strong>{field.label} <em>Required</em></strong>
         {#if field.help}<small>{field.help}</small>{/if}
       </span>
@@ -65,11 +78,11 @@
     <small id={`acknowledgement-${field.id}-message`}>{!acknowledgementAvailable ? (field.acknowledgementProvider ? "A complete verified role result and valid selections are required. Refresh tenant roles in the PIM planner." : "Select an available tenant and controlling scope before acknowledging.") : value === true ? "Accepted for the current scope and tenant." : acknowledgementMessage(field)}</small>
     {#if providerCount !== undefined}<small>{providerCount} roles in the complete verified result</small>{/if}
     {#if field.acknowledgementProvider}
-      <button type="button" class="secondary compact" on:click={() => dispatch("providerRefresh")}>Recheck local role evidence</button>
+      <button type="button" class="secondary compact" onclick={onProviderRefresh}>Recheck local role evidence</button>
     {/if}
   {:else if field.type === "boolean"}
     <label class="toggle-line card">
-      <input type="checkbox" checked={Boolean(value)} on:change={(event) => change(event.currentTarget.checked)} />
+      <input type="checkbox" checked={Boolean(value)} onchange={(event) => change(event.currentTarget.checked)} />
       <span>
         <strong>{field.label}{#if field.required} <em>Required</em>{/if}</strong>
         {#if field.help}<small>{field.help}</small>{/if}
@@ -77,11 +90,11 @@
     </label>
   {:else if field.optionsProvider}
     <DynamicOptionField {field} {value} tenantId={optionsTenantId ?? lookupTarget?.tenantId}
-      on:change={(event) => change(event.detail)} />
+      onChange={change} />
   {:else if field.type === "select"}
     <label>
       <span>{field.label}{#if field.required} <em>Required</em>{/if}</span>
-      <select value={String(value ?? "")} on:change={(event) => change(event.currentTarget.value)} required={field.required}>
+      <select value={String(value ?? "")} onchange={(event) => change(event.currentTarget.value)} required={field.required}>
         <option value="">Choose a value</option>
         {#each field.options ?? [] as option}
           <option value={option.value}>{option.label}</option>
@@ -97,7 +110,7 @@
           <input
             type="checkbox"
             checked={selectedValues.includes(option.value)}
-            on:change={(event) => toggleOption(option.value, event.currentTarget.checked)}
+            onchange={(event) => toggleOption(option.value, event.currentTarget.checked)}
           />
           <span>
             <strong>{option.label}</strong>
@@ -115,7 +128,7 @@
         value={String(value ?? "")}
         placeholder={placeholder}
         autocomplete={sensitive ? "new-password" : "off"}
-        on:input={(event) => change(event.currentTarget.value)}
+        oninput={(event) => change(event.currentTarget.value)}
         required={field.required}
         pattern={field.pattern ?? fallbackPattern}
       />
@@ -128,7 +141,7 @@
   {/if}
   {#if field.lookup === "securityGroup" && field.type === "entraObject" && !sensitive}
     {#if lookupTarget}
-      <SecurityGroupPicker target={lookupTarget} value={String(value ?? "")} on:change={(event) => change(event.detail)} />
+      <SecurityGroupPicker target={lookupTarget} value={String(value ?? "")} onChange={change} />
     {:else}
       <small>Group search is available in the deployment wizard after choosing an Azure tenant and subscription. You can enter the ID manually.</small>
     {/if}

@@ -36,9 +36,12 @@ impl Input {
         }
         let mut binding = self.input.clone().review()?.binding;
         binding.purpose = Some("pimPilot".into());
-        binding
-            .scopes
-            .retain(|scope| scope != "AuthenticationContext.Read.All");
+        binding.scopes.retain(|scope| {
+            !matches!(
+                scope.as_str(),
+                "AuthenticationContext.Read.All" | "RoleManagementPolicy.Read.Directory"
+            )
+        });
         binding
             .scopes
             .push("AuthenticationContext.ReadWrite.All".into());
@@ -70,6 +73,14 @@ impl Input {
             .project_by_path(&self.project_path)?
             .ok_or_else(|| AppError::Invalid("Select a registered PIM project.".into()))?;
         let snapshot = state.database.project_template_exact(&project.path)?;
+        if snapshot
+            .as_ref()
+            .is_some_and(|snapshot| crate::catalog::is_cli_pilot(&snapshot.entry))
+        {
+            return Err(AppError::Invalid(
+                "Use the CLI handoff for this project. Native PIM application uses a separate pilot workspace.".into(),
+            ));
+        }
         if project.template_id.as_deref()
             == Some(crate::application_ownership::review_profile::PRODUCTION_PROFILE)
             || snapshot
@@ -483,7 +494,7 @@ fn save_draft(state: &AppState, input: Input) -> AppResult<()> {
         .map_err(|_| AppError::Invalid("Close the pilot session before saving a draft.".into()))?;
     let path = directory.join("azd-pim-gui-draft.json");
     reject_aliases(&path)?;
-    let saved = serde_json::json!({"identity":{"account":input.input.account,"tenantId":input.input.tenant_id,"clientId":input.input.client_id},"configuration":input.input.configuration,"approvalRestorable":false});
+    let saved = serde_json::json!({"identity":{"account":input.input.account,"tenantId":input.input.tenant_id},"configuration":input.input.configuration,"approvalRestorable":false});
     let temporary = directory.join(format!("azd-pim-draft-{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&temporary, serde_json::to_vec_pretty(&saved)?)
         .map_err(|error| AppError::Invalid(format!("Write pilot draft failed: {error}")))?;
@@ -510,9 +521,12 @@ fn load_draft(
     let saved = saved_json(&directory, "azd-pim-gui-draft.json")?;
     saved.map(|saved| {
         let identity = saved.get("identity").ok_or_else(unsafe_path)?;
-        let input: pim_plan::Input = serde_json::from_value(serde_json::json!({"reviewId":uuid::Uuid::new_v4().to_string(), "account":identity.get("account"), "tenantId":identity.get("tenantId"), "clientId":identity.get("clientId"), "configuration":saved.get("configuration")}))?;
+        let input: pim_plan::Input = serde_json::from_value(serde_json::json!({"reviewId":uuid::Uuid::new_v4().to_string(), "account":identity.get("account"), "tenantId":identity.get("tenantId"), "configuration":saved.get("configuration")}))?;
         input.clone().review()?;
-        Ok(serde_json::json!({"identity":identity,"configuration":input.configuration}))
+        Ok(serde_json::json!({
+            "identity":{"account": input.account, "tenantId": input.tenant_id},
+            "configuration":input.configuration
+        }))
     }).transpose()
 }
 
@@ -747,6 +761,7 @@ mod tests {
             tool_install_approvals: Default::default(),
             graph_sessions: Default::default(),
             option_views: Default::default(),
+            pilot_upgrade: Default::default(),
         };
         let path = root.path().display().to_string();
         state
@@ -764,7 +779,7 @@ mod tests {
             .unwrap();
         let input = serde_json::from_value(serde_json::json!({"projectPath":path,"environment":"pilot","input":{
             "reviewId":"99999999-9999-4999-8999-999999999999","account":"operator@example.test","tenantId":"11111111-1111-4111-8111-111111111111",
-            "clientId":"22222222-2222-4222-8222-222222222222","configuration":{"privilegedRoleIds":["33333333-3333-4333-8333-333333333333"],"lessPrivilegedRoleIds":[],
+            "configuration":{"privilegedRoleIds":["33333333-3333-4333-8333-333333333333"],"lessPrivilegedRoleIds":[],
             "privilegedAuthenticationProfile":"mfa","lessPrivilegedAuthenticationProfile":"mfa","privilegedDeviceRequirement":"none","lessPrivilegedDeviceRequirement":"none"}}})).unwrap();
         (root, state, input)
     }
@@ -881,8 +896,18 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(restored["configuration"]["previewExistingObjects"], true);
+        assert!(restored["identity"].get("clientId").is_none());
         assert!(restored.get("digest").is_none());
         assert!(restored.get("approval").is_none());
+        let draft_path = directory.join("azd-pim-gui-draft.json");
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&draft_path).unwrap()).unwrap();
+        legacy["identity"]["clientId"] = serde_json::json!("22222222-2222-4222-8222-222222222222");
+        std::fs::write(&draft_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let restored = load_draft(&state, &input.project_path, &input.environment)
+            .unwrap()
+            .unwrap();
+        assert!(restored["identity"].get("clientId").is_none());
         std::fs::write(
             directory.join("azd-pim-gui-draft.json"),
             r#"{"identity":{},"configuration":{}}"#,

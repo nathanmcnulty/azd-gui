@@ -19,7 +19,19 @@ import deploymentCheckManifest from "../../catalog/manifests/deployment-check.js
 import pimApplicationAdoptionManifest from "../../catalog/manifests/pim-application-adoption.json";
 import pimPilotManifest from "../../catalog/manifests/pim-pilot.json";
 
+import pimNotificationsManifest from "../../catalog/manifests/pim-notifications-cli.json";
+import riskBasedCaManifest from "../../catalog/manifests/risk-based-ca-cli.json";
+
+import globalSecureAccessManifest from "../../catalog/manifests/global-secure-access.json";
+import standaloneCliManifest from "../../catalog/manifests/standalone-cli.json";
+import notificationWorkspaceManifest from "../../catalog/manifests/notification-workspace-cli.json";
+
 const bundledManifests = {
+  "manifests/global-secure-access.json": globalSecureAccessManifest,
+  "manifests/standalone-cli.json": standaloneCliManifest,
+  "manifests/notification-workspace-cli.json": notificationWorkspaceManifest,
+  "manifests/pim-notifications-cli.json": pimNotificationsManifest,
+  "manifests/risk-based-ca-cli.json": riskBasedCaManifest,
   "manifests/pim-pilot.json": pimPilotManifest,
   "manifests/pim-application-adoption.json": pimApplicationAdoptionManifest,
   "manifests/myworkid.json": myworkidManifest,
@@ -79,7 +91,7 @@ export const mockTools: ToolStatus[] = [
     id: "Microsoft.Graph",
     name: "Microsoft Graph PowerShell",
     kind: "powershellModule",
-    minimumVersion: "2.0.0",
+    minimumVersion: "2.42.0",
     required: false,
     state: "missing",
     installProvider: "psResource",

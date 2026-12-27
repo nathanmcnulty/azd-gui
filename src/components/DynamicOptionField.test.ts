@@ -22,31 +22,31 @@ describe("trusted option fields", () => {
   it("searches and emits stable IDs for a multiselect, with explicit clearing and manual entry", async () => {
     read.mockResolvedValue(ready);
     const change = vi.fn();
-    render(ConfigurationFieldControl, { props: { field: multi, value: [reader.value], optionsTenantId: tenant }, events: { change } });
+    render(ConfigurationFieldControl, { props: { field: multi, value: [reader.value], optionsTenantId: tenant, onChange: change } });
     expect(read).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole("button", { name: "Refresh options" }));
     expect(read).toHaveBeenCalledWith(tenant, multi.optionsProvider);
     await fireEvent.input(await screen.findByRole("searchbox"), { target: { value: "operator" } });
     expect(screen.queryByRole("checkbox", { name: "Fixture reader" })).not.toBeInTheDocument();
     await fireEvent.click(screen.getByRole("checkbox", { name: "Fixture operator" }));
-    expect(change.mock.lastCall?.[0].detail).toEqual([operator.value, reader.value]);
+    expect(change.mock.lastCall?.[0]).toEqual([operator.value, reader.value]);
     await fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
-    expect(change.mock.lastCall?.[0].detail).toEqual([]);
+    expect(change.mock.lastCall?.[0]).toEqual([]);
     expect(screen.getByText(/blank selects no roles/i)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("button", { name: "Enter IDs manually" }));
     await fireEvent.change(screen.getByRole("textbox", { name: /comma-separated/ }), { target: { value: `${reader.value}, ${operator.value}` } });
-    expect(change.mock.lastCall?.[0].detail).toEqual([reader.value, operator.value]);
+    expect(change.mock.lastCall?.[0]).toEqual([reader.value, operator.value]);
   });
 
   it("uses the select provider filter and identifies unavailable saved selections", async () => {
     read.mockResolvedValue({ ...ready, options: [operator] });
     const change = vi.fn();
-    render(ConfigurationFieldControl, { props: { field: single, value: reader.value, optionsTenantId: tenant }, events: { change } });
+    render(ConfigurationFieldControl, { props: { field: single, value: reader.value, optionsTenantId: tenant, onChange: change } });
     await fireEvent.click(screen.getByRole("button", { name: "Refresh options" }));
     expect(read).toHaveBeenCalledWith(tenant, single.optionsProvider);
     expect(await screen.findByText(/some selected IDs are missing/i)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole("radio", { name: "Fixture operator" }));
-    expect(change.mock.lastCall?.[0].detail).toBe(operator.value);
+    expect(change.mock.lastCall?.[0]).toBe(operator.value);
   });
 
   it("drops options and late data when the target tenant changes", async () => {

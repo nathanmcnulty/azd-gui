@@ -1,21 +1,28 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { listVisibleProfiles } from "../lib/bridge";
   import type { ProfileProvider, VisibleProfiles } from "../lib/types";
 
-  export let providerId: ProfileProvider;
-  export let contextKey = "";
-  let open = false;
-  let loading = false;
-  let result: VisibleProfiles | null = null;
-  let request = 0;
-  let previousContext = "";
-
-  $: if (`${providerId}:${contextKey}` !== previousContext) {
-    previousContext = `${providerId}:${contextKey}`;
-    request += 1;
-    result = null;
-    loading = false;
+  interface Props {
+    providerId: ProfileProvider;
+    contextKey?: string;
   }
+
+  let { providerId, contextKey = "" }: Props = $props();
+  let open = $state(false);
+  let loading = $state(false);
+  let result = $state.raw<VisibleProfiles | null>(null);
+  let request = $state(0);
+  let previousContext = $state("");
+
+  $effect.pre(() => {
+    if (`${providerId}:${contextKey}` !== untrack(() => previousContext)) {
+      previousContext = `${providerId}:${contextKey}`;
+      request += 1;
+      result = null;
+      loading = false;
+    }
+  });
 
   async function load() {
     const currentRequest = ++request;
@@ -35,11 +42,11 @@
   }
 </script>
 
-<details class="visible-profiles" bind:open on:toggle={() => { if (open && !result && !loading) void load(); }}>
+<details class="visible-profiles" bind:open ontoggle={() => { if (open && !result && !loading) void load(); }}>
   <summary>Locally visible profiles</summary>
   <p>Cached profile hints are unverified. Reconnect this provider with the intended account, then check the selected target.</p>
   <p>{providerId === "azureCli" ? "Azure CLI lists subscriptions known to its logged-in account in the current cloud." : "Azure PowerShell lists saved contexts; its context population limit can omit subscriptions."} This list may be incomplete.</p>
-  <button class="secondary compact" disabled={loading} on:click={load}>{loading ? "Loading profiles…" : "Refresh visible profiles"}</button>
+  <button class="secondary compact" disabled={loading} onclick={load}>{loading ? "Loading profiles…" : "Refresh visible profiles"}</button>
   <div aria-live="polite">
     {#if result?.state === "unknown"}
       <p>Visible profiles are unavailable. Check that this provider is installed, or reconnect it and try again.</p>

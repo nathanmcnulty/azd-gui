@@ -14,9 +14,9 @@ updates:
     commit-message:
       prefix: "deps"
     ignore:
-      # CI and release builds use Node 22. Keep declarations on that API baseline.
+      # CI and release builds use Node 26. Keep declarations on that API baseline.
       - dependency-name: "@types/node"
-        versions: [">=23.0.0"]
+        versions: [">=27.0.0"]
     groups:
       npm:
         patterns:

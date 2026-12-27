@@ -10,7 +10,7 @@ roles. Packaging and broad rollout remain separate.
 
 ## Administrator workflow
 
-1. Review the account, tenant and existing public client. Sign in to the read-only
+1. Review the account and tenant. Sign in with the default Graph PowerShell client in the read-only
    planner, refresh the complete role list, select named roles and configure MFA
    or phishing-resistant authentication and device requirements. Empty tiers
    manage no roles.
@@ -108,7 +108,16 @@ MFA restoration and restart reconciliation. Ordinary native tests do not run
 these explicitly ignored integration tests unless selected with `--include-ignored`.
 
 For a live pilot, first review a private packet identifying the exact candidate,
-identity/client, project/environment, selected roles, controls, scopes and allowed
+identity, project/environment, selected roles, controls, scopes and allowed
 read operations. Generate a fresh live review, resolve conflicts, then separately
 approve that exact application digest. Neither this implementation nor a cached
 packet authorizes new consent or tenant mutation.
+
+## Publishing the PIM source and GUI
+
+Publish the reviewed Reference Graph authentication commit `a62e59c6d1e0bd519f8c2c9e82c2aa76fa70d345` before its PIM consumer. Publish the exact reviewed azd-pim revision `13e2a5a9e6e672d26db5995de7dd397e1fce0a6c`
+to the standalone repository first. Verify the commit and its raw files are
+reachable from the upstream default branch. If the merge rewrites the commit,
+refresh the GUI catalog entries, native source and hash pins, bundled component
+lock, and schema-check URL to the resulting PIM revision. Re-run the staging
+and planner checks before publishing the GUI catalog or release.

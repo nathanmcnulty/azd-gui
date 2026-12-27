@@ -34,6 +34,7 @@ export interface CatalogEntry {
   platforms: Platform[];
   manifest?: TemplateManifest;
   manifestSha256?: string;
+  localOnly?: boolean;
   source?: "bundled" | "external" | "local";
   trusted?: boolean;
 }
@@ -605,7 +606,10 @@ export interface LocalSourceBinding {
   contentDigest: string;
 }
 
+export type PilotTerminalAction = "up" | "down";
+
 export interface ExternalTerminalLaunch {
+  action?: PilotTerminalAction;
   projectPath: string;
   environment?: string;
   workingDirectory: string;

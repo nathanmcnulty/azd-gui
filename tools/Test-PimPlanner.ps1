@@ -11,7 +11,6 @@ pwsh --version
 dotnet publish (Join-Path $repository 'src-tauri/graph-adapter-tests/AzdGui.GraphAdapter.Tests.csproj') --configuration Release --output $managed -p:RestoreLockedMode=true --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Managed test adapter build failed.' }
 Add-Type -Path (Join-Path $managed 'AzdGui.GraphAdapter.dll')
-[AzdGui.GraphAdapter.Bootstrap]::LoadDependencies($managed)
 Add-Type -Path (Join-Path $managed 'AzdGui.GraphAdapter.Tests.dll')
 $boundaryChecks = [AzdGui.GraphAdapter.Tests.PimReaderChecks]::Run((Join-Path $BuildRoot 'reader-boundaries'))
 Write-Host "Managed PIM reader negative boundary checks passed: $boundaryChecks"
@@ -28,7 +27,12 @@ $binding = @{
     tenantId = '11111111-1111-4111-8111-111111111111'
     clientId = '22222222-2222-4222-8222-222222222222'
     resource = 'https://graph.microsoft.com'
-    scopes = @('RoleManagement.Read.Directory', 'AuthenticationContext.Read.All', 'Policy.Read.All')
+    scopes = @(
+        'RoleManagement.Read.Directory'
+        'RoleManagementPolicy.Read.Directory'
+        'AuthenticationContext.Read.All'
+        'Policy.Read.All'
+    )
     probeUri = 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id'
 } | ConvertTo-Json -Compress
 $role = '33333333-3333-4333-8333-333333333333'

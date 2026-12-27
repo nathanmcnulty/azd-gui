@@ -49,7 +49,7 @@ workflow DNS host independently bound to the saved deployment target.
 An unavailable host keeps verification unavailable, including when the
 Graph body contains a plausible URI. Confirmation consumes the pending verification once and checks the same
 host again. Any failed recheck requires another verification.
-See [the pinned azd-pim producer](https://github.com/nathanmcnulty/azd-pim/blob/97054a7c8bb67c4a4de52caccb68442c1e1ce769/scripts/AzdPim.Optional.psm1#L562-L587).
+See [the pinned azd-pim producer](https://github.com/nathanmcnulty/azd-pim/blob/13e2a5a9e6e672d26db5995de7dd397e1fce0a6c/scripts/AzdPim.Optional.psm1).
 
 An explicit null requestedAccessTokenVersion has effective version 1,
 which mismatches this provider's required version 2. An omitted version
@@ -90,7 +90,7 @@ It resolves the saved requirements and acquires the completed scoped Graph
 worker under the same registry lock used for local status, checking
 its approved scopes, tenant, account, verified principal and generation.
 The picker reuses the verified Graph credential. The owned worker may silently
-acquire the separately consented ARM `user_impersonation` credential for the
+use the corresponding Azure CLI session for the
 same account. Only the sign-in action opens the browser for authentication.
 
 The ID is an untrusted locator. Authenticated ARM reads check the enabled
@@ -132,14 +132,11 @@ PIM source and opts in to the Linux x64 native picker. It refuses generic
 deploy, provision, preview and teardown. Ordinary PIM profiles retain their
 existing lifecycle admission.
 
-The prior-deployment reader uses the same process-owned MSAL application
-and account as the verified Graph session. It silently requests only
-`https://management.azure.com/user_impersonation`. Existing delegated
-permission is required. The worker compares the ARM authentication result's
-home account, tenant and local subject to the verified Graph result, which
-was independently matched to Graph `/me?$select=id`. Tokens remain inside
-that process. A missing scope, interaction requirement, or changed identity
-invalidates the review.
+The prior-deployment reader verifies the selected Azure CLI subscription, tenant
+and operator before the fixed ARM reads. It matches the CLI user object ID
+against the tenant-local subject independently returned by Graph PowerShell
+`/me?$select=id`. A changed account or unavailable authorization stops review.
+The Azure CLI and Graph PowerShell handle credentials in their own sessions.
 
 The native lease is exclusive to the exact saved subscription and verified
 worker generation. It checks currentness at dispatch and again after the
@@ -191,7 +188,7 @@ environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
 The four staged checkpoint files are pinned by length and SHA-256 to azd-pim
-`681073e4ac4204c43bd6de2ef662fd2c6328ce9d` ([PIM PR #47](https://github.com/nathanmcnulty/azd-pim/pull/47)).
+`13e2a5a9e6e672d26db5995de7dd397e1fce0a6c`.
 The staged producer revision is independent of the existing saved-review
 catalog binding and the embedded core pilot.
 GUI qualification uses the four exact files from the merged PIM main tree.
@@ -292,20 +289,17 @@ default build continues to omit the worker package.
 The tests use `AZD_GUI_TEST_ADOPTION_PIN_DIR` and
 `AZD_GUI_TEST_ADOPTION_PWSH` only in the test build.
 
-The saved-project worker uses a tenant-local public client (`AzureADMyOrg`)
-with the desktop redirect `http://localhost`. MSAL opens the operator's system
-browser and listens on loopback. The route requires neither a broker nor a
-client credential. Enter this registration's client ID for GUI sign-in. Its
-delegated Graph scopes are `Application.Read.All` and `User.Read`. An authorized
-tenant administrator must consent to `Application.Read.All`. The same MSAL
-account must silently acquire the already-consented ARM `user_impersonation`
-scope. The worker verifies Graph `/me` and the same tenant-local ARM subject.
-The operator needs Azure RBAC to read the subscription, exact deployment and
-workflow, and to request the workflow's `listCallbackUrl` metadata. The
-worker returns the `basePath` only and keeps the signed URL inside the process.
+The saved-project worker uses Microsoft Graph PowerShell with the SDK default
+Microsoft Graph Command Line Tools client and the `Application.Read.All` and
+`User.Read` delegated scopes. An authorized tenant administrator approves consent
+according to tenant policy. Sign in to Azure CLI as the same administrator in
+the project's tenant and subscription. The worker independently matches the Azure
+CLI user object ID against the protected Graph PowerShell `/me` result before
+the fixed Azure CLI ARM reads. The operator needs Azure RBAC to read the
+subscription, deployment and workflow and to request `listCallbackUrl` metadata.
+Only the verified callback base path is returned.
 
-Supply the reviewed target application's object ID and client ID separately
-from the public client used for sign-in. The target must be tenant-local, use
+Supply the reviewed workload application's object ID and client ID. The target must be tenant-local, use
 v2 access tokens and have the exact registered identifier URI derived from the
 verified workflow host and target client ID. Recording ownership is a local
 checkpoint change. Registration, consent and resource cleanup belong to the
@@ -447,14 +441,14 @@ affected resources, including a pending or failed operation, supersedes it.
 Graph application properties supply no hostname evidence.
 
 The offline registry pins 21 raw provisioning source files from azd-pim
-`681073e4ac4204c43bd6de2ef662fd2c6328ce9d`. Its projected provisioning view
+`13e2a5a9e6e672d26db5995de7dd397e1fce0a6c`. Its projected provisioning view
 changes only the manifest to defer the project postprovision hook. The package
 includes `AzdPim.OwnedLifecycle.psm1` for the explicit in-process transport.
 
 The native capture coordinator keeps both launch paths closed. The PIM
 producer supports explicit owned Graph and ARM transport inputs, while the GUI
 still needs a qualified worker and issuer to provide them. The worker must
-hold both delegated credentials, verify the same tenant, client, home account
+verify both delegated sessions represent the same tenant and administrator
 and tenant-local subject, and consume approval for the exact plan and
 deployment. The ordinary PIM CLI hooks retain their own CLI and Graph SDK
 authentication. The GUI's existing owned read planner remains limited to

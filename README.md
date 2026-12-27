@@ -31,11 +31,11 @@ The planned beta supports Windows 11 on x64. Windows 10, macOS, and Linux are ou
 
 Prerequisites:
 
-- Node.js 22.22.2+ on the 22.x line, 24.15.0+ on the 24.x line, or 26.0.0+
+- Node.js 26.15.1 or a later 26.x release
 - Rust stable (1.94 or newer)
 - PowerShell 7.6 or newer for maintained tooling and PowerShell-based template operations
 - Pester 6.2.0 (stable release) for offline signing and verifier tests
-- .NET SDK 8.0.4xx for native builds, tests and linting (the Graph adapter's `global.json` selects the latest installed patch in that feature band)
+- .NET SDK 11.0.101 or a later patch in the 11.0.1xx feature band for native builds, tests and linting. The Graph adapter targets .NET 10 for PowerShell 7.6 compatibility.
 - Windows: Visual Studio Build Tools with the C++ workload
 - macOS: Xcode command-line tools
 - Linux: the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
@@ -59,7 +59,7 @@ npm run tauri build
 
 The Windows build uses the installed WebView2 runtime and does not install a fixed runtime into the bundle.
 
-Native builds restore the pinned public MSAL dependencies in locked mode and embed the managed Graph adapter DLLs. End users do not need the .NET SDK; Graph sessions require PowerShell 7.4 or newer. See [the Graph session boundary](docs/graph-session-boundary.md) for supported reads, explicit sign-in and execution limits. Templates declaring Graph requirements stay blocked at initialization, lifecycle execution and terminal handoff until their protected operations adopt a reviewed execution adapter.
+Native builds publish the managed Graph adapter in locked mode and embed its DLL. Graph sessions require PowerShell 7.6 and Microsoft.Graph.Authentication 2.42.0 or later. Templates declaring Graph requirements use reviewed adapters for protected operations. [Graph session and supported operations](docs/graph-session-boundary.md)
 
 ## Signed Windows releases
 
@@ -92,7 +92,7 @@ See [docs/actions-policy.md](docs/actions-policy.md) for the hosted-runner budge
 Use [docs/windows-beta-acceptance.md](docs/windows-beta-acceptance.md) for the required clean-VM release acceptance and publication gate.
 The [Windows readiness roadmap](docs/windows-readiness-roadmap.md) tracks template adoption and remaining acceptance work.
 
-Use a build directory specific to the checkout when working across drives or worktrees. Tauri-generated build metadata contains absolute paths; copying an existing `target` directory can retain references to a previous checkout. Set `$env:CARGO_TARGET_DIR` to a fresh directory on a drive with sufficient space, then rerun validation. Release-equivalent validation uses Node.js 22.
+Use a build directory specific to the checkout when working across drives or worktrees. Tauri-generated build metadata contains absolute paths; copying an existing `target` directory can retain references to a previous checkout. Set `$env:CARGO_TARGET_DIR` to a fresh directory on a drive with sufficient space, then rerun validation. Release-equivalent validation uses Node.js 26.
 
 ## Catalog contracts
 
@@ -112,6 +112,46 @@ Inference never creates executable commands. Manifests can declare that a pinned
 
 Local and remote `azure.yaml` inspection share a bounded YAML parser. Inspection preserves string/boolean distinctions, follows bounded aliases, and traverses hooks at the root, service and infrastructure-layer levels. Duplicate or non-string mapping keys, unsupported tags, multiple documents and inputs exceeding size, nesting or expansion limits fail inspection. Merge keys retain their previous behavior as ordinary nested values. External file includes and property interpolation are disabled, so azd substitutions remain literal text during review.
 
+### Shared-workspace CLI pilots
+
+Queue **PIM notifications (CLI-assisted)** and **Risk-Based Conditional Access (CLI-assisted)** in the catalog, then select one existing Log Analytics workspace. Prepare each project into a separate local folder and select a dedicated resource group for each. Keep the shared workspace in an independently managed group. The app saves the reviewed workspace ID and region and presents the CLI handoff in each saved project. Review the saved scope before launching deployment or removal in an external terminal. The template's standard azd and Graph prompts run there, and the app records only the handoff. The project also provides copyable commands for manual use. The selected-role PIM planner and application adoption retain their own catalog entries.
+
+The two CLI-assisted entries pin both the source commit and the SHA-256 of its upstream `azd-gui.json`. Their bundled manifests describe local preparation. When updating an entry, review the source's environment variables, lifecycle hooks and CLI instructions together with the local preparation fields. Recheck local initialization, workspace value readback, and terminal scope review against the new pin before shipping. Solution updates offers a local preview and a separate Apply action when it can verify the installed and target release tags. The GUI obtains the exact target checkout and uses its updater. A verified apply advances the installed pin, retains the original source revision, and preserves saved azd environments.
+
+### Standalone CLI catalog
+
+Device Notifications, Emergency Access, Sysmon, and the
+four Maester hosts use the standard interactive terminal workflow. Preparing a
+project initializes the pinned source and saves the selected environment.
+Run the template's setup and deployment commands in that terminal.
+
+Auth Notifications and Entra IGA require private repository access. Use an
+authorized local checkout and follow its CLI instructions. Existing saved
+projects can still open their terminal handoff. Auth Notifications requires
+Node.js 26 and `npm ci` in that project.
+
+Advanced Auditing and Entra Health Monitoring are listed for Windows. Device
+Cleanup, Entra IGA, Global Secure Access, Verified ID, and the Santa Intune
+Monitor pilot use the same terminal handoff on supported management hosts.
+MyWorkID retains its existing GUI flow. Before Device Cleanup provisioning,
+run the preprovision hook for the saved environment and review its deployment
+plan. For Santa, follow the one-device Intune staging guide in the prepared
+project. The VM experiment is outside the catalog.
+
+Cloud PC Recommendations and Defender Reporting use their documented CLI paths. Defender Reporting uses its `scripts/Deploy.ps1` wrapper and locked upstream application.
+
+The queue can supply Device Notifications with
+`AZD_MONITOR_WORKSPACE_RESOURCE_ID` and `AZD_MONITOR_WORKSPACE_LOCATION` when
+the workspace matches the deployment subscription and region. Leave both
+fields blank for the solution-owned default.
+
+For reviewed standalone projects, Solution updates can preview a direct
+transition declared by a stable release. The app verifies both tags, checks
+the target template's identity and version, and runs its updater in a private
+staging directory. Apply preserves local environment state and advances the
+saved pin after verification. Run deployment separately in the project
+terminal. A pin without a published matching tag remains unknown.
+
 ## Security model
 
 - The Svelte renderer has no shell capability.
@@ -124,7 +164,7 @@ Local and remote `azure.yaml` inspection share a bounded YAML parser. Inspection
 - Environment configuration is passed to `azd env set --file` through a temporary file instead of process arguments; this transport is used for ordinary values as well as sensitive ones.
 - Sensitive wizard values are held only for the active deployment and are excluded from application drafts and logs. Rust independently whitelists typed draft fields, reapplies manifest sensitivity, and scrubs older drafts when they are loaded.
 - Settings can securely clear app-owned project references, operation history, drafts, catalog trust, preferences, and cached templates without deleting project folders or credential caches owned by external CLI tools.
-- External Azure tools own their credential caches. The Graph adapter owns an in-memory MSAL credential in one PowerShell process; tokens stay inside managed code and never enter the renderer, native protocol, logs or app persistence.
+- Azure CLI and azd own their credential caches. Microsoft Graph PowerShell owns the delegated session in the GUI's private PowerShell worker. The renderer receives validated operation results and connection evidence.
 - The Tauri content security policy blocks remote scripts, objects, and frames.
 - The native URL opener capability is scoped to HTTPS links.
 

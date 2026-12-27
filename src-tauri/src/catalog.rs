@@ -281,7 +281,22 @@ fn require_manifest_digest(bytes: &[u8], expected_digest: &str) -> AppResult<()>
 
 fn manifest_json(path: &str) -> AppResult<&'static str> {
     match path.replace('\\', "/").as_str() {
+        "manifests/standalone-cli.json" => {
+            Ok(include_str!("../../catalog/manifests/standalone-cli.json"))
+        }
+        "manifests/global-secure-access.json" => Ok(include_str!(
+            "../../catalog/manifests/global-secure-access.json"
+        )),
+        "manifests/notification-workspace-cli.json" => Ok(include_str!(
+            "../../catalog/manifests/notification-workspace-cli.json"
+        )),
         "manifests/pim-pilot.json" => Ok(PIM_PILOT_MANIFEST),
+        "manifests/pim-notifications-cli.json" => Ok(include_str!(
+            "../../catalog/manifests/pim-notifications-cli.json"
+        )),
+        "manifests/risk-based-ca-cli.json" => Ok(include_str!(
+            "../../catalog/manifests/risk-based-ca-cli.json"
+        )),
         "manifests/pim-application-adoption.json" => Ok(include_str!(
             "../../catalog/manifests/pim-application-adoption.json"
         )),
@@ -366,7 +381,12 @@ pub fn bundled_catalog() -> AppResult<Catalog> {
             tags: entry.tags,
             platforms: entry.platforms,
             manifest,
-            manifest_sha256: None,
+            manifest_sha256: entry
+                .manifest_sha256
+                .as_deref()
+                .map(|digest| normalized_sha256(digest, "Pinned source manifest digest"))
+                .transpose()?,
+            local_only: entry.local_only,
             source: Some("bundled".into()),
             trusted: true,
         });
@@ -478,6 +498,7 @@ pub async fn preview_external_catalog(url: &str) -> AppResult<Catalog> {
             platforms: entry.platforms,
             manifest,
             manifest_sha256,
+            local_only: None,
             source: Some("external".into()),
             trusted: false,
         });
@@ -521,6 +542,165 @@ pub(crate) fn normalize_catalog_url(input: &str) -> AppResult<Url> {
     }
     reject_private_url_components(&url, "Catalog URL")?;
     Ok(url)
+}
+
+pub(crate) fn is_cli_pilot(entry: &CatalogEntry) -> bool {
+    entry.trusted
+        && entry.source.as_deref() == Some("bundled")
+        && matches!(
+            entry.id.as_str(),
+            "pim-notifications-cli" | "risk-based-ca-cli"
+        )
+}
+
+/// Only these reviewed repository-root templates use the standalone updater.
+pub(crate) fn standalone_template_name(entry: &CatalogEntry) -> Option<&'static str> {
+    if entry.source.as_deref() != Some("bundled")
+        || !entry.trusted
+        || entry
+            .subdirectory
+            .as_deref()
+            .is_some_and(|path| !path.is_empty())
+    {
+        return None;
+    }
+    let (slug, name) = match entry.id.as_str() {
+        "advanced-auditing" => ("azd-advanced-auditing", "advanced-auditing"),
+        "myworkid" => ("azd-myworkid", "myworkid"),
+        "entra-health-monitoring" => ("azd-entra-health-monitoring", "entra-health-monitoring"),
+        "maester-automation" => ("azd-maester-azureautomation", "azd-maester-azureautomation"),
+        "auth-notifications" => ("azd-auth-notifications", "azd-auth-notifications"),
+        "device-notifications" => ("azd-device-notifications", "azd-device-notifications"),
+        "device-cleanup" => ("azd-device-cleanup", "azd-device-cleanup"),
+        "emergency-access" => ("azd-emergency-access", "azd-emergency-access"),
+        "entra-iga" => ("azd-entra-iga", "azd-entra-iga"),
+        "global-secure-access" => ("azd-global-secure-access", "azd-global-secure-access"),
+        "santa" => ("azd-santa", "azd-santa"),
+        "sysmon" => ("azd-sysmon", "azd-sysmon"),
+        "verified-id" => ("azd-verified-id", "azd-verified-id"),
+        "maester-azuredevops" => ("azd-maester-azuredevops", "azd-maester-azuredevops"),
+        "maester-containerappjob" => ("azd-maester-containerappjob", "azd-maester-containerappjob"),
+        "maester-functionapp" => ("azd-maester-functionapp", "azd-maester-functionapp"),
+        _ => return None,
+    };
+    (entry.repository == format!("https://github.com/nathanmcnulty/{slug}")).then_some(name)
+}
+
+pub(crate) fn validate_standalone_cli_checkout(
+    entry: &CatalogEntry,
+    source: &Path,
+) -> AppResult<()> {
+    use crate::inspection_yaml::Value;
+    let name = standalone_template_name(entry)
+        .ok_or_else(|| AppError::Invalid("Expected a reviewed standalone template.".into()))?;
+    let yaml = crate::inspection_yaml::parse(&read_bounded_local_text(
+        &source.join("azure.yaml"),
+        AZURE_YAML_LIMIT,
+        "azure.yaml",
+    )?)?;
+    let lifecycle_hooks = |node: &Value| {
+        node.as_mapping().is_some()
+            && node.get("hooks").is_none_or(|hooks| {
+                hooks.as_mapping().is_some_and(|hooks| {
+                    hooks.keys().all(|key| {
+                        matches!(
+                            key.as_str(),
+                            "preup"
+                                | "postup"
+                                | "preprovision"
+                                | "postprovision"
+                                | "preinfracreate"
+                                | "prepackage"
+                                | "predeploy"
+                                | "postdeploy"
+                                | "predown"
+                                | "postdown"
+                        )
+                    })
+                })
+            })
+    };
+    let (interactive_hooks, windows_hooks, posix_hooks) = hook_characteristics(&yaml);
+    if yaml.get("name").and_then(Value::as_str) != Some(name)
+        || !entry
+            .manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.requires_interactive_terminal || !interactive_hooks)
+        || (windows_hooks && !posix_hooks && entry.platforms.iter().any(|os| os != "windows"))
+        || !lifecycle_hooks(&yaml)
+        || !yaml.get("services").is_none_or(|services| {
+            services
+                .as_mapping()
+                .is_some_and(|services| services.values().all(lifecycle_hooks))
+        })
+        || !yaml.get("infra").is_none_or(|infra| {
+            infra.as_mapping().is_some()
+                && infra.get("hooks").is_none()
+                && infra.get("layers").is_none()
+        })
+        || !yaml.get("workflows").is_none_or(|workflows| {
+            workflows
+                .as_mapping()
+                .is_some_and(|workflows| workflows.keys().all(|key| key == "up"))
+        })
+    {
+        return Err(AppError::Invalid(
+            "The standalone template no longer matches its reviewed preparation flow.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn standalone_release_manifest(source: &Path) -> AppResult<Option<TemplateManifest>> {
+    let path = source.join("azd-gui.json");
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {
+            let text = read_bounded_local_text(&path, TEMPLATE_MANIFEST_LIMIT, "azd-gui.json")?;
+            Ok(Some(serde_json::from_str(&text)?))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(_) => Err(AppError::Invalid(
+            "Expected a regular release GUI manifest.".into(),
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn validate_cli_pilot_checkout(entry: &CatalogEntry, source: &Path) -> AppResult<()> {
+    let digest = entry.manifest_sha256.as_deref().ok_or_else(|| {
+        AppError::Invalid("The CLI pilot needs a pinned source manifest digest.".into())
+    })?;
+    let text = read_bounded_local_text(
+        &source.join("azd-gui.json"),
+        TEMPLATE_MANIFEST_LIMIT,
+        "azd-gui.json",
+    )?;
+    require_manifest_digest(text.as_bytes(), digest).map_err(|_| {
+        AppError::Invalid("The CLI pilot source manifest differs from its reviewed pin.".into())
+    })?;
+    let yaml = crate::inspection_yaml::parse(&read_bounded_local_text(
+        &source.join("azure.yaml"),
+        AZURE_YAML_LIMIT,
+        "azure.yaml",
+    )?)?;
+    let hooks = yaml
+        .get("hooks")
+        .and_then(crate::inspection_yaml::Value::as_mapping);
+    if yaml.get("services").is_some()
+        || yaml
+            .get("infra")
+            .is_some_and(|infra| infra.get("hooks").is_some() || infra.get("layers").is_some())
+        || !hooks.is_some_and(|hooks| {
+            hooks
+                .keys()
+                .all(|hook| matches!(hook.as_str(), "preprovision" | "postprovision" | "predown"))
+        })
+    {
+        return Err(AppError::Invalid(
+            "The CLI pilot must allow initialization without running template hooks.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The caller supplies a verified pinned checkout, scoped to the template subdirectory.
@@ -625,6 +805,7 @@ pub fn inspect_local(path: &str) -> AppResult<TemplateInspection> {
             platforms,
             manifest: Some(manifest),
             manifest_sha256: None,
+            local_only: None,
             source: Some("local".into()),
             trusted: false,
         },
@@ -768,6 +949,7 @@ async fn inspect_github_revision(
             platforms: vec!["windows".into(), "macos".into(), "linux".into()],
             manifest: Some(manifest),
             manifest_sha256: None,
+            local_only: None,
             source: Some("external".into()),
             trusted: false,
         },
@@ -1007,10 +1189,11 @@ mod tests {
 
     use super::is_public_ip;
     use super::{
-        bundled_catalog, external_manifest_digest, inspect_local, normalize_catalog_url,
-        require_catalog_entry_count, require_manifest_digest, require_payload_size, same_origin,
-        template_path, validate_external_snapshot, validate_template_subdirectory,
-        AZURE_YAML_LIMIT, MAX_CATALOG_ENTRIES,
+        bundled_catalog, entry_by_id, external_manifest_digest, inspect_local,
+        normalize_catalog_url, require_catalog_entry_count, require_manifest_digest,
+        require_payload_size, same_origin, template_path, validate_external_snapshot,
+        validate_standalone_cli_checkout, validate_template_subdirectory, AZURE_YAML_LIMIT,
+        MAX_CATALOG_ENTRIES,
     };
     use sha2::{Digest, Sha256};
     use std::{fs, net::IpAddr};
@@ -1023,7 +1206,28 @@ mod tests {
         assert!(!catalog.entries.is_empty());
         assert!(catalog.entries.iter().all(|entry| entry.trusted
             && entry.commit.len() == 40
-            && entry.manifest_sha256.is_none()));
+            && entry.manifest_sha256.is_some() == super::is_cli_pilot(entry)));
+    }
+
+    #[test]
+    fn cli_pilots_pin_source_and_refuse_initialization_hooks() {
+        for id in ["pim-notifications-cli", "risk-based-ca-cli"] {
+            let mut entry = super::entry_by_id(id).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let manifest = b"{}";
+            entry.manifest_sha256 = Some(hex::encode(Sha256::digest(manifest)));
+            std::fs::write(root.path().join("azd-gui.json"), manifest).unwrap();
+            let yaml = root.path().join("azure.yaml");
+            std::fs::write(&yaml, "name: pilot\nhooks:\n  preprovision: {}\n").unwrap();
+            assert!(super::validate_cli_pilot_checkout(&entry, root.path()).is_ok());
+            let snapshot = crate::models::ProjectTemplateSnapshot::new(entry.clone()).unwrap();
+            assert!(crate::graph_session::reject_unadapted_execution(&snapshot).is_err());
+            std::fs::write(&yaml, "name: pilot\nhooks:\n  postinit: {}\n").unwrap();
+            assert!(super::validate_cli_pilot_checkout(&entry, root.path()).is_err());
+            std::fs::write(&yaml, "name: pilot\nhooks:\n  preprovision: {}\n").unwrap();
+            std::fs::write(root.path().join("azd-gui.json"), b"{ }").unwrap();
+            assert!(super::validate_cli_pilot_checkout(&entry, root.path()).is_err());
+        }
     }
 
     #[test]
@@ -1035,6 +1239,27 @@ mod tests {
         #[cfg(windows)]
         for path in [r"C:outside", r"C:\outside", r"\outside", r"\\server\share"] {
             assert!(validate_template_subdirectory(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn standalone_preparation_accepts_service_hooks_but_blocks_init_and_terminal_downgrades() {
+        let source = tempdir().unwrap();
+        let path = source.path().join("azure.yaml");
+        let entry = entry_by_id("myworkid").unwrap();
+        let yaml = "name: myworkid\nservices:\n  web:\n    hooks:\n      prepackage:\n        shell: pwsh\n        run: ./package.ps1\n";
+        fs::write(&path, yaml).unwrap();
+        assert!(validate_standalone_cli_checkout(&entry, source.path()).is_ok());
+
+        for unchecked in [
+            format!("{yaml}hooks:\n  preinit:\n    run: ./init.ps1\n"),
+            yaml.replace("prepackage", "postinit"),
+            format!("{yaml}workflows:\n  init:\n    - azd: up\n"),
+            format!("{yaml}        interactive: true\n"),
+            yaml.replace("name: myworkid", "name: azd-myworkid"),
+        ] {
+            fs::write(&path, unchecked).unwrap();
+            assert!(validate_standalone_cli_checkout(&entry, source.path()).is_err());
         }
     }
 

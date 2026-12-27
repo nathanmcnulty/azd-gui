@@ -1,14 +1,14 @@
 {
   "repository": "https://github.com/nathanmcnulty/azd-pim",
-  "commit": "48bdbadb6a02c06fb4144e616ed9562b905b36ec",
+  "commit": "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c",
   "files": {
     "AzdPim.Common.psm1": {
       "source": "scripts/AzdPim.Common.psm1",
-      "sha256": "63cccca5fe098586308edc31fba405da492ebcbfd011cc39e87cbacfe2ddd806"
+      "sha256": "404a2e97e900aca4acf7567b308b5235896be685635d8eb0b2e04a5819f12de9"
     },
     "AzdPim.Graph.psm1": {
       "source": "scripts/AzdPim.Graph.psm1",
-      "sha256": "6d9fd45b095ce0f1447e34cf7c90fd272a67a94dc07a4069eb14728cd342e60c"
+      "sha256": "c70cb7f8de941d346b0289a80e33d5c2bbbc403db59780e85815e9bb6d929b4e"
     },
     "LICENSE": {
       "source": "LICENSE",

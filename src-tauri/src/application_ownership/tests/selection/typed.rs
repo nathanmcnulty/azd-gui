@@ -41,11 +41,7 @@ fn requirements(w: &Wizard) -> AppResult<crate::requirements::RequirementSnapsho
 }
 
 fn binding(w: &Wizard) -> AppResult<GraphBinding> {
-    GraphBinding::from_requirements(
-        &requirements(w)?,
-        "operator@example.test".into(),
-        SUBSCRIPTION.into(),
-    )
+    GraphBinding::from_requirements(&requirements(w)?, "operator@example.test".into())
 }
 
 pub(crate) fn probe_inputs() -> (GraphBinding, crate::requirements::RequirementSnapshot) {

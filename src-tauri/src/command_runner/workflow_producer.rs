@@ -12,7 +12,7 @@ use std::path::Path;
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-pub(super) const REVISION: &str = "681073e4ac4204c43bd6de2ef662fd2c6328ce9d";
+pub(super) const REVISION: &str = "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook
@@ -22,7 +22,7 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     (
         "azure.yaml",
         479,
-        "6630471554d43bf311f39d8f5ed3e1891363bda1a1f86d9ae0fa8c3133054589",
+        "5bfa1981235813ae4a33dbbba90ce1ef65a18aeed4935f91bad54d49a668ed5b",
     ),
     (
         ENTRYPOINT,
@@ -31,43 +31,43 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/Post-Provision.ps1",
-        9944,
-        "5f48be7acb4147529c5bafbf409690dc205cebe68082b5ab4699f918b746cbda",
+        10461,
+        "00194ae78c3c4919863ead8e8dcd5a500250e1beb56426016a78fda741911872",
     ),
     (
         "scripts/AzdPim.Common.psm1",
-        27441,
-        "797f24b1f9a621bd135bb318af7373d9e1ea06b8771165896510f51ad9edddd6",
+        28767,
+        "404a2e97e900aca4acf7567b308b5235896be685635d8eb0b2e04a5819f12de9",
     ),
     (
         "scripts/AzdPim.Graph.psm1",
-        73891,
-        "54619ebe8e5c0d443b332eb8ecdf2213ae0a59a955d9fd8bceb109a688bb0bfd",
+        77364,
+        "c70cb7f8de941d346b0289a80e33d5c2bbbc403db59780e85815e9bb6d929b4e",
     ),
     (
         "scripts/AzdPim.Optional.psm1",
-        39529,
-        "6ddc0c9bcdce61ab912e0055aab3ba53f6a5a75d33ecc98ec561d3d6052b034a",
+        40503,
+        "ea0435e1c564a51f5fd5ed9e7063a196399b6c848a8d2731b21699ad9e8d3c2d",
     ),
     (
         "scripts/AzdPim.Authentication.psm1",
-        4556,
-        "d8f506e2c2ad0d4d5018921ee98eaf15967f4f43b052b0d096b23e579ee3fa02",
+        7454,
+        "93e2f6417704b66da0e39f7a08effa659987113755ecb3c35b8e66f896b2d947",
     ),
     (
         "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
         932,
-        "6994ecd6dc301649c9c5c53d43ff39e0a930e61c43e443772e9ee0bafc948729",
+        "ec59e266d49a54c4bfac8180880f1eda317338d09f97b41d86181f73d8e46395",
     ),
     (
         "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1",
-        9773,
-        "f727f0680a6f11be057d5a0993c6fec9917d7de8870685427a5ec8ca4d739b5e",
+        14841,
+        "89d1964b3f6554f9b5c5291bed23a037fb9e2328dd2276a5e5b56a2e63b5702a",
     ),
     (
         "scripts/AzdPim.OwnedLifecycle.psm1",
-        13319,
-        "ebea19c1ad3d21d741d312e30be6b5b8fa0a60abaa8a82e9692e31254716c05d",
+        13580,
+        "b6d4226d0b6c1a9d7c81fb5643dd64db1e0e9aa0d4571450aa84a13982ed9d1f",
     ),
 ];
 
@@ -75,13 +75,13 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
 pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
     (
         "scripts/Pre-Provision.ps1",
-        5636,
-        "2d93bd9f2d5543a403e653bf82f532c35ba1d882fabf881148ad4955c7892ddd",
+        4499,
+        "d6bea3f5e25ef14e700421bd46303bdad4718d704e3ce4ddd18209c39e08d830",
     ),
     (
         "scripts/Pre-Down.ps1",
-        2607,
-        "69e289088b195a96408b33b6b83af23a1e88655bb79f34747f8311edb8ef19c4",
+        2864,
+        "fbf583e66bf8f1d4d09f317c4e2076fb8d506e7847125f7d85c8db062f7cb23b",
     ),
     (
         "infra/main.bicep",
@@ -115,13 +115,13 @@ pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "infra/vendor/Azd.AzureMonitorNotifications/scheduled-query-alert.bicep",
-        2382,
-        "fbb1ba6a7caf1085cce8d1a0ae69a98270b2f587aab9370f23fee145ac46968e",
+        2392,
+        "a8a6940be9150b1e60670f3b866f515232769647df816a5f158c4a7f0c67b22b",
     ),
     (
         "infra/vendor/Azd.FlexScheduledPoller/flex-scheduled-poller-host.bicep",
-        6962,
-        "1440b6e809c4642e3cf9af4cf3f50377a2cadfd9713e7c9e6e2e155a2d1bc70b",
+        9404,
+        "b659aa2d8c208ac66cc08dab3aa71707bb438d5a68fd932f649748b5bab22be3",
     ),
     (
         "scripts/AzdPim.Checkpoint.cs",
@@ -132,7 +132,7 @@ pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
 
 const DEFERRED_MANIFEST_LENGTH: u64 = 359;
 const DEFERRED_MANIFEST_SHA256: &str =
-    "57b35b4d94ac77657d912b427da7613710fe2d68083304371bed542340ed66a9";
+    "85e9808865d1d236c702a0805328135b6ee2a2a81a1f76e454d1cbdb649d514c";
 
 // A future native issuer can acquire a private project from the installed raw
 // source. This type carries only source provenance, never deployment authority.
@@ -196,7 +196,8 @@ impl ProvisionProject {
         self.directory.path()
     }
 
-    // Only a future native issuer creates and binds a verified projection.
+    // Exercise a verified projection in the native Linux installer tests.
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(super) fn with_saved_inputs(mut self, inputs: SavedProvisionInputs) -> AppResult<Self> {
         verify_pristine_provision_project(self.path())?;
         inputs.write_new(self.path())?;

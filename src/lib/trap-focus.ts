@@ -34,9 +34,5 @@ export function trapFocus(node: HTMLDialogElement) {
   }
 
   node.addEventListener("keydown", handleKeydown);
-  return {
-    destroy() {
-      node.removeEventListener("keydown", handleKeydown);
-    }
-  };
+  return () => node.removeEventListener("keydown", handleKeydown);
 }
