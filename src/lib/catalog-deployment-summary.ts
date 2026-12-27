@@ -47,7 +47,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Logic App executions and connector actions."
   },
   "auth-notifications": {
-    revision: "1887a273db349c2b2d9665e44d0d96bc005243b3",
+    revision: "5f0ac58d2d9f59b21eded9c064e37c34c1c41a24",
     workspace: "insights",
     permissions: "Review Graph application roles for the notification identity and the configured Exchange or Teams delivery permissions in the terminal.",
     resources: "A Flex Consumption Function, storage, Insights, and optional Teams bot in the solution group.",

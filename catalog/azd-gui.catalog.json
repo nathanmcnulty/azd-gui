@@ -128,7 +128,7 @@
       "summary": "Notify users when a new Entra authentication method is registered.",
       "description": "Install Node.js 26 and run npm ci in the prepared project before configuring delivery in the terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-auth-notifications",
-      "commit": "1887a273db349c2b2d9665e44d0d96bc005243b3",
+      "commit": "5f0ac58d2d9f59b21eded9c064e37c34c1c41a24",
       "tags": [
         "Entra",
         "Notifications"

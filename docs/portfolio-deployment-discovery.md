@@ -12,7 +12,7 @@ The current GUI has a bundled catalog, reviewed external catalog sources, GitHub
 
 | Template | Exact public source | Management hosts | Preparation and handoff |
 | --- | --- | --- | --- |
-| Authentication Method Notifications | `1887a273db349c2b2d9665e44d0d96bc005243b3` | Windows, macOS, Linux | Install Node.js 26 and run `npm ci` in the prepared project. Leave the workspace fields empty for the solution-owned default, or select a workspace in the same subscription and region. Review grants and delivery routes in the terminal. |
+| Authentication Method Notifications | `5f0ac58d2d9f59b21eded9c064e37c34c1c41a24` | Windows, macOS, Linux | Install Node.js 26 and run `npm ci` in the prepared project. Leave the workspace fields empty for the solution-owned default, or select a workspace in the same subscription and region. Review grants and delivery routes in the terminal. |
 | Entra Identity Governance Automation | `8dc8d9b8cd9769c40c1e5cd3687b76cbfbd4fac0` | Windows, macOS, Linux | Review the Function host, workload identity grants, licenses and selected governance scope. Run standard azd commands from the prepared project in the terminal. |
 
 The catalog prepares new local projects at these exact revisions. Both templates also support standalone CLI use. Saved projects retain their source and terminal handoff. Deployment and any available solution update require separate administrator action. The audit below describes earlier revisions.
