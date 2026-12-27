@@ -44,10 +44,10 @@ match their respective source locks byte for byte.
 
 - [Deployment check](../catalog/component-locks/deployment-check.json) uses
   `examples/deployment-check/azd-components.lock.json` in Reference at
-  `9cd11a6a594ab0b51a4e998345759ee73bebb2d6`.
+  `043a564f4f3382a2e199e19dc072404252022b2b`.
 - [Maester Automation Account](../catalog/component-locks/maester-azureautomation.json)
   uses the standalone `azd-maester-azureautomation` lock at
-  `0cb0ec7178c9dc442952669c074ac9de88a6ebc5`.
+  `691100f37460b36df45109d03468769762ce1955`.
 - [Earlier Maester Automation projects](../catalog/component-locks/maester-automation.json)
   uses `automation-account/azd-components.lock.json` in azd-maester at
   `1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff`.

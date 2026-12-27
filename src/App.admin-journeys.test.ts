@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: native.openUrl }));
 vi.mock('./lib/bridge', async original => {
  const bridge=await original<typeof import('./lib/bridge')>();
  const {mockBootstrap}=await import('./lib/mock-data');
- return { ...bridge, bootstrap: async () => ({...structuredClone(mockBootstrap), projects:[{id:'pim',name:'Saved PIM project',path:'C:/private-pilot',environment:'recovery',templateId:'pim-pilot',revision:'13e2a5a9e6e672d26db5995de7dd397e1fce0a6c',state:'attention'}, {id:'check',name:'Saved deployment check',path:'C:/private-check',environment:'dev',templateId:'deployment-check',revision:'9cd11a6a594ab0b51a4e998345759ee73bebb2d6',state:'ready'}]}), onOperationEvent:async()=>()=>{} };
+ return { ...bridge, bootstrap: async () => ({...structuredClone(mockBootstrap), projects:[{id:'pim',name:'Saved PIM project',path:'C:/private-pilot',environment:'recovery',templateId:'pim-pilot',revision:'13e2a5a9e6e672d26db5995de7dd397e1fce0a6c',state:'attention'}, {id:'check',name:'Saved deployment check',path:'C:/private-check',environment:'dev',templateId:'deployment-check',revision:'043a564f4f3382a2e199e19dc072404252022b2b',state:'ready'}]}), onOperationEvent:async()=>()=>{} };
 });
 import App from './App.svelte';
 afterEach(() => { cleanup(); vi.resetAllMocks(); window.localStorage.clear(); });

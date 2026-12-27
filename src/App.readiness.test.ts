@@ -32,7 +32,7 @@ async function environment() {
 
 it('uses the bundled pin and removes Exchange for Minimal while retaining grant and terminal disclosures', async () => {
   const data = await bridge.bootstrap();
-  expect(data.catalog.entries.find(entry => entry.id === 'maester-automation')?.commit).toBe('0cb0ec7178c9dc442952669c074ac9de88a6ebc5');
+  expect(data.catalog.entries.find(entry => entry.id === 'maester-automation')?.commit).toBe('691100f37460b36df45109d03468769762ce1955');
   const login = vi.spyOn(bridge, 'login'); const prepare = vi.spyOn(bridge, 'prepareDeployment');
   await features();
   expect(screen.getByText('ExchangeOnlineManagement')).toBeInTheDocument();

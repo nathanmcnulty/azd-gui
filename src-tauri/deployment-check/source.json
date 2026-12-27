@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/nathanmcnulty/azd-reference",
-  "commit": "9cd11a6a594ab0b51a4e998345759ee73bebb2d6",
+  "commit": "043a564f4f3382a2e199e19dc072404252022b2b",
   "subdirectory": "examples/deployment-check",
   "files": {
     "scripts/Test-Deployment.ps1": "1bfd8a8a83028b9d82b63a0e1c6ce93a4f7746e8977b4bdfddd32b439a0e64f3",

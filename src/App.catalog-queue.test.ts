@@ -253,7 +253,7 @@ it("keeps unknown deployment details visible when incrementally adding a source 
   expect(summary.getAllByRole("article")).toHaveLength(1);
 });
 
-it("adds notification projects independently and saves only the selected workspace binding", async () => {
+it("keeps private sources in the local CLI and saves the Device workspace binding independently", async () => {
   const prepare = vi.spyOn(bridge, "prepareDeployment");
   const open = vi.spyOn(bridge, "openExternalTerminal");
   const run = vi.spyOn(bridge, "startAzdOperation");
@@ -265,13 +265,20 @@ it("adds notification projects independently and saves only the selected workspa
   for (const name of ["Emergency Access", "Sysmon", "Maester — Azure DevOps", "Maester — Container Apps Job", "Maester — Function App"]) {
     expect(screen.getByRole("checkbox", { name: `Queue ${name}` })).toBeVisible();
   }
-  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Authentication Method Notifications" }));
+  for (const title of ["Authentication Method Notifications", "Entra Identity Governance Automation"]) {
+    const card = screen.getByRole("heading", { name: title }).closest("article")!;
+    expect(within(card).getByText("Private source · local CLI")).toBeVisible();
+    expect(within(card).getByText(/use an authorized checkout/i)).toBeVisible();
+    expect(within(card).queryByRole("button", { name: "Configure deployment" })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("checkbox")).not.toBeInTheDocument();
+  }
   await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Device Lifecycle Notifications" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Sysmon" }));
   const queue = () => within(screen.getByRole("region", { name: "Catalog queue" }));
   await fireEvent.input(queue().getByLabelText("Shared Log Analytics workspace resource ID"), { target: { value: workspace } });
   await fireEvent.input(queue().getByLabelText("Shared workspace location"), { target: { value: "westus2" } });
 
-  for (const [templateId, sharing] of [["auth-notifications", true], ["device-notifications", false]] as const) {
+  for (const [templateId, sharing] of [["device-notifications", true], ["sysmon", false]] as const) {
     if (!sharing) {
       await fireEvent.input(queue().getByLabelText("Shared Log Analytics workspace resource ID"), { target: { value: "" } });
       await fireEvent.input(queue().getByLabelText("Shared workspace location"), { target: { value: "" } });
@@ -299,10 +306,10 @@ it("adds notification projects independently and saves only the selected workspa
   expect(run).not.toHaveBeenCalled();
   expect(screen.queryByRole("region", { name: "Catalog queue" })).not.toBeInTheDocument();
   await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
-  await fireEvent.click(await screen.findByRole("button", { name: /auth-notifications/ }));
-  expect(await screen.findByRole("region", { name: "Interactive deployment" })).toHaveTextContent("npm ci");
+  await fireEvent.click(await screen.findByRole("button", { name: /device-notifications/ }));
+  expect(await screen.findByRole("region", { name: "Interactive deployment" })).toHaveTextContent(/monitoring scope/);
   await fireEvent.click(screen.getByRole("button", { name: "Open deployment terminal" }));
-  await waitFor(() => expect(open).toHaveBeenLastCalledWith("C:\\Deployments\\auth-notifications", "dev"));
+  await waitFor(() => expect(open).toHaveBeenLastCalledWith("C:\\Deployments\\device-notifications", "dev"));
   expect(prepare).toHaveBeenCalledTimes(2);
 });
 

@@ -120,11 +120,15 @@ The two CLI-assisted entries pin both the source commit and the SHA-256 of its u
 
 ### Standalone CLI catalog
 
-Auth Notifications, Device Notifications, Emergency Access, Sysmon, and the
+Device Notifications, Emergency Access, Sysmon, and the
 four Maester hosts use the standard interactive terminal workflow. Preparing a
 project initializes the pinned source and saves the selected environment.
-Run the template's setup and deployment commands in that terminal. Auth
-Notifications also needs Node.js 26 and `npm ci` in the prepared directory.
+Run the template's setup and deployment commands in that terminal.
+
+Auth Notifications and Entra IGA require private repository access. Use an
+authorized local checkout and follow its CLI instructions. Existing saved
+projects can still open their terminal handoff. Auth Notifications requires
+Node.js 26 and `npm ci` in that project.
 
 Advanced Auditing and Entra Health Monitoring are listed for Windows. Device
 Cleanup, Entra IGA, Global Secure Access, Verified ID, and the Santa Intune
@@ -134,11 +138,9 @@ run the preprovision hook for the saved environment and review its deployment
 plan. For Santa, follow the one-device Intune staging guide in the prepared
 project. The VM experiment is outside the catalog.
 
-Cloud PC Recommendations requires authorized access to its private source.
-Defender Reporting uses its own `scripts/Deploy.ps1` wrapper and locked
-upstream application. Both remain available through their documented CLI paths.
+Cloud PC Recommendations and Defender Reporting use their documented CLI paths. Defender Reporting uses its `scripts/Deploy.ps1` wrapper and locked upstream application.
 
-The queue can supply Auth and Device Notifications with
+The queue can supply Device Notifications with
 `AZD_MONITOR_WORKSPACE_RESOURCE_ID` and `AZD_MONITOR_WORKSPACE_LOCATION` when
 the workspace matches the deployment subscription and region. Leave both
 fields blank for the solution-owned default.

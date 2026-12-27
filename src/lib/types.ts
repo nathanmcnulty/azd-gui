@@ -34,6 +34,7 @@ export interface CatalogEntry {
   platforms: Platform[];
   manifest?: TemplateManifest;
   manifestSha256?: string;
+  localOnly?: boolean;
   source?: "bundled" | "external" | "local";
   trusted?: boolean;
 }

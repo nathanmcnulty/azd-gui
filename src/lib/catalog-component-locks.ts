@@ -10,7 +10,7 @@ const reviewedLocks = [
   {
     id: "deployment-check",
     repository: "https://github.com/nathanmcnulty/azd-reference",
-    commit: "9cd11a6a594ab0b51a4e998345759ee73bebb2d6",
+    commit: "043a564f4f3382a2e199e19dc072404252022b2b",
     subdirectory: "examples/deployment-check",
     lock: deploymentCheckLock
   },
@@ -20,6 +20,13 @@ const reviewedLocks = [
     commit: "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff",
     subdirectory: "automation-account",
     lock: legacyMaesterAutomationLock
+  },
+  {
+    id: "maester-automation",
+    repository: "https://github.com/nathanmcnulty/azd-maester-azureautomation",
+    commit: "691100f37460b36df45109d03468769762ce1955",
+    subdirectory: undefined,
+    lock: maesterAutomationLock
   },
   {
     id: "maester-automation",
@@ -39,6 +46,13 @@ const reviewedLocks = [
     id: "deployment-check",
     repository: "https://github.com/nathanmcnulty/azd-reference",
     commit: "abc6e896620990e68360a63dd14efda66a3f75cd",
+    subdirectory: "examples/deployment-check",
+    lock: deploymentCheckLock
+  },
+  {
+    id: "deployment-check",
+    repository: "https://github.com/nathanmcnulty/azd-reference",
+    commit: "9cd11a6a594ab0b51a4e998345759ee73bebb2d6",
     subdirectory: "examples/deployment-check",
     lock: deploymentCheckLock
   },

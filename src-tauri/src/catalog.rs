@@ -386,6 +386,7 @@ pub fn bundled_catalog() -> AppResult<Catalog> {
                 .as_deref()
                 .map(|digest| normalized_sha256(digest, "Pinned source manifest digest"))
                 .transpose()?,
+            local_only: entry.local_only,
             source: Some("bundled".into()),
             trusted: true,
         });
@@ -497,6 +498,7 @@ pub async fn preview_external_catalog(url: &str) -> AppResult<Catalog> {
             platforms: entry.platforms,
             manifest,
             manifest_sha256,
+            local_only: None,
             source: Some("external".into()),
             trusted: false,
         });
@@ -777,6 +779,7 @@ pub fn inspect_local(path: &str) -> AppResult<TemplateInspection> {
             platforms,
             manifest: Some(manifest),
             manifest_sha256: None,
+            local_only: None,
             source: Some("local".into()),
             trusted: false,
         },
@@ -920,6 +923,7 @@ async fn inspect_github_revision(
             platforms: vec!["windows".into(), "macos".into(), "linux".into()],
             manifest: Some(manifest),
             manifest_sha256: None,
+            local_only: None,
             source: Some("external".into()),
             trusted: false,
         },

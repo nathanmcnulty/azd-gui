@@ -537,6 +537,7 @@
   }
 
   function configureCatalogEntry(entry: CatalogEntry) {
+    if (entry.localOnly) return;
     if (entry.id === "pim-pilot" && entry.source === "bundled") navigate("pimPlan");
     else startWizard(entry);
   }
@@ -544,7 +545,7 @@
   function toggleQueuedEntry(entry: CatalogEntry) {
     const pin = catalogPin(entry);
     if (catalogQueue.some((item) => item.pin === pin)) removeQueuedEntry(pin);
-    else catalogQueue = [...catalogQueue, { pin, title: entry.title, commit: entry.commit }];
+    else if (!entry.localOnly) catalogQueue = [...catalogQueue, { pin, title: entry.title, commit: entry.commit }];
   }
 
   function removeQueuedEntry(pin: string) {
@@ -2638,7 +2639,7 @@
     { label: "Use light theme", action: () => setTheme("light") }
   ];
   let cliTools = $derived(data.tools.filter((tool) => tool.kind === "tool"));
-  let queueHead = $derived(data.catalog.entries.find((entry) => catalogPin(entry) === catalogQueue[0]?.pin));
+  let queueHead = $derived(data.catalog.entries.find((entry) => !entry.localOnly && catalogPin(entry) === catalogQueue[0]?.pin));
   let workspaceErrors = $derived(workspaceInputErrors(sharedWorkspace));
   let queueBusy = $derived(Boolean(activeOperationId) || preflightStarting || interactivePreparing || terminalOpening);
   let selectedManifest = $derived(selectedEntry?.manifest);
@@ -3693,7 +3694,7 @@
         <div class="catalog-grid">
           {#each filteredCatalog as entry}
             <article class="catalog-card">
-              <div class="card-top"><div class="catalog-monogram">{entry.title.slice(0, 2).toUpperCase()}</div><StatusPill tone={entry.trusted ? "success" : "warning"} label={entry.source === "bundled" ? "Included with app" : entry.trusted ? "Reviewed snapshot" : "Review required"} /></div>
+              <div class="card-top"><div class="catalog-monogram">{entry.title.slice(0, 2).toUpperCase()}</div><StatusPill tone={entry.trusted && !entry.localOnly ? "success" : "warning"} label={entry.localOnly ? "Private source · local CLI" : entry.source === "bundled" ? "Included with app" : entry.trusted ? "Reviewed snapshot" : "Review required"} /></div>
               <h2>{entry.title}</h2>
               <p>{entry.summary}</p>
               <div class="tag-row">{#each entry.tags.slice(0, 3) as tag}<span class="tag">{tag}</span>{/each}</div>
@@ -3717,6 +3718,9 @@
                   </dd></div>
                 </dl>
               </details>
+              {#if entry.localOnly}
+                <p>Use an authorized checkout of this repository and follow its README. From the checkout, select your azd environment and run the documented CLI workflow.</p>
+              {:else}
               <button class="primary full-width" onclick={() => configureCatalogEntry(entry)}>{entry.id === "pim-pilot" && entry.source === "bundled" ? "Configure PIM pilot" : "Configure deployment"} <Icon name="chevron" size={15} /></button>
               {#if /^[a-f0-9]{40}$/i.test(entry.commit)}
                 <label class="toggle-line">
@@ -3724,6 +3728,7 @@
                     aria-label={`Queue ${entry.title}`} onchange={() => toggleQueuedEntry(entry)} />
                   <span>Add to queue</span>
                 </label>
+              {/if}
               {/if}
             </article>
           {/each}

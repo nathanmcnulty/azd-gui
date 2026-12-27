@@ -21,14 +21,14 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "When notifications are enabled, alert evaluations and Logic App actions. Workspace ingestion and retention are managed with the shared workspace."
   },
   "risk-based-ca-cli": {
-    revision: "c8305b36377fefe2ce51270b197c5759015dfea6",
+    revision: "dafc3e929c51715614e6b80554c747a482368d8d",
     workspace: "existing",
     permissions: "Report-only still writes Conditional Access policies. The CLI requires delegated Graph access to Conditional Access, directory roles, and the exclusion group. It may require Graph consent and separate Teams connector authorization. The notification identity receives Azure Blob Data Contributor for its own storage.",
     resources: "Adds its own scheduled query alert, action group, Logic App, managed identity, and checkpoint and dead-letter storage. Teams connector delivery adds a separate connection and workflow.",
     costs: "Alert evaluations, Logic App actions, and storage capacity and operations. Workspace ingestion and retention are managed with the shared workspace."
   },
   "maester-automation": {
-    revision: "0cb0ec7178c9dc442952669c074ac9de88a6ebc5",
+    revision: "691100f37460b36df45109d03468769762ce1955",
     workspace: "none",
     permissions: "Setup grants Graph application roles to the Automation managed identity. Selected features can add Exchange and Teams roles, Azure Reader, Mail.Send, or delegated consent for the App Service dashboard.",
     resources: "Creates an Automation Account, runbook, schedule, and report storage. An App Service dashboard is optional.",
@@ -67,25 +67,25 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Automation and Functions use, alert evaluations, and workspace ingestion and retention where enabled."
   },
   sysmon: {
-    revision: "35ea12953bb5941c6343025f548b37c201093f78",
+    revision: "5a6ed9652b9cf5b8328f701c82494908916cff8f",
     permissions: "Review Azure resource permissions and any additional Intune publishing or Azure VM Run Command authority before selecting endpoints.",
     resources: "Can create a data collection rule and endpoint associations for an existing workspace selected in the terminal.",
     costs: "Sysmon event ingestion and retention when Azure Monitor routing is enabled."
   },
   "maester-azuredevops": {
-    revision: "de1a534dfe511baab956a5293cbb3d7ad01308b3",
+    revision: "776f0914672831c782d0a6057ecf1f19119a18df",
     permissions: "Review Azure DevOps project and service connection access, and the assessment identity's selected Graph roles.",
     resources: "An Azure DevOps pipeline and service connection with Azure report storage and an optional viewer.",
     costs: "Pipeline usage, report storage and requests, and any selected viewer hosting."
   },
   "maester-containerappjob": {
-    revision: "191ea27cc8a5808cf55e73809f486bfff0dde009",
+    revision: "db0ba526360efcd8868cb66c108b833a4d4cb4bc",
     permissions: "Review the job identity's Graph roles and any selected registry and Azure access.",
     resources: "A Container Apps job and environment, report storage, and an optional registry and viewer.",
     costs: "Job execution, storage and network usage, and any selected registry or viewer."
   },
   "maester-functionapp": {
-    revision: "3fdfd2e56835b2513196f7161e57e250451ebf80",
+    revision: "0b0d6352bbeae00af7f6e214e27cf3d8e4bedaa6",
     permissions: "Review Graph application roles for the Function identity and additional grants for selected assessments.",
     resources: "A timer-triggered Function App, report and runtime storage, and an optional viewer.",
     costs: "The selected Function hosting plan, storage capacity and requests, and any selected viewer."
@@ -109,7 +109,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Function executions, storage, telemetry, and any enabled Logic App actions."
   },
   "global-secure-access": {
-    revision: "3f3b99771288d4fd00596d7cc478f606746d0e56",
+    revision: "1e558024c7522c66d1123849dab296102f8071dc",
     permissions: "Review the applicable administrator roles and Graph consent for any enabled features. GSA or Intune licensing may apply.",
     resources: "The default creates an Azure resource group. Customer-managed TLS can add Key Vault and CRL storage.",
     costs: "Key Vault operations and storage when customer-managed TLS is enabled."
@@ -121,13 +121,13 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Key Vault operations and any selected static-site hosting."
   },
   "santa": {
-    revision: "706516f7f5a480842ad5d03c06b7a511ca6c8767",
+    revision: "efff414ca669dab0204a0076ba69686fd9feee43",
     permissions: "The opted-in Intune path requires approved Graph access and exact pilot group and managed-device scope.",
     resources: "The default AZD path provisions an empty resource group. The opt-in Intune path stages profiles and the Santa PKG for a pilot Mac.",
     costs: "Intune licensing applies to the managed deployment. The reviewed default does not deploy Azure compute."
   },
   "deployment-check": {
-    revision: "9cd11a6a594ab0b51a4e998345759ee73bebb2d6",
+    revision: "043a564f4f3382a2e199e19dc072404252022b2b",
     workspace: "none",
     resources: "Creates a resource group for deployment validation.",
     costs: "The reviewed template declares no metered workload resources."

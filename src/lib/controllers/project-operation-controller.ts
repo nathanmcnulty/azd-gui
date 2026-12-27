@@ -28,7 +28,7 @@ export type ProjectWorkspaceSnapshot = {
 export function isReviewedDeploymentCheck(entry: CatalogEntry | undefined): boolean {
   return entry?.repository === "https://github.com/nathanmcnulty/azd-reference"
     && entry.subdirectory === "examples/deployment-check"
-    && ["9cd11a6a594ab0b51a4e998345759ee73bebb2d6", "abc6e896620990e68360a63dd14efda66a3f75cd"].includes(entry.commit);
+    && ["043a564f4f3382a2e199e19dc072404252022b2b", "9cd11a6a594ab0b51a4e998345759ee73bebb2d6", "abc6e896620990e68360a63dd14efda66a3f75cd"].includes(entry.commit);
 }
 
 export async function loadProjectWorkspace(project: ProjectSummary): Promise<ProjectWorkspaceSnapshot> {

@@ -407,7 +407,15 @@ async fn resolve_entry_with_local_source(
     inspected_local_source: Option<&Path>,
 ) -> AppResult<CatalogEntry> {
     let entry = match request.source_mode.as_str() {
-        "catalog" => entry_by_id(&request.template_id)?,
+        "catalog" => {
+            let entry = entry_by_id(&request.template_id)?;
+            if entry.local_only == Some(true) {
+                return Err(AppError::Invalid(
+                    "This private template requires an authorized local checkout and its documented azd CLI workflow.".into(),
+                ));
+            }
+            entry
+        }
         "externalCatalog" => database
             .accepted_catalog_entry(&request.template_id)?
             .ok_or_else(|| {
@@ -729,6 +737,7 @@ pub async fn prepare(
                         platforms: vec![],
                         manifest: None,
                         manifest_sha256: None,
+                        local_only: None,
                         source: Some("external".into()),
                         trusted: false,
                     },
@@ -1364,6 +1373,21 @@ mod tests {
             tested += 1;
         }
         assert_eq!(tested, 16);
+    }
+
+    #[tokio::test]
+    async fn private_templates_require_the_local_cli_before_any_checkout() {
+        let cache = tempfile::tempdir().unwrap();
+        let database = crate::persistence::Database::open(&cache.path().join("projects.db")).unwrap();
+        for id in ["auth-notifications", "entra-iga"] {
+            let mut request = myworkid_request();
+            request.template_id = id.into();
+            request.source_revision = Some(entry_by_id(id).unwrap().commit);
+            let error = super::resolve_entry_with_local_source(&request, &database, None)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("authorized local checkout"));
+        }
     }
 
     #[tokio::test]
