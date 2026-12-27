@@ -124,12 +124,11 @@
     },
     {
       "id": "auth-notifications",
-      "localOnly": true,
       "title": "Authentication Method Notifications",
       "summary": "Notify users when a new Entra authentication method is registered.",
       "description": "Install Node.js 26 and run npm ci in the prepared project before configuring delivery in the terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-auth-notifications",
-      "commit": "fd76fa2cfea1162b22692c01ab3fb021b17f62b9",
+      "commit": "1887a273db349c2b2d9665e44d0d96bc005243b3",
       "tags": [
         "Entra",
         "Notifications"
@@ -285,7 +284,6 @@
     },
     {
       "id": "entra-iga",
-      "localOnly": true,
       "title": "Entra Identity Governance Automation",
       "summary": "Deploy the Entra identity governance reconciler.",
       "description": "Review the Azure Function runtime, workload identity grants, and reconciliation configuration before running azd up in the terminal.",

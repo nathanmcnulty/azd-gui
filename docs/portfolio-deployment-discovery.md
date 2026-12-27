@@ -8,6 +8,15 @@ The reference standards `gui-template-contract.md` and `deployment-receipts.md` 
 
 The current GUI has a bundled catalog, reviewed external catalog sources, GitHub inspection and local project inspection. Local/repository inspection can derive a limited contract when the embedded file is missing. An external gallery needs a reviewed sidecar digest, identical embedded bytes in the exact checkout and an effective manifest that agrees after YAML hook inspection. An embedded file is only a candidate until schema, effective hooks, environment inputs, prerequisites and permission checks are verified at that exact source. Display the short revision for scanning and the full source and declared execution path before configuration.
 
+## Public catalog support for Auth Notifications and Entra IGA
+
+| Template | Exact public source | Management hosts | Preparation and handoff |
+| --- | --- | --- | --- |
+| Authentication Method Notifications | `1887a273db349c2b2d9665e44d0d96bc005243b3` | Windows, macOS, Linux | Install Node.js 26 and run `npm ci` in the prepared project. Leave the workspace fields empty for the solution-owned default, or select a workspace in the same subscription and region. Review grants and delivery routes in the terminal. |
+| Entra Identity Governance Automation | `8dc8d9b8cd9769c40c1e5cd3687b76cbfbd4fac0` | Windows, macOS, Linux | Review the Function host, workload identity grants, licenses and selected governance scope. Run standard azd commands from the prepared project in the terminal. |
+
+The catalog prepares new local projects at these exact revisions. Both templates also support standalone CLI use. Saved projects retain their source and terminal handoff. Deployment and any available solution update require separate administrator action. The audit below describes earlier revisions.
+
 ## Bundled source audit
 
 All five pinned commits and their selected `azure.yaml` files were present in the local object stores. The first three use GUI-owned sidecars because the embedded file is absent at their pins. The reference example has an embedded manifest, with bytes different from the bundled sidecar. PIM has an embedded generic contract with interactive hooks and a separate bundled native workflow contract. These bundled cases require their own review and do not demonstrate external gallery parity.
