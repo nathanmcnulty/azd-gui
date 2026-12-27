@@ -1194,7 +1194,7 @@ fn exact_pinned_hooks_cannot_use_the_owned_read_planner_as_authentication() {
         std::fs::read_to_string(scratch.path().join("wrapper-cli-attempt"))
             .unwrap()
             .trim(),
-        "account show --output json"
+        "account show --subscription 22222222-2222-4222-8222-222222222222 --output json"
     );
 }
 

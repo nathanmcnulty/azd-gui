@@ -729,29 +729,7 @@ pub async fn prepare(
                 ))
             }
         };
-        let mut args = vec![
-            "init".into(),
-            "--template".into(),
-            source.display().to_string(),
-            "--environment".into(),
-            request.environment.clone(),
-            "--location".into(),
-            request.location.clone(),
-            "--no-prompt".into(),
-        ];
-        if let Some(subscription) = request
-            .subscription
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        {
-            args.extend(["--subscription".into(), subscription.into()]);
-        }
-        run_checked(
-            CommandSpec::new(Executable::Azd, args).cwd(&destination),
-            "Initializing azd project",
-            Duration::from_secs(180),
-        )
-        .await?;
+        initialize_azd_project(&source, &destination, &request).await?;
         drop(temporary_checkout);
     } else if !destination.join("azure.yaml").is_file() {
         return Err(AppError::Invalid(
@@ -806,6 +784,37 @@ pub async fn prepare(
     project.last_operation = Some(crate::timestamp::now());
     database.upsert_project(&project)?;
     Ok(project)
+}
+
+async fn initialize_azd_project(
+    source: &Path,
+    destination: &Path,
+    request: &PrepareDeploymentRequest,
+) -> AppResult<()> {
+    let mut args = vec![
+        "init".into(),
+        "--template".into(),
+        source.display().to_string(),
+        "--environment".into(),
+        request.environment.clone(),
+        "--location".into(),
+        request.location.clone(),
+        "--no-prompt".into(),
+    ];
+    if let Some(subscription) = request
+        .subscription
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        args.extend(["--subscription".into(), subscription.into()]);
+    }
+    run_checked(
+        CommandSpec::new(Executable::Azd, args).cwd(destination),
+        "Initializing azd project",
+        Duration::from_secs(180),
+    )
+    .await?;
+    Ok(())
 }
 
 fn validate_cli_pilot_target(
@@ -1056,6 +1065,9 @@ mod tests {
         std::fs::write(source.join("azure.yaml"), "name: local-preparation-smoke\n").unwrap();
         let inspection = crate::catalog::inspect_local(source.to_str().unwrap()).unwrap();
         let mut request = myworkid_request();
+        request.reviewed_contract_digest = ProjectTemplateSnapshot::new(inspection.entry.clone())
+            .unwrap()
+            .digest;
         request.template_id = inspection.entry.id;
         request.source_mode = "localTemplate".into();
         request.source_path = Some(source.display().to_string());
@@ -1079,6 +1091,91 @@ mod tests {
         assert!(std::path::Path::new(&project.path)
             .join(".azure/dev/.env")
             .is_file());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed azd and both exact local template archives in AZD_GUI_TEST_CLI_PILOT_SOURCES"]
+    async fn installed_azd_prepares_the_selected_destination_for_cli_pilots() {
+        let sources = std::path::PathBuf::from(
+            std::env::var_os("AZD_GUI_TEST_CLI_PILOT_SOURCES")
+                .expect("stage the pinned pilot fixtures"),
+        );
+        let root = tempfile::tempdir().unwrap();
+        for (id, workspace_prefix, mode_key, mode) in [
+            (
+                "pim-notifications-cli",
+                "AZD_PIM_SENTINEL_WORKSPACE",
+                "AZD_PIM_MODE",
+                "plan",
+            ),
+            (
+                "risk-based-ca-cli",
+                "AZD_CA_LOG_ANALYTICS_WORKSPACE",
+                "AZD_CA_POLICY_STATE",
+                "reportOnly",
+            ),
+        ] {
+            let entry = entry_by_id(id).unwrap();
+            let source = sources.join(id);
+            let destination = root.path().join(id);
+            assert!(crate::catalog::is_cli_pilot(&entry));
+            crate::catalog::validate_cli_pilot_checkout(&entry, &source).unwrap();
+
+            let mut request = myworkid_request();
+            request.template_id = id.into();
+            request.destination = destination.display().to_string();
+            request.environment = id.into();
+            request.resource_group = Some(format!("{id}-rg"));
+            let workspace = format!(
+                "/subscriptions/{}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-logs",
+                request.subscription.as_deref().unwrap()
+            );
+            request.environment_values = HashMap::from([
+                (format!("{workspace_prefix}_RESOURCE_ID"), json!(workspace)),
+                (format!("{workspace_prefix}_LOCATION"), json!("eastus")),
+                (mode_key.into(), json!(mode)),
+            ]);
+            if id == "risk-based-ca-cli" {
+                request.environment_values.extend([
+                    ("AZD_CA_NOTIFICATION_MODE".into(), json!("logAnalytics")),
+                    (
+                        "AZD_CA_EMERGENCY_ACCESS_GROUP_ID".into(),
+                        json!("33333333-3333-3333-3333-333333333333"),
+                    ),
+                ]);
+            }
+            super::validate_cli_pilot_target(&request, &entry).unwrap();
+            let assignments = environment_assignments(&request, Some(&entry)).unwrap();
+            std::fs::create_dir(&destination).unwrap();
+            // Exercise the materialization used after source and readiness approval, without contacting Azure.
+            super::initialize_azd_project(&source, &destination, &request)
+                .await
+                .unwrap();
+            crate::azd::environment_set_values(&destination, &request.environment, &assignments)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                std::fs::read(destination.join("azure.yaml")).unwrap(),
+                std::fs::read(source.join("azure.yaml")).unwrap()
+            );
+            assert!(destination
+                .join(".azure")
+                .join(&request.environment)
+                .join(".env")
+                .is_file());
+            assert!(!destination.join("reports").exists());
+            let values = crate::azd::environment_get_values(&destination, &request.environment)
+                .await
+                .unwrap();
+            for (key, expected) in assignments {
+                assert_eq!(
+                    values.get(&key),
+                    Some(&expected),
+                    "wrong saved value for {key}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
