@@ -54,14 +54,14 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Function executions, storage capacity and requests, and telemetry ingestion and retention."
   },
   "device-notifications": {
-    revision: "18d4801ab8de94bbea1122bed19ec0312d1c6659",
+    revision: "2aab1f30d171823488aeb49a90319af4f0c2521a",
     workspace: "insights",
     permissions: "Review Graph and Intune permissions for the selected monitoring scope, and authorize the configured delivery routes separately.",
     resources: "A Flex Consumption Function, storage, Insights, and optional Teams bot in the solution group.",
     costs: "Function executions, queue and state storage, and telemetry ingestion and retention."
   },
   "emergency-access": {
-    revision: "b473e073709dcdd536a1c821d1a3d22293630ab4",
+    revision: "776e1af880e0adbf22b95550c09f28ed0ed7850a",
     permissions: "Review Entra access for the existing emergency group and the permissions for the selected Azure Monitor or Sentinel delivery mode.",
     resources: "The chosen mode determines the Automation, Functions, Azure Monitor, and Sentinel resources. Existing alert workspaces are configured in the CLI.",
     costs: "Automation and Functions use, alert evaluations, and workspace ingestion and retention where enabled."

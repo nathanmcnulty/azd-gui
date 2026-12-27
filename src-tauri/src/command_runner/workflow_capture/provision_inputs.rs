@@ -11,7 +11,7 @@ use crate::{
     models::ExecutionTarget,
     persistence::Database,
 };
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
 
 #[derive(PartialEq, Eq)]
 pub(in crate::command_runner) struct SavedProvisionInputs {
@@ -130,8 +130,10 @@ impl SavedProvisionInputs {
     }
 
     // Only called after the native stage has verified a pristine inventory.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(in crate::command_runner) fn write_new(&self, stage: &Path) -> AppResult<()> {
+        use std::io::Write;
+
         let azure = stage.join(".azure");
         let environment = azure.join(&self.context.environment);
         fs::create_dir(&azure)?;

@@ -147,7 +147,7 @@
       "summary": "Notify users or administrators about device lifecycle events.",
       "description": "Review Intune and Entra monitoring scope, notification routes, and collection in the solution's terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-device-notifications",
-      "commit": "18d4801ab8de94bbea1122bed19ec0312d1c6659",
+      "commit": "2aab1f30d171823488aeb49a90319af4f0c2521a",
       "tags": [
         "Intune",
         "Notifications"
@@ -165,7 +165,7 @@
       "summary": "Monitor emergency-access account activity and configure alerts.",
       "description": "Use the terminal to review the existing emergency access group and choose the alert delivery mode.",
       "repository": "https://github.com/nathanmcnulty/azd-emergency-access",
-      "commit": "b473e073709dcdd536a1c821d1a3d22293630ab4",
+      "commit": "776e1af880e0adbf22b95550c09f28ed0ed7850a",
       "tags": [
         "Entra",
         "Azure Monitor"

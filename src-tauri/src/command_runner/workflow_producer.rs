@@ -196,7 +196,8 @@ impl ProvisionProject {
         self.directory.path()
     }
 
-    // Only a future native issuer creates and binds a verified projection.
+    // Exercise a verified projection in the native Linux installer tests.
+    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
     pub(super) fn with_saved_inputs(mut self, inputs: SavedProvisionInputs) -> AppResult<Self> {
         verify_pristine_provision_project(self.path())?;
         inputs.write_new(self.path())?;
