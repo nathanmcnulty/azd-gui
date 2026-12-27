@@ -401,21 +401,22 @@ fn ensure_destination(path: &str, allow_existing_project: bool) -> AppResult<Pat
     Ok(std::fs::canonicalize(destination)?)
 }
 
+fn require_catalog_checkout(entry: CatalogEntry) -> AppResult<CatalogEntry> {
+    if entry.local_only == Some(true) {
+        return Err(AppError::Invalid(
+            "This private template requires an authorized local checkout and its documented azd CLI workflow.".into(),
+        ));
+    }
+    Ok(entry)
+}
+
 async fn resolve_entry_with_local_source(
     request: &PrepareDeploymentRequest,
     database: &Database,
     inspected_local_source: Option<&Path>,
 ) -> AppResult<CatalogEntry> {
     let entry = match request.source_mode.as_str() {
-        "catalog" => {
-            let entry = entry_by_id(&request.template_id)?;
-            if entry.local_only == Some(true) {
-                return Err(AppError::Invalid(
-                    "This private template requires an authorized local checkout and its documented azd CLI workflow.".into(),
-                ));
-            }
-            entry
-        }
+        "catalog" => require_catalog_checkout(entry_by_id(&request.template_id)?)?,
         "externalCatalog" => database
             .accepted_catalog_entry(&request.template_id)?
             .ok_or_else(|| {
@@ -1422,18 +1423,14 @@ mod tests {
         assert_eq!(tested, 16);
     }
 
-    #[tokio::test]
-    async fn private_templates_require_the_local_cli_before_any_checkout() {
-        let cache = tempfile::tempdir().unwrap();
-        let database =
-            crate::persistence::Database::open(&cache.path().join("projects.db")).unwrap();
+    #[test]
+    fn private_templates_require_the_local_cli_before_any_checkout() {
         for id in ["auth-notifications", "entra-iga"] {
-            let mut request = myworkid_request();
-            request.template_id = id.into();
-            request.source_revision = Some(entry_by_id(id).unwrap().commit);
-            let error = super::resolve_entry_with_local_source(&request, &database, None)
-                .await
-                .unwrap_err();
+            let entry = entry_by_id(id).unwrap();
+            assert!(super::require_catalog_checkout(entry.clone()).is_ok());
+            let mut private_fixture = entry;
+            private_fixture.local_only = Some(true);
+            let error = super::require_catalog_checkout(private_fixture).unwrap_err();
             assert!(error.to_string().contains("authorized local checkout"));
         }
     }
