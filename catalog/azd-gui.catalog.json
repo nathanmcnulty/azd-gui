@@ -56,7 +56,7 @@
       "summary": "Configure selected Entra roles, inspect saved attempts and verify core PIM controls.",
       "description": "Uses the supported native azd-pim planner and recovery engine. Sign-in and application require separate explicit review. No generic template hooks.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "5e86e94391dc2cf1bc44d4981e8988c3e76eaa2d",
+      "commit": "88dd0144e76477ce8cb5136f505b2c4f476603a8",
       "tags": [
         "Identity",
         "PIM",
@@ -73,7 +73,7 @@
       "summary": "Verify an existing deployment and review an application ownership checkpoint.",
       "description": "Uses the saved project and a delegated Graph and ARM session. The native approval records only local ownership.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "5e86e94391dc2cf1bc44d4981e8988c3e76eaa2d",
+      "commit": "88dd0144e76477ce8cb5136f505b2c4f476603a8",
       "tags": [
         "Identity",
         "PIM"
@@ -89,7 +89,7 @@
       "summary": "Prepare a local project that uses an existing Log Analytics workspace.",
       "description": "Prepare selected-role PIM notification settings. Admins run the standard PIM CLI flow and review any enforcement in their terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "5e86e94391dc2cf1bc44d4981e8988c3e76eaa2d",
+      "commit": "88dd0144e76477ce8cb5136f505b2c4f476603a8",
       "tags": [
         "Entra",
         "Log Analytics",
@@ -109,7 +109,7 @@
       "summary": "Prepare a local project that uses an existing Log Analytics workspace.",
       "description": "Prepare report-only Conditional Access and Log Analytics notifications. Admins run the standard Risk-Based CA CLI flow in their terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-risk-based-ca",
-      "commit": "4ece364f6f592e0062dfdaf797255ae7c22ce2fc",
+      "commit": "cb514b902879b34be5f329b5082d78b316df9a34",
       "tags": [
         "Entra",
         "Log Analytics",

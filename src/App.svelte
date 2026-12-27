@@ -284,6 +284,7 @@
   let environmentEditorOpen = $state(false);
   let environmentBusy = $state(false);
   let environmentError = $state("");
+  const environmentNamePattern = String.raw`(?!\.{1,2}$)[A-Za-z0-9_.\(\)\-]{1,64}`;
   let environmentName = $state("");
   let environmentSubscription = $state("");
   let environmentLocation = $state("");
@@ -3307,7 +3308,7 @@
             <div class="form-grid">
               <label class="field">
                 <span>Environment name <em>Required</em></span>
-                <input value={String(wizardValues.environmentName ?? "")} oninput={(e) => setWizardValue("environmentName", e.currentTarget.value)} placeholder="dev" required />
+                <input value={String(wizardValues.environmentName ?? "")} oninput={(e) => setWizardValue("environmentName", e.currentTarget.value)} placeholder="dev" required maxlength="64" pattern={environmentNamePattern} />
                 <small>Stored by azd under the project’s .azure folder.</small>
               </label>
               {#if manualAzureScope || !azureDiscovery}
@@ -3948,7 +3949,7 @@
               </div>
               {#if environmentEditorOpen}
                 <form class="environment-form" onsubmit={(event) => { event.preventDefault(); void createEnvironment(); }}>
-                  <label><span>Environment name</span><input bind:value={environmentName} required maxlength="64" pattern={"[A-Za-z0-9()._-]{1,64}"} placeholder="staging" /></label>
+                  <label><span>Environment name</span><input bind:value={environmentName} required maxlength="64" pattern={environmentNamePattern} placeholder="staging" /></label>
                   <label><span>Subscription ID <small>Optional</small></span><input bind:value={environmentSubscription} placeholder="00000000-0000-0000-0000-000000000000" /></label>
                   <label><span>Azure location <small>Optional</small></span><input bind:value={environmentLocation} placeholder="westus2" /></label>
                   <div class="environment-form-actions">

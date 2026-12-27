@@ -12,7 +12,7 @@ use std::path::Path;
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-pub(super) const REVISION: &str = "5e86e94391dc2cf1bc44d4981e8988c3e76eaa2d";
+pub(super) const REVISION: &str = "88dd0144e76477ce8cb5136f505b2c4f476603a8";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook
@@ -31,8 +31,8 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/Post-Provision.ps1",
-        10226,
-        "a479d4d61c655235b305c6cb25b5e7b66acccb1de943846f8cdd94a16e36631b",
+        10461,
+        "00194ae78c3c4919863ead8e8dcd5a500250e1beb56426016a78fda741911872",
     ),
     (
         "scripts/AzdPim.Common.psm1",
@@ -41,8 +41,8 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/AzdPim.Graph.psm1",
-        73891,
-        "54619ebe8e5c0d443b332eb8ecdf2213ae0a59a955d9fd8bceb109a688bb0bfd",
+        77364,
+        "c70cb7f8de941d346b0289a80e33d5c2bbbc403db59780e85815e9bb6d929b4e",
     ),
     (
         "scripts/AzdPim.Optional.psm1",
@@ -75,8 +75,8 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
 pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
     (
         "scripts/Pre-Provision.ps1",
-        4378,
-        "a64f225bd84b66d7b2f5378caf40a0a4be7b940cb2128def754631fc830088a3",
+        4499,
+        "d6bea3f5e25ef14e700421bd46303bdad4718d704e3ce4ddd18209c39e08d830",
     ),
     (
         "scripts/Pre-Down.ps1",

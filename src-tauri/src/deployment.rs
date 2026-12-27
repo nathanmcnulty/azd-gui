@@ -21,14 +21,14 @@ const MAX_TEMPLATE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 use uuid::Uuid;
 
 pub(crate) fn validate_environment_name(value: &str) -> AppResult<()> {
-    if value.is_empty()
+    if matches!(value, "" | "." | "..")
         || value.len() > 64
         || !value
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || "-()_.".contains(character))
     {
         return Err(AppError::Invalid(
-            "Environment name may contain letters, numbers, hyphens, underscores, periods, and parentheses."
+            "Use 1–64 letters, numbers, hyphens, underscores, periods, or parentheses. Choose a name other than a bare \".\" or \"..\"."
                 .into(),
         ));
     }
@@ -891,7 +891,7 @@ fn ensure_reviewed_contract_digest(
 #[cfg(test)]
 mod tests {
     use super::{
-        environment_assignments, environment_exists, validate_optional_guid,
+        environment_assignments, environment_exists, validate_environment_name, validate_optional_guid,
         validate_resource_group, validate_template_tree, MAX_TEMPLATE_FILE_BYTES,
     };
     use crate::{
@@ -899,6 +899,16 @@ mod tests {
         models::{PrepareDeploymentRequest, ProjectEnvironment, ProjectTemplateSnapshot},
     };
     use serde_json::json;
+
+    #[test]
+    fn environment_names_accept_periods_and_parentheses_but_reject_path_components() {
+        for name in ["lab.v1(test)", "sandbox_2", "pilot-west"] {
+            assert!(validate_environment_name(name).is_ok(), "{name}");
+        }
+        for name in ["", ".", "..", "../pilot", "pilot/test"] {
+            assert!(validate_environment_name(name).is_err(), "{name}");
+        }
+    }
 
     #[test]
     fn template_tree_limits_files_and_total_content() {
@@ -1159,7 +1169,7 @@ mod tests {
             let mut request = myworkid_request();
             request.template_id = id.into();
             request.destination = destination.display().to_string();
-            request.environment = id.into();
+            request.environment = format!("{id}.lab(test)");
             request.resource_group = Some(format!("{id}-rg"));
             let workspace = format!(
                 "/subscriptions/{}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-logs",

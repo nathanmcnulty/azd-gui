@@ -115,16 +115,7 @@ pub(super) fn project_source(
     {
         return Ok(None);
     }
-    let manifest = std::fs::read(path)?;
-    let normalized = manifest
-        .iter()
-        .copied()
-        .enumerate()
-        .filter_map(|(index, byte)| {
-            (byte != b'\r' || manifest.get(index + 1) != Some(&b'\n')).then_some(byte)
-        })
-        .collect::<Vec<_>>();
-    let hash = hex::encode(Sha256::digest(normalized));
+    let hash = hex::encode(Sha256::digest(normalized_manifest(&std::fs::read(path)?)));
     let (id, revision) = match hash.as_str() {
         "6630471554d43bf311f39d8f5ed3e1891363bda1a1f86d9ae0fa8c3133054589" => (
             "pim-notifications-cli",
@@ -139,6 +130,17 @@ pub(super) fn project_source(
     let mut entry = entry_by_id(id)?;
     entry.commit = revision.into();
     Ok(Some(Source { entry }))
+}
+
+fn normalized_manifest(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(index, byte)| {
+            (byte != b'\r' || bytes.get(index + 1) != Some(&b'\n')).then_some(byte)
+        })
+        .collect()
 }
 
 async fn checked(spec: CommandSpec, label: &str) -> AppResult<String> {
@@ -445,6 +447,14 @@ impl Prepared {
             "Could not initialize local patch metadata",
         )
         .await?;
+        // The GUI verifies exact bytes. Isolate this transfer from the installed
+        // template's line-ending and filter attributes, including Windows CRLF.
+        let attributes_dir = git_dir.join("info");
+        std::fs::create_dir_all(&attributes_dir)?;
+        std::fs::write(
+            attributes_dir.join("attributes"),
+            "* -text -crlf -filter -working-tree-encoding -ident -diff\n",
+        )?;
         let git = |work: &Path, args: &[&str]| {
             let mut command = vec![
                 format!("--git-dir={}", git_dir.display()),
@@ -465,7 +475,14 @@ impl Prepared {
         .await?;
         helper(stage, self.checkout.path(), &self.upgrade, true).await?;
         for name in ["azure.yaml", "azd-gui.json"] {
-            if std::fs::read(stage.join(name))? != std::fs::read(self.checkout.path().join(name))? {
+            let current = std::fs::read(stage.join(name))?;
+            let release = std::fs::read(self.checkout.path().join(name))?;
+            let matches = if name == "azure.yaml" {
+                normalized_manifest(&current) == normalized_manifest(&release)
+            } else {
+                current == release
+            };
+            if !matches {
                 return Err(invalid("The upgraded manifest differs from the exact target release. Resolve local edits first."));
             }
         }
@@ -564,10 +581,14 @@ mod tests {
         );
         let root = tempfile::tempdir().unwrap();
         let database = Database::open(&root.path().join("projects.db")).unwrap();
-        for repo in ["azd-pim", "azd-risk-based-ca"] {
+        for (repo, crlf) in ["azd-pim", "azd-risk-based-ca"]
+            .into_iter()
+            .flat_map(|repo| [(repo, false), (repo, true)])
+        {
             let fixture = fixtures.join(repo);
             let checkout = fixture.join("source");
-            let project_path = root.path().join(repo);
+            let id = format!("{repo}-{}", if crlf { "crlf" } else { "lf" });
+            let project_path = root.path().join(&id);
             std::fs::create_dir(&project_path).unwrap();
             checked(
                 CommandSpec::new(
@@ -594,7 +615,7 @@ mod tests {
             let runtime = project_path.join(".azure/pilot/.env");
             let environment = std::fs::read(&runtime).unwrap();
             let project = ProjectSummary {
-                id: repo.into(),
+                id,
                 name: repo.into(),
                 path: project_path.canonicalize().unwrap().display().to_string(),
                 environment: Some("pilot".into()),
@@ -604,21 +625,23 @@ mod tests {
                 state: "ready".into(),
             };
             database.upsert_project(&project).unwrap();
-            let source = project_source(&database, &project).unwrap().unwrap();
+            let original_source = project_source(&database, &project).unwrap().unwrap();
             let manifest_path = project_path.join("azure.yaml");
-            let manifest = std::fs::read_to_string(&manifest_path).unwrap();
-            let crlf_manifest = manifest.replace("\r\n", "\n").replace("\n", "\r\n");
-            std::fs::write(&manifest_path, &crlf_manifest).unwrap();
-            let windows_source = project_source(&database, &project).unwrap().unwrap();
-            assert_eq!(windows_source.entry.id, source.entry.id);
-            assert_eq!(windows_source.entry.commit, source.entry.commit);
-            std::fs::write(
-                &manifest_path,
-                format!("{crlf_manifest}# local change\r\n"),
-            )
-            .unwrap();
+            let original = std::fs::read_to_string(&manifest_path).unwrap();
+            let lf_manifest = original.replace("\r\n", "\n");
+            let manifest = if crlf {
+                lf_manifest.replace("\n", "\r\n")
+            } else {
+                lf_manifest
+            };
+            std::fs::write(&manifest_path, &manifest).unwrap();
+            let source = project_source(&database, &project).unwrap().unwrap();
+            assert_eq!(source.entry.id, original_source.entry.id);
+            assert_eq!(source.entry.commit, original_source.entry.commit);
+            let eol = if crlf { "\r\n" } else { "\n" };
+            std::fs::write(&manifest_path, format!("{manifest}# local change{eol}")).unwrap();
             assert!(project_source(&database, &project).unwrap().is_none());
-            std::fs::write(&manifest_path, manifest).unwrap();
+            std::fs::write(&manifest_path, &manifest).unwrap();
             let upgrade = PilotUpgrade {
                 from_tag: "v1.0.0".into(),
                 from_revision: source.entry.commit.clone(),
@@ -683,6 +706,11 @@ mod tests {
             helper(stage.path(), release.path(), &upgrade, false)
                 .await
                 .unwrap();
+            assert_eq!(std::fs::read(&manifest_path).unwrap(), manifest.as_bytes());
+            assert_eq!(
+                std::fs::read(stage.path().join("azure.yaml")).unwrap(),
+                manifest.as_bytes()
+            );
             local_source::verify_for_path(&binding, &project_path).unwrap();
             assert_eq!(
                 local_source::inspect(stage.path()).unwrap().content_digest,
@@ -708,6 +736,12 @@ mod tests {
             };
             let applied = prepared.apply(&database).await.unwrap();
             assert_eq!(applied.revision.as_deref(), Some(target.as_str()));
+            let installed_manifest = std::fs::read_to_string(&manifest_path).unwrap();
+            let expected_manifest = std::fs::read_to_string(checkout.join("azure.yaml")).unwrap();
+            assert_eq!(
+                installed_manifest,
+                expected_manifest.replace("\r\n", "\n").replace("\n", eol)
+            );
             assert_eq!(
                 database.pilot_upgrade_provenance(&applied.path).unwrap(),
                 (original_pin, "2.0.0".into())

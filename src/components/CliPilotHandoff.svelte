@@ -13,7 +13,7 @@
 
   let { templateId, directory, environment, onCopy, onLaunch, launchDisabled = false }: Props = $props();
   let kind = $derived(cliPilotKind(templateId));
-  let target = $derived(/^[a-z0-9_.()-]{1,64}$/i.test(environment) ? `"${environment}"` : "");
+  let target = $derived(/^(?!\.{1,2}$)[a-z0-9_.()-]{1,64}$/i.test(environment) ? `"${environment}"` : "");
   let deploy = $derived(target ? `azd up --environment ${target}` : "");
   let remove = $derived(target ? `azd down --environment ${target}` : "");
   let workspaceVariable = $derived(kind === "pim" ? "AZD_PIM_SENTINEL_WORKSPACE_RESOURCE_ID" : "AZD_CA_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID");

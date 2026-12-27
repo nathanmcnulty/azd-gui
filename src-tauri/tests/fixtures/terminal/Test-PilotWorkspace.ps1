@@ -1,14 +1,20 @@
 $ErrorActionPreference = 'Stop'
 $dispatch = Join-Path $PSScriptRoot '../../../src/terminal/pilot.ps1'
 $project = $PSScriptRoot
-$environment = 'pilot'
+$environment = 'pilot.v1(test)'
 $subscription = '11111111-1111-1111-1111-111111111111'
 $workspaceId = "/subscriptions/$subscription/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared"
 $azd = {
     param($command)
     $global:LASTEXITCODE = 0
     if ($command -eq 'env' -and $args[0] -eq 'get-value') {
+        if (($args | Select-Object -Skip 2) -join ',' -cne '--environment,pilot.v1(test),--no-prompt') {
+            throw 'The environment read did not use the saved environment name.'
+        }
         return $reviewed[$args[1]]
+    }
+    if ($args -join ',' -cne '--environment,pilot.v1(test)') {
+        throw 'The terminal action did not use the saved environment name.'
     }
     $calls.Add($command)
 }
