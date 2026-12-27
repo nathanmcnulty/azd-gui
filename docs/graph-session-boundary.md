@@ -9,47 +9,24 @@ readiness checks do not establish write authority.
 
 ## Credential and evidence ownership
 
-Rust resolves the effective requirements from a native reviewed contract or saved
-project. The binding includes its digest, explicit expected account, tenant,
-application client ID, public Graph resource, requested delegated scopes and a
-registered read URI. A native dialog presents this exact binding before sign-in.
-There is no default client or inference from another tool's signed-in account.
+Install `Microsoft.Graph.Authentication` 2.42.0 or later in PowerShell 7.6
+or later with `Install-PSResource Microsoft.Graph.Authentication -Scope CurrentUser`.
+Sign in with the expected administrator and tenant. The
+native approval presents the reviewed requirements and delegated scopes before
+the worker calls `Connect-MgGraph -Scopes` with the SDK's default Microsoft Graph
+Command Line Tools client and process context. No dedicated app registration or
+client ID is required. Consent follows the tenant's policy.
 
-One private `pwsh -NoProfile -NonInteractive` process hosts an embedded managed
-adapter and its own MSAL public-client application. Sign-in uses the system browser
-and `http://localhost` redirect. The application must already support that public
-client flow. No broker, device-code fallback, shared cache registration or cache
-serialization is installed. The adapter does not call `Connect-MgGraph`,
-`Get-MgContext` or `Invoke-MgGraphRequest`, or read/write `mg.authrecord.json`.
+The private `pwsh -NoProfile -NonInteractive` worker validates the live
+`Get-MgContext` account, tenant, cloud, delegated mode, client and grants before
+and after each registered request. Graph authentication stays inside the SDK.
+The worker returns approved evidence fields and bounded, validated data. Process
+disposal clears the owned session without signing out other tools.
 
-The explicit expected account is sent as the login hint. `Prompt.NoPrompt` lets
-the identity service use that hint and existing browser cookies instead of MSAL's
-default forced account picker. This can avoid another account selection; it does
-not guarantee automatic sign-in or suppress required MFA, consent or policy UI.
-The native approval and exact result validation still apply before any read.
-
-Initial authentication validates the actual MSAL result's account, home-account
-identity, tenant-local user identity, tenant, public authority, token type, expiry,
-client configuration and actual delegated grant set. Every probe forces a silent
-refresh for the retained account object and exact resource-qualified scopes.
-Interaction-required errors fail the session. Changed identity or grants invalidate
-it, including additions and reductions that still cover the required subset.
-Initial actual grants may exceed requested grants; the interface displays the
-actual returned set. Reducing requirements or disposing a session does not revoke
-consent already held by the account/application.
-
-The returned access token stays inside managed code. HTTP redirects are
-disabled and application reads do not retry. A successful general-purpose
-probe can also hold its credential for the exact-ID application read when
-the binding explicitly requested Application.Read.All. That read checks the
-held result before and after one GET, makes no token acquisition or refresh,
-and uses the latest successful probe result. Closing the worker drops it.
-
-Ordinary verification returns only allowlisted identity and grant metadata.
-The internal application read can carry a bounded successful response for
-native validation. It does not return raw provider data to the renderer or
-persist it. The protocol never emits tokens, authentication results or raw
-SDK errors.
+The GUI uses the public Graph PowerShell SDK client factory for registered reads
+and writes. Its one-request transport runs after SDK authentication and prevents
+redirects, retries and 401 challenge replay. The native operator approval and
+pinned PIM engine bind every write. [Microsoft Graph PowerShell authentication commands](https://learn.microsoft.com/powershell/microsoftgraph/authentication-commands)
 
 The fixed read registry is:
 
@@ -61,7 +38,7 @@ The fixed read registry is:
 
 Only an already requested permission selects a probe; no extra permission is added
 to manufacture evidence. Unknown-only scope sets and `.default` are rejected.
-There is no renderer-selected URL, script or protected-write dispatch.
+The renderer cannot supply URLs, scripts or protected requests.
 
 ## Lifecycle
 
@@ -83,11 +60,8 @@ change tenant consent.
 
 Native builds, lint and tests require .NET SDK **11.0.1xx**. The adapter's
 `global.json` selects the latest installed patch in that feature band. Cargo
-publishes the managed project with locked restore from the public NuGet feed and
-embeds its DLLs; the test assembly is excluded. MSAL is pinned in the project and
-package lock. The validation and release workflows explicitly provision this SDK.
-End users need PowerShell 7.6 or newer to run the .NET 10 adapter. The
-.NET 11 SDK is a build prerequisite only.
+publishes the managed adapter with locked restore and embeds its DLL. The
+validation and release workflows provision the build SDK.
 
 After loading the normal native compiler environment, run:
 
@@ -96,17 +70,19 @@ After loading the normal native compiler environment, run:
 npm run verify
 ```
 
-The adapter script builds a separate test-only MSAL/network substitute and runs
-the actual Rust → PowerShell → managed validation and HTTP dispatch path. It never
+The adapter script verifies a fresh SDK sign-in with a local cmdlet fixture and runs the Rust → PowerShell → managed path with separate test transports. It never
 authenticates or accesses Graph. Cases include separate processes, absent/expired
 credentials, mismatched identity/client/resource/grants, scope expansion/reduction,
 silent-refresh failure, denied/redirected reads, malformed/foreign/oversized replies,
 cancellation during authentication/read, timeout, process death and late replies.
 Production DLL initialization is also checked without authentication. App tests
 cover cancellation, identity editing, close and stale connection refreshes.
+To check the locally installed SDK's actual sign-in parameters, request settings
+and public client factory without signing in, run
+`./src-tauri/tests/fixtures/graph/Test-DefaultGraphPowerShell.ps1 -AdapterDirectory <local-build-directory>/managed-offline-adapter -CheckInstalledSdk`.
 
 Live browser sign-in and Graph reads require a separate exact approval identifying
-the account, tenant, existing public client, scopes and registered read. Stop on
+the account, tenant, scopes and registered operations. Stop on
 unexpected consent, permissions, account selection or alternate flow. Offline
 passes do not qualify live authentication or generic template execution.
 

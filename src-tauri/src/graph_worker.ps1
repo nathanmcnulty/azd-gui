@@ -1,6 +1,6 @@
-param([string] $AdapterModule = (Join-Path $PSScriptRoot 'GraphAdapter.psm1'))
+param([string] $AdapterModule = (Join-Path $PSScriptRoot 'GraphAdapter.psm1'), [string]$AzureCliPath)
 # One credential and its protected reads live in this PowerShell process.
-# Tokens stay inside managed code. Only registered RPC results cross stdout.
+# Tokens stay inside the worker. Only registered RPC results cross stdout.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -61,7 +61,7 @@ function Get-PimPlannerFailureCode {
         }
     } catch {
         # Diagnostic lookup can never export a path/error or replace the actual
-        # Graph/MSAL classification performed by the caller below.
+        # Graph SDK classification performed by the caller below.
     }
     return $fallback
 }
@@ -82,7 +82,9 @@ try {
                 if ($null -ne $binding) { throw 'Fresh process required.' }
                 $binding = $request.binding
                 $session = [string]$request.sessionId
-                $owned = New-OwnedGraphSession -BindingJson ($binding | ConvertTo-Json -Depth 12 -Compress)
+                $sessionOptions = @{ BindingJson = ($binding | ConvertTo-Json -Depth 12 -Compress) }
+                if ($AzureCliPath) { $sessionOptions.AzureCliPath = $AzureCliPath }
+                $owned = New-OwnedGraphSession @sessionOptions
             }
             elseif ($null -eq $binding -or $request.sessionId -cne $session -or
                 $request.requirementsDigest -cne $binding.requirementsDigest) { throw 'Session binding mismatch.' }
@@ -169,20 +171,20 @@ try {
             [Console]::Out.Flush()
         }
         catch {
-            # Never serialize raw SDK errors, AuthenticationResult or HTTP error bodies.
+            # Never serialize raw SDK errors or HTTP error bodies.
             $code = if ($request -and $request.action -eq 'authenticate') { 'GraphAuthenticationFailed' } elseif ($request -and $request.action -ceq 'applicationRead') { 'ApplicationReadRejected' } elseif ($request -and $request.action -eq 'pimPlan') { 'PimPlannerRejectedConfiguration' } else { 'PimReadFailed' }
             if ($request -and $request.action -in @('pimPlan', 'pimPilotReview', 'pimPilotApply')) { $code = Get-PimPlannerFailureCode -Record $_ }
             $exception = $_.Exception
             for ($depth = 0; $null -ne $exception -and $depth -lt 8; $depth++) {
                 if ($exception -is [AzdGui.GraphAdapter.GraphBoundaryException]) {
-                    if ($exception.Code -in @('GraphReadDenied', 'GraphReadBadRequest', 'GraphReadNotFound', 'GraphReadThrottled', 'GraphDelegatedScopeMissing', 'GraphIdentityMismatch', 'GraphIdentityOrGrantsChanged', 'ApplicationReadUnavailable', 'PimVerificationBudgetExceeded', 'PimReadBudgetOrSessionRejected', 'PimResponseLimitExceeded', 'GraphRedirectRejected', 'GraphReadFailed')) { $code = $exception.Code }
+                    if ($exception.Code -in @('GraphInteractionRequired', 'GraphReadDenied', 'GraphReadBadRequest', 'GraphReadNotFound', 'GraphReadThrottled', 'GraphDelegatedScopeMissing', 'GraphIdentityMismatch', 'GraphIdentityOrGrantsChanged', 'ApplicationReadUnavailable', 'PimVerificationBudgetExceeded', 'PimReadBudgetOrSessionRejected', 'PimResponseLimitExceeded', 'GraphRedirectRejected', 'GraphReadFailed')) { $code = $exception.Code }
                     elseif ($request.action -cne 'applicationRead') { $code = 'PimReadFailed' }
                     break
                 }
                 if ($exception -is [System.Text.Json.JsonException] -or $exception -is [System.OperationCanceledException]) { if ($request.action -cne 'applicationRead') { $code = 'PimReadFailed' }; break }
-                if ($exception -is [Microsoft.Identity.Client.MsalUiRequiredException]) { $code = 'GraphInteractionRequired'; break }
-                if ($exception -is [Microsoft.Identity.Client.MsalException]) { if ($request.action -ne 'authenticate') { $code = 'GraphTokenRefreshFailed' }; break }
-                if ($exception -is [System.Net.Http.HttpRequestException]) { $code = 'GraphReadFailed'; break }
+                if ($exception.GetType().FullName -in @('Microsoft.Identity.Client.MsalUiRequiredException', 'Azure.Identity.AuthenticationRequiredException')) { $code = 'GraphInteractionRequired'; break }
+                if ($exception.GetType().FullName -in @('Microsoft.Identity.Client.MsalException', 'Azure.Identity.AuthenticationFailedException')) { if ($request.action -ne 'authenticate') { $code = 'GraphTokenRefreshFailed' }; break }
+                if ($exception.GetType().FullName -eq 'System.Net.Http.HttpRequestException') { $code = 'GraphReadFailed'; break }
                 $exception = $exception.InnerException
             }
             $reply = [ordered]@{ sequence=$sequence; sessionId=$session; requirementsDigest=if($binding){$binding.requirementsDigest}else{''}; processId=$PID; action=if($request){[string]$request.action}else{''}; ok=$false; evidence=$null }

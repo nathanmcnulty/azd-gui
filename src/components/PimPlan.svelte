@@ -5,13 +5,13 @@
   import type { CatalogEntry, ProjectSummary } from '../lib/types';
   const reviewedReadPlanSource = {
     repository: 'https://github.com/nathanmcnulty/azd-pim',
-    commit: 'c1f9135214835c96eac3950bc1673fe6213238da'
+    commit: '630bc558cf78f8da7dce96c782d8704115e001fb'
   };
   import PimPilot from './PimPilot.svelte';
   const pilotReviewId = crypto.randomUUID();
-  function restorePilot(saved: Pick<PimPlanInput, 'account' | 'tenantId' | 'clientId' | 'configuration'>) {
+  function restorePilot(saved: Pick<PimPlanInput, 'account' | 'tenantId' | 'configuration'>) {
     invalidate();
-    account = saved.account; tenantId = saved.tenantId; clientId = saved.clientId;
+    account = saved.account; tenantId = saved.tenantId;
     privilegedIds = saved.configuration.privilegedRoleIds.join('\n');
     lessPrivilegedIds = saved.configuration.lessPrivilegedRoleIds.join('\n');
     privilegedProfile = saved.configuration.privilegedAuthenticationProfile;
@@ -113,7 +113,6 @@
 
   let account = $state('');
   let tenantId = $state('');
-  let clientId = $state('');
   let privilegedIds = $state('');
   let lessPrivilegedIds = $state('');
   let privilegedProfile = $state<PimPlanConfiguration['privilegedAuthenticationProfile']>('mfa');
@@ -213,7 +212,7 @@
 
   function input(): PimPlanInput {
     const ids = (value: string) => value.split(/[\s,;]+/).map(v => v.trim()).filter(Boolean);
-    return { reviewId: crypto.randomUUID(), account, tenantId, clientId, configuration: {
+    return { reviewId: crypto.randomUUID(), account, tenantId, configuration: {
       privilegedRoleIds: ids(privilegedIds), lessPrivilegedRoleIds: ids(lessPrivilegedIds),
       privilegedAuthenticationProfile: privilegedProfile, lessPrivilegedAuthenticationProfile: lessPrivilegedProfile,
       privilegedDeviceRequirement: privilegedDevice, lessPrivilegedDeviceRequirement: lessPrivilegedDevice,
@@ -316,7 +315,7 @@
     catalogEntry.commit === reviewedReadPlanSource.commit &&
     pimSource.repository === reviewedReadPlanSource.repository &&
     pimSource.commit === reviewedReadPlanSource.commit);
-  let identity = $derived(`${account.trim().toLowerCase()}|${tenantId.trim().toLowerCase()}|${clientId.trim().toLowerCase()}`);
+  let identity = $derived(`${account.trim().toLowerCase()}|${tenantId.trim().toLowerCase()}`);
   $effect.pre(() => {
     const current = identity;
     if (untrack(() => priorIdentity) !== current) untrack(() => { void identityChanged(current); });
@@ -346,7 +345,6 @@
     <fieldset><legend>Graph identity</legend>
       <label>Account<input type="email" autocomplete="username" bind:value={account} placeholder="you@example.com" /></label>
       <label>Tenant ID<input bind:value={tenantId} spellcheck="false" /></label>
-      <label>Existing client ID<input bind:value={clientId} spellcheck="false" /></label>
     </fieldset>
   </div>
   <PimRolePicker {catalog} {privilegedIds} {lessPrivilegedIds} select={selectRole} />
@@ -433,7 +431,7 @@
     <CatalogComponentPins entry={catalogEntry} />
   {/if}
 
-  <PimPilot {onGraphSessionChanged} {selectedProject} {sourceContext} {onEnvironment} {onRegistered} {projects} input={{ reviewId: pilotReviewId, account, tenantId, clientId, configuration: {
+  <PimPilot {onGraphSessionChanged} {selectedProject} {sourceContext} {onEnvironment} {onRegistered} {projects} input={{ reviewId: pilotReviewId, account, tenantId, configuration: {
     privilegedRoleIds: roleIds(privilegedIds), lessPrivilegedRoleIds: roleIds(lessPrivilegedIds),
     privilegedAuthenticationProfile: privilegedProfile, lessPrivilegedAuthenticationProfile: lessPrivilegedProfile,
     privilegedDeviceRequirement: privilegedDevice, lessPrivilegedDeviceRequirement: lessPrivilegedDevice,

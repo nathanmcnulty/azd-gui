@@ -1172,7 +1172,7 @@ describe("desktop experience", () => {
       expect(screen.queryByRole("dialog", { name: /review Microsoft Graph/i })).not.toBeInTheDocument();
     });
     const graphRow = screen.getByText("Microsoft Graph PowerShell").closest<HTMLElement>(".tool-row")!;
-    expect(within(graphRow).getAllByText("2.0.0")).toHaveLength(2);
+    expect(within(graphRow).getAllByText("2.42.0")).toHaveLength(2);
     expect(within(graphRow).getByText("ready")).toBeInTheDocument();
   });
 

@@ -1,4 +1,4 @@
-//! One owned MSAL credential and its registered reads live in one pwsh process.
+//! One Microsoft Graph PowerShell session and its registered reads live in one pwsh process.
 //! Evidence from this adapter is deliberately NOT a grant for azd child hooks.
 use crate::{
     command_runner::{attach_process_tree, resolve_system_executable, ProcessTree},
@@ -64,12 +64,10 @@ pub struct GraphBinding {
     pub purpose: Option<String>,
 }
 
+pub(crate) const GRAPH_SDK_CLIENT_ID: &str = "14d82eec-204b-4c2f-b7e8-296a70dab67e";
+
 impl GraphBinding {
-    pub fn from_requirements(
-        snapshot: &RequirementSnapshot,
-        account: String,
-        client_id: String,
-    ) -> AppResult<Self> {
+    pub fn from_requirements(snapshot: &RequirementSnapshot, account: String) -> AppResult<Self> {
         let mut scopes = snapshot
             .requirements
             .connections
@@ -98,7 +96,7 @@ impl GraphBinding {
                 .tenant_id
                 .clone()
                 .unwrap_or_default(),
-            client_id: client_id.to_ascii_lowercase(),
+            client_id: GRAPH_SDK_CLIENT_ID.into(),
             resource: "https://graph.microsoft.com".into(),
             scopes,
             probe_uri: probe.into(),
@@ -109,12 +107,6 @@ impl GraphBinding {
     }
 
     pub(crate) fn validate(&self) -> AppResult<()> {
-        const SHARED_GRAPH_SDK_APP: Uuid = Uuid::from_u128(0x14d82eec_204b_4c2f_b7e8_296a70dab67e);
-        if Uuid::parse_str(&self.client_id) == Ok(SHARED_GRAPH_SDK_APP) {
-            return Err(invalid(
-                "Use an app registration for this solution. The shared Microsoft Graph PowerShell SDK app ID is reserved.",
-            ));
-        }
         if self
             .purpose
             .as_deref()
@@ -396,6 +388,10 @@ impl GraphWorker {
             .stderr(Stdio::null());
         if let Some(module) = module {
             command.arg("-AdapterModule").arg(module);
+        } else if saved_review {
+            command
+                .arg("-AzureCliPath")
+                .arg(resolve_system_executable("az")?);
         }
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
@@ -1577,11 +1573,8 @@ impl GraphSessions {
     ) -> AppResult<ApplicationWorker> {
         let unavailable = || invalid("Use the verified Graph session for this saved project.");
         let worker = registry.worker.as_ref().ok_or_else(unavailable)?;
-        let binding = GraphBinding::from_requirements(
-            requirements,
-            worker.binding.account.clone(),
-            worker.binding.client_id.clone(),
-        )?;
+        let binding =
+            GraphBinding::from_requirements(requirements, worker.binding.account.clone())?;
         if worker.saved_review != GraphWorker::saved_review(requirements)
             || binding != worker.binding
             || registry.requirements_digest.as_ref() != Some(&requirements.digest)
@@ -1884,17 +1877,14 @@ impl GraphSessions {
             .ok_or_else(|| {
                 invalid("Approve an owned Graph session for these requirements first.")
             })?;
-        let expected = match GraphBinding::from_requirements(
-            snapshot,
-            current.binding.account.clone(),
-            current.binding.client_id.clone(),
-        ) {
-            Ok(expected) => expected,
-            Err(error) => {
-                self.invalidate_worker(&current);
-                return Err(error);
-            }
-        };
+        let expected =
+            match GraphBinding::from_requirements(snapshot, current.binding.account.clone()) {
+                Ok(expected) => expected,
+                Err(error) => {
+                    self.invalidate_worker(&current);
+                    return Err(error);
+                }
+            };
         if expected != current.binding {
             self.invalidate_worker(&current);
             return Err(invalid(
@@ -1985,12 +1975,7 @@ mod tests {
             },
         )
         .unwrap();
-        GraphBinding::from_requirements(
-            &snapshot,
-            "operator@example.test".into(),
-            "22222222-2222-4222-8222-222222222222".into(),
-        )
-        .unwrap()
+        GraphBinding::from_requirements(&snapshot, "operator@example.test".into()).unwrap()
     }
 
     struct Fixture {
@@ -3008,19 +2993,10 @@ mod tests {
     }
 
     #[test]
-    fn graph_binding_rejects_the_shared_sdk_app_id() {
-        let mut binding = binding();
-        for client in [
-            "14d82eec-204b-4c2f-b7e8-296a70dab67e",
-            "{14D82EEC-204B-4C2F-B7E8-296A70DAB67E}",
-        ] {
-            binding.client_id = client.into();
-            assert!(binding
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("SDK app ID is reserved"));
-        }
+    fn graph_binding_uses_the_sdk_default_without_caller_client_input() {
+        let binding = binding();
+        assert_eq!(binding.client_id, GRAPH_SDK_CLIENT_ID);
+        assert!(binding.validate().is_ok());
     }
 
     fn pim_review() -> crate::pim_plan::Review {
@@ -3030,7 +3006,7 @@ mod tests {
     fn pim_review_with_preview(preview: bool) -> crate::pim_plan::Review {
         serde_json::from_value::<crate::pim_plan::Input>(json!({
             "reviewId":"99999999-9999-4999-8999-999999999999", "account":"operator@example.test", "tenantId":"11111111-1111-4111-8111-111111111111",
-            "clientId":"22222222-2222-4222-8222-222222222222", "configuration": {
+            "configuration": {
                 "previewExistingObjects":preview,
                 "privilegedRoleIds":["33333333-3333-4333-8333-333333333333"], "lessPrivilegedRoleIds":[],
                 "privilegedAuthenticationProfile":"mfa", "lessPrivilegedAuthenticationProfile":"mfa",

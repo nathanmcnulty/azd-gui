@@ -79,7 +79,7 @@ export const mockTools: ToolStatus[] = [
     id: "Microsoft.Graph",
     name: "Microsoft Graph PowerShell",
     kind: "powershellModule",
-    minimumVersion: "2.0.0",
+    minimumVersion: "2.42.0",
     required: false,
     state: "missing",
     installProvider: "psResource",

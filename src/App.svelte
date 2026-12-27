@@ -198,7 +198,6 @@
   let prerequisiteEvaluationKey = $state("");
   let prerequisiteEvaluationRequest = $state(0);
   let graphExpectedAccount = $state("");
-  let graphExpectedClientId = $state("");
   let graphSessionDisposal = Promise.resolve();
   let graphSessionOpening = $state(false);
   let graphSessionEpoch = 0;
@@ -580,7 +579,6 @@
   function startWizard(entry: CatalogEntry, workspace?: SharedWorkspace, release?: ReleaseTemplate) {
     invalidateGraphSession();
     graphExpectedAccount = "";
-    graphExpectedClientId = "";
     flushDraftSave();
     const session = ++wizardSession;
     queuedPin = null;
@@ -1106,8 +1104,8 @@
   async function connect(provider: ConnectionStatus, target?: ConnectionTarget) {
     if (provider.id === "graphPowerShell" && nativeRuntime) {
       const review = requirementReview;
-      if (!review || !graphExpectedAccount || !graphExpectedClientId) {
-        addSystemLog("Enter the exact Graph account, application client ID and tenant before approving an owned session.", "error");
+      if (!review || !graphExpectedAccount) {
+        addSystemLog("Enter the exact Graph account and tenant before approving an owned session.", "error");
         return false;
       }
       const request = ++connectionCheckRequest;
@@ -1115,12 +1113,11 @@
       const context = prerequisiteEvaluationKey;
       const epoch = graphSessionEpoch;
       const expectedAccount = graphExpectedAccount;
-      const expectedClientId = graphExpectedClientId;
       graphSessionOpening = true;
       try {
         await graphSessionDisposal;
         if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
-        await requestGraphSession(review.selection, review.snapshot, expectedAccount, expectedClientId);
+        await requestGraphSession(review.selection, review.snapshot, expectedAccount);
         if (request !== connectionCheckRequest || epoch !== graphSessionEpoch || session !== wizardSession || context !== prerequisiteEvaluationKey) return false;
         return await refreshTargetConnections(target, provider);
       } catch (error) {
@@ -3195,7 +3192,6 @@
                 <h3>Graph session identity</h3>
                 <p>Sign-in and registered Graph reads share one owned PowerShell process. Separate template hooks cannot use this evidence.</p>
                 <label>Expected Graph account<input value={graphExpectedAccount} oninput={(event) => { graphExpectedAccount = event.currentTarget.value; invalidateGraphSession(); }} autocomplete="off" /></label>
-                <label>Application client ID<input value={graphExpectedClientId} oninput={(event) => { graphExpectedClientId = event.currentTarget.value; invalidateGraphSession(); }} autocomplete="off" /></label>
                 <label>Graph tenant ID<input value={String(wizardValues.tenantId ?? "")} oninput={(event) => setWizardValue("tenantId", event.currentTarget.value)} autocomplete="off" /></label>
                 <button class="secondary" disabled={graphSessionOpening} onclick={invalidateGraphSession}>Dispose Graph session</button>
                 {#if graphSessionOpening}<button class="secondary" onclick={invalidateGraphSession}>Cancel Graph sign-in</button>{/if}

@@ -8,7 +8,6 @@ import { effectiveConnectionRequirements, effectiveRequirements } from "./lib/re
 import type { ConnectionStatus, TemplateManifest } from "./lib/types";
 
 const tenantId = "11111111-1111-4111-8111-111111111111";
-const clientId = "22222222-2222-4222-8222-222222222222";
 function setup(includeAzure = false) {
   vi.stubGlobal("isTauri", true);
   const data = structuredClone(mockBootstrap);
@@ -53,26 +52,27 @@ async function openConnections() {
     await fireEvent.click(button);
   }
   await screen.findByRole("region", { name: "Owned Graph session" });
+  expect(screen.queryByLabelText("Application client ID")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Application client ID")).not.toBeInTheDocument();
   await fireEvent.input(screen.getByLabelText("Expected Graph account"), { target: { value: "operator@example.test" } });
-  await fireEvent.input(screen.getByLabelText("Application client ID"), { target: { value: clientId } });
 }
 afterEach(() => {
   cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear();
 });
 
 describe("owned Graph session lifecycle in the actual App", () => {
-  it.each(["cancel", "account", "client", "tenant", "close"])("discards late sign-in after %s and keeps scopes unverified", async (change) => {
+  it.each(["cancel", "account", "tenant", "close"])("discards late sign-in after %s and keeps scopes unverified", async (change) => {
     const { request, refresh, dispose } = setup();
     let finish!: () => void;
     request.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     await openConnections();
     await fireEvent.click(screen.getByRole("button", { name: /^Connect$/ }));
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-    expect(request.mock.calls[0].slice(2)).toEqual(["operator@example.test", clientId]);
+    expect(request.mock.calls[0].slice(2)).toEqual(["operator@example.test"]);
     const disposals = dispose.mock.calls.length;
     if (change === "cancel") await fireEvent.click(screen.getByRole("button", { name: "Cancel Graph sign-in" }));
     else if (change === "close") await fireEvent.click(screen.getByRole("button", { name: /close deployment/i }));
-    else await fireEvent.input(screen.getByLabelText(change === "account" ? "Expected Graph account" : change === "client" ? "Application client ID" : "Graph tenant ID"), {
+    else await fireEvent.input(screen.getByLabelText(change === "account" ? "Expected Graph account" : "Graph tenant ID"), {
       target: { value: change === "account" ? "other@example.test" : "33333333-3333-4333-8333-333333333333" }
     });
     await waitFor(() => expect(dispose.mock.calls.length).toBeGreaterThan(disposals));

@@ -7,7 +7,7 @@
   import { cancelPimPlan, type PimPlanInput } from '../lib/pim-plan';
   import type { ProjectSummary } from '../lib/types';
   interface Props {
-    onRestore?: (saved: Pick<PimPlanInput, 'account' | 'tenantId' | 'clientId' | 'configuration'>) => void;
+    onRestore?: (saved: Pick<PimPlanInput, 'account' | 'tenantId' | 'configuration'>) => void;
     onGraphSessionChanged?: () => void;
     onRegistered?: (project: ProjectSummary) => void;
     onEnvironment?: (target: { projectPath: string; environment: string }) => void;

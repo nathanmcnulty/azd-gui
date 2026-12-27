@@ -59,7 +59,7 @@ npm run tauri build
 
 The Windows build uses the installed WebView2 runtime and does not install a fixed runtime into the bundle.
 
-Native builds restore the pinned public MSAL dependencies in locked mode and embed the managed Graph adapter DLLs. End users do not need the .NET SDK; Graph sessions require PowerShell 7.4 or newer. See [the Graph session boundary](docs/graph-session-boundary.md) for supported reads, explicit sign-in and execution limits. Templates declaring Graph requirements stay blocked at initialization, lifecycle execution and terminal handoff until their protected operations adopt a reviewed execution adapter.
+Native builds publish the managed Graph adapter in locked mode and embed its DLL. Graph sessions require PowerShell 7.6 and Microsoft.Graph.Authentication 2.42.0 or later. Templates declaring Graph requirements use reviewed adapters for protected operations. [Graph session and supported operations](docs/graph-session-boundary.md)
 
 ## Signed Windows releases
 
@@ -124,7 +124,7 @@ Local and remote `azure.yaml` inspection share a bounded YAML parser. Inspection
 - Environment configuration is passed to `azd env set --file` through a temporary file instead of process arguments; this transport is used for ordinary values as well as sensitive ones.
 - Sensitive wizard values are held only for the active deployment and are excluded from application drafts and logs. Rust independently whitelists typed draft fields, reapplies manifest sensitivity, and scrubs older drafts when they are loaded.
 - Settings can securely clear app-owned project references, operation history, drafts, catalog trust, preferences, and cached templates without deleting project folders or credential caches owned by external CLI tools.
-- External Azure tools own their credential caches. The Graph adapter owns an in-memory MSAL credential in one PowerShell process; tokens stay inside managed code and never enter the renderer, native protocol, logs or app persistence.
+- Azure CLI and azd own their credential caches. Microsoft Graph PowerShell owns the delegated session in the GUI's private PowerShell worker. The renderer receives validated operation results and connection evidence.
 - The Tauri content security policy blocks remote scripts, objects, and frames.
 - The native URL opener capability is scoped to HTTPS links.
 

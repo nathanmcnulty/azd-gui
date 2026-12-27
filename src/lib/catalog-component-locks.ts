@@ -22,10 +22,10 @@ const reviewedLocks = [
   {
     id: "pim-pilot",
     repository: "https://github.com/nathanmcnulty/azd-pim",
-    commit: "c1f9135214835c96eac3950bc1673fe6213238da",
+    commit: "630bc558cf78f8da7dce96c782d8704115e001fb",
     subdirectory: undefined,
     lock: pimPilotLock,
-    updateGuideUrl: "https://github.com/nathanmcnulty/azd-pim/blob/c1f9135214835c96eac3950bc1673fe6213238da/docs/component-updates.md"
+    updateGuideUrl: "https://github.com/nathanmcnulty/azd-pim/blob/630bc558cf78f8da7dce96c782d8704115e001fb/docs/component-updates.md"
   }
 ];
 

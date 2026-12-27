@@ -1922,7 +1922,6 @@ pub(crate) mod tests {
         crate::graph_session::GraphBinding::from_requirements(
             &requirements,
             "operator@example.test".into(),
-            SUBSCRIPTION.into(),
         )
         .unwrap()
     }

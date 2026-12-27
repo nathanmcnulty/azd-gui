@@ -457,7 +457,7 @@ fn start_login(
     target: Option<ConnectionTarget>,
 ) -> AppResult<String> {
     if provider_id == "graphPowerShell" {
-        return Err(AppError::Invalid("Graph sign-in requires the owned session adapter with an exact account, tenant, client and requirement snapshot.".into()));
+        return Err(AppError::Invalid("Graph sign-in requires the owned session adapter with an exact account, tenant and requirement snapshot.".into()));
     }
     let spec = connections::login_spec(&provider_id, &scopes, target.as_ref())?;
     spawn_operation(
@@ -1432,21 +1432,20 @@ async fn request_graph_session(
     selection: requirements::RequirementSelection,
     expected_digest: String,
     account: String,
-    client_id: String,
 ) -> AppResult<Option<graph_session::GraphBinding>> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let snapshot = selected_requirements(state.inner(), &selection, &expected_digest)?;
-    let binding = graph_session::GraphBinding::from_requirements(&snapshot, account, client_id)?;
+    let binding = graph_session::GraphBinding::from_requirements(&snapshot, account)?;
     let ticket = state.graph_sessions.begin(&binding)?;
     state.execution_approvals.clear()?;
     let arm_notice = if graph_session::GraphWorker::saved_review(&snapshot) {
-        "\n\nPrior-deployment selection can also use existing delegated Azure Resource Manager user_impersonation permission for the same account. It uses silent acquisition only."
+        "\n\nPrior-deployment selection uses the existing Azure CLI session for the same administrator."
     } else {
         ""
     };
     let approved=app.dialog().message(format!(
-        "Approve Graph sign-in in one owned PowerShell session.\n\nAccount: {}\nTenant: {}\nClient: {}\nResource: {}\nRequested delegated scopes: {}\nRead probe: {}\nRequirement snapshot: {}\n\nNo tokens are exported. Separate azd hooks cannot use this session's evidence. Do not accept unexpected consent or alternate authentication flows.{arm_notice}",
-        binding.account,binding.tenant_id,binding.client_id,binding.resource,binding.scopes.join(", "),binding.probe_uri,binding.requirements_digest))
+        "Approve Graph sign-in in one owned PowerShell session.\n\nAccount: {}\nTenant: {}\nClient: Microsoft Graph Command Line Tools\nResource: {}\nRequested delegated scopes: {}\nRead probe: {}\nRequirement snapshot: {}\n\nThe Graph PowerShell SDK owns this session. Separate azd hooks cannot use its evidence. Do not accept unexpected consent or alternate authentication flows.{arm_notice}",
+        binding.account,binding.tenant_id,binding.resource,binding.scopes.join(", "),binding.probe_uri,binding.requirements_digest))
         .title("Confirm exact Graph session sign-in").kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("Sign in to owned session".into(),"Cancel".into())).blocking_show();
     if !approved {
@@ -1532,8 +1531,8 @@ async fn request_pim_plan_session(
     let ticket = state.graph_sessions.begin(&binding)?;
     state.execution_approvals.clear()?;
     let approved = app.dialog().message(format!(
-        "Approve sign-in for the pinned azd-pim read-only planner.\n\nAccount: {}\nTenant: {}\nClient: {}\nTemplate commit: {}\nRequested read permissions: {}\nVerification GET after sign-in: {}\nReview digest: {}\n\n{}\n\nThe planner can propose policy changes but cannot apply them. Stop if the browser asks for new consent or unexpected permissions.",
-        binding.account, binding.tenant_id, binding.client_id, pim_plan::SOURCE, binding.scopes.join(", "), binding.probe_uri, binding.requirements_digest, existing_objects_notice))
+        "Approve sign-in for the pinned azd-pim read-only planner.\n\nAccount: {}\nTenant: {}\nClient: Microsoft Graph Command Line Tools\nTemplate commit: {}\nRequested read permissions: {}\nVerification GET after sign-in: {}\nReview digest: {}\n\n{}\n\nThe planner can propose policy changes but cannot apply them. Stop if the browser asks for new consent or unexpected permissions.",
+        binding.account, binding.tenant_id, pim_plan::SOURCE, binding.scopes.join(", "), binding.probe_uri, binding.requirements_digest, existing_objects_notice))
         .title("Confirm PIM planner sign-in")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("Sign in to plan".into(), "Cancel".into())).blocking_show();
@@ -2082,7 +2081,6 @@ mod requirement_snapshot_caller_tests {
         let mut binding = graph_session::GraphBinding::from_requirements(
             &snapshot,
             "operator@example.test".into(),
-            "22222222-2222-4222-8222-222222222222".into(),
         )
         .unwrap();
         binding.requirements_digest = "b".repeat(64);

@@ -2,8 +2,7 @@
 
 From Catalog, choose **Selected-role PIM pilot**, or reopen a saved PIM project.
 The Home shortcut is **Configure PIM pilot**. See [administrator journeys](ADMIN-JOURNEYS.md)
-for local draft restoration, recovery inspection and separate application approval. Enter the Graph account, tenant and an
-existing public client ID. Select role definition IDs in their appropriate tiers,
+for local draft restoration, recovery inspection and separate application approval. Enter the Graph account and tenant. Sign in through Microsoft Graph PowerShell. Select role definition IDs in their appropriate tiers,
 authentication profiles and device requirements. Review the configuration, approve
 the exact sign-in, then choose **Generate read-only plan**. The screen shows proposed
 context, Conditional Access and role-policy changes, warnings and the complete JSON
@@ -90,7 +89,7 @@ whose acknowledgement depends on a complete native provider result.
 ## Pinned planner and process boundary
 
 `src-tauri/pim-template/source.json` pins azd-pim commit
-`c1f9135214835c96eac3950bc1673fe6213238da` and the original module/license byte hashes.
+`630bc558cf78f8da7dce96c782d8704115e001fb` and the original module/license byte hashes.
 The companion change adds `New-AzdPimReadPlan` to the template's Graph module. It
 invokes the existing `New-AzdPimPlan` with no deployment state and an explicit reader,
 rejects unsupported extensions/mode, blocks write methods and request bodies, and
@@ -103,9 +102,8 @@ template commit and permissions, including the preview choice. The native sessio
 registry checks that binding before and after the fixed `pimPlan` RPC and verifies
 the returned planner mode and both proposal flags match it. The native sign-in
 confirmation states that choice. The same PowerShell process owns the pinned
-planner and managed MSAL credential. Every protected GET silently refreshes that same
-account and validates identity, client, resource, expiry and the complete original
-grant set before sending that result's token. Tokens remain in managed code.
+planner and Graph PowerShell connection. Every protected GET rechecks that same
+account, tenant, client and original grant set. The SDK handles access tokens inside the worker.
 
 Only seven registered initial Graph queries are allowed: both privileged-role
 classification filters, directory role-policy assignments and policies/rules,
@@ -149,7 +147,7 @@ Use the workspace's Windows build environment, Node 26, .NET SDK 11 and PowerShe
 cover the app regressions, configuration digests and pinned module hashes.
 
 `tools/Test-GraphProcessAdapter.ps1 -BuildRoot <private-build-directory>` builds only
-the test MSAL/network substitutes and runs the real worker integration tests. PIM
+the test SDK and HTTP substitutes and runs the real worker integration tests. PIM
 cases run the actual pinned planner through Rust, PowerShell and managed HTTP,
 including pagination, phishing-resistant/device planning, cancellation, changed
 configuration and scoped late disposal. It also preserves the existing Graph tests.

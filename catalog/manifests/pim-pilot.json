@@ -9,7 +9,7 @@
       "scopes": [
         "Policy.Read.All"
       ],
-      "reason": "Enter the client ID of your PIM public-client app in the native sign-in review."
+      "reason": "Sign in through Microsoft Graph PowerShell as the selected administrator."
     }
   ],
   "configuration": {

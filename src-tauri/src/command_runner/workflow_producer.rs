@@ -12,7 +12,7 @@ use std::path::Path;
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-pub(super) const REVISION: &str = "c1f9135214835c96eac3950bc1673fe6213238da";
+pub(super) const REVISION: &str = "630bc558cf78f8da7dce96c782d8704115e001fb";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook
@@ -46,28 +46,28 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/AzdPim.Optional.psm1",
-        39529,
-        "6ddc0c9bcdce61ab912e0055aab3ba53f6a5a75d33ecc98ec561d3d6052b034a",
+        40503,
+        "ea0435e1c564a51f5fd5ed9e7063a196399b6c848a8d2731b21699ad9e8d3c2d",
     ),
     (
         "scripts/AzdPim.Authentication.psm1",
-        5359,
-        "5f41b627bfe0885f66b4a988f164ff184f2a514a659cfa7deff80ccc629651f2",
+        4556,
+        "d8f506e2c2ad0d4d5018921ee98eaf15967f4f43b052b0d096b23e579ee3fa02",
     ),
     (
         "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
         932,
-        "89b67aa08ecca81aa61e30f3b971fe37ce10e8cc1537378c8103a09e5cd67afd",
+        "ec59e266d49a54c4bfac8180880f1eda317338d09f97b41d86181f73d8e46395",
     ),
     (
         "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1",
-        14786,
-        "200839d883d648a65ba0cec58d898074f4752fb677144a266b5f2949c848e5b6",
+        14841,
+        "89d1964b3f6554f9b5c5291bed23a037fb9e2328dd2276a5e5b56a2e63b5702a",
     ),
     (
         "scripts/AzdPim.OwnedLifecycle.psm1",
-        13567,
-        "56a1959e6b0bd6a246005f0429eae7928d10c19702307e45a9ece8036306999f",
+        13580,
+        "b6d4226d0b6c1a9d7c81fb5643dd64db1e0e9aa0d4571450aa84a13982ed9d1f",
     ),
 ];
 

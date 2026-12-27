@@ -152,10 +152,10 @@ export async function resolvePendingApplicationCheckpoint(projectPath: string, e
 }
 
 export async function signInForApplicationReview(
-  projectPath: string, environment: string, account: string, clientId: string
+  projectPath: string, environment: string, account: string
 ): Promise<void> {
   if (!isTauri()) throw new Error("Native application review sign-in is unavailable.");
   const selection: RequirementSelection = { projectPath, environment };
   const snapshot = await invoke<RequirementSnapshot>("get_effective_requirements", { ...selection });
-  await requestGraphSession(selection, snapshot, account, clientId);
+  await requestGraphSession(selection, snapshot, account);
 }

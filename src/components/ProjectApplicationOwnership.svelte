@@ -54,7 +54,6 @@
   let busy = $state(false);
   let accepted = $state(false);
   let reviewAccount = $state("");
-  let reviewClient = $state("");
   let target = $state.raw<ApplicationReviewContext | null>(null);
   let result = $state.raw<Extract<ApplicationVerification, { state: "verified" }> | null>(null);
   let receipt = $state.raw<ApplicationReviewReceipt | null>(null);
@@ -122,12 +121,12 @@
   }
 
   async function signIn() {
-    if ((!target && !recoveryPending) || !inputsSaved || busy || !reviewAccount.trim() || !reviewClient.trim()) return;
+    if ((!target && !recoveryPending) || !inputsSaved || busy || !reviewAccount.trim()) return;
     const current = ++generation;
     busy = true;
     clearEvidence();
     try {
-      await signInForApplicationReview(projectPath, environment, reviewAccount, reviewClient);
+      await signInForApplicationReview(projectPath, environment, reviewAccount);
       if (current === generation) await loadContext("Review session verified. Select an existing deployment to continue.");
     } catch {
       if (current === generation) await loadContext("Review sign-in failed or was cancelled.");
@@ -372,8 +371,7 @@
     {/if}
     {#if !target?.reviewSignInVerified}
       <label>Delegated operator account <input type="email" bind:value={reviewAccount} disabled={busy} /></label>
-      <label>Approved sign-in client ID <input bind:value={reviewClient} disabled={busy} /></label>
-      <button class="secondary" disabled={busy || !inputsSaved || !reviewAccount.trim() || !reviewClient.trim()} onclick={signIn}>Sign in for application review</button>
+      <button class="secondary" disabled={busy || !inputsSaved || !reviewAccount.trim()} onclick={signIn}>Sign in for application review</button>
     {/if}
     {#if !result && !receipt}
       <button class="secondary" disabled={busy} onclick={() => loadContext()}>Recheck review sign-in locally</button>

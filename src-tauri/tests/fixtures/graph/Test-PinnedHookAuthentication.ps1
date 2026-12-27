@@ -51,7 +51,7 @@ function Assert-Failure([scriptblock] $Action, [string] $Message) {
 
 Get-ChildItem Env:AZD_PIM_* | Remove-Item
 $env:AZD_PIM_ENABLE_SESSION_REVOCATION = 'true'
-$env:AZD_PIM_GRAPH_CLIENT_ID = '22222222-2222-4222-8222-222222222222'
+$sdkClient = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
 $preHook = Join-Path $Stage 'scripts/Pre-Provision.ps1'
 $postHook = Join-Path $Stage 'scripts/Post-Provision.ps1'
 $nativeHook = Join-Path $Stage 'scripts/Post-Provision.Native.ps1'
@@ -65,7 +65,7 @@ $revocationScopes = @(
 
 # Even a matching delegated context cannot replace the hard CLI prerequisite.
 $global:FakeGraphContext = [pscustomobject] @{
-    TenantId = $TenantId; ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID; Account = 'operator@example.test'; Environment = 'Global'
+    TenantId = $TenantId; ClientId = $sdkClient; Account = 'operator@example.test'; Environment = 'Global'
     AuthType = 'Delegated'; ContextScope = 'Process'; Scopes = $revocationScopes
 }
 $global:NativeTrialMarker = $null
@@ -106,16 +106,16 @@ if ($Connects.Count -ne 2 -or $CliCalls.Count -ne 2 -or
     throw 'Expected one CLI account lookup and one blocked SDK connect per hook.'
 }
 foreach ($call in $Connects) {
-    if ($call.tenant -cne $TenantId -or $call.client -cne $env:AZD_PIM_GRAPH_CLIENT_ID -or
+    if ($call.tenant -cne $TenantId -or -not [string]::IsNullOrEmpty($call.client) -or
         $call.contextScope -cne 'CurrentUser' -or
         (($call.scopes | Sort-Object) -join ',') -cne (($revocationScopes | Sort-Object) -join ',')) {
         throw 'The SDK replacement or revocation scope contract changed.'
     }
 }
 $optionalModule = Import-Module $optional -Force -PassThru
-Assert-Failure { & $optionalModule { Invoke-AzdPimAzRest -Method GET -Uri 'https://management.azure.com/' } } `
+Assert-Failure { & $optionalModule { Invoke-AzdPimAzRest -Method GET -Uri 'https://management.azure.com/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/fixture?api-version=2025-04-01' } } `
     'Azure CLI credential tripwire.'
-if ($CliCalls.Count -ne 3 -or $CliCalls[2] -cne 'account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv') {
+if ($CliCalls.Count -ne 3 -or $CliCalls[2] -cne 'rest --method GET --url https://management.azure.com/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/fixture?api-version=2025-04-01 --subscription 22222222-2222-4222-8222-222222222222 --resource https://management.azure.com/ --only-show-errors --output json') {
     throw 'The pinned optional ARM credential source changed.'
 }
 

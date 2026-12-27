@@ -475,10 +475,10 @@ export async function checkRequirementPermissions(
 }
 
 export async function requestGraphSession(
-  selection: RequirementSelection, snapshot: RequirementSnapshot, account: string, clientId: string
+  selection: RequirementSelection, snapshot: RequirementSnapshot, account: string
 ): Promise<void> {
   if (!isTauri()) return;
-  await invoke("request_graph_session", { selection, expectedDigest: snapshot.digest, account, clientId });
+  await invoke("request_graph_session", { selection, expectedDigest: snapshot.digest, account });
 }
 
 export async function disposeGraphSession(): Promise<void> {

@@ -47,9 +47,9 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function prepare(preview = false) {
   render(PimPlan);
+  expect(screen.queryByLabelText("Existing client ID")).not.toBeInTheDocument();
   await fireEvent.input(screen.getByLabelText('Account'), { target: { value: review.binding.account } });
   await fireEvent.input(screen.getByLabelText('Tenant ID'), { target: { value: review.binding.tenantId } });
-  await fireEvent.input(screen.getByLabelText('Existing client ID'), { target: { value: review.binding.clientId } });
   await fireEvent.input(screen.getAllByLabelText('Role definition IDs')[0], { target: { value: review.configuration.privilegedRoleIds.join(',') } });
   if (preview) await fireEvent.click(screen.getByRole('checkbox', { name: 'Preview changes to existing PIM objects (read-only)' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Review configuration' }));
@@ -79,7 +79,7 @@ describe('PIM read-only workflow', () => {
     expect(screen.queryByRole('region', { name: 'PIM plan review' })).not.toBeInTheDocument();
   });
 
-  it.each(['cancel', 'account', 'tenant', 'client', 'roles', 'profile', 'device', 'preview'])('discards late sign-in after %s', async change => {
+  it.each(['cancel', 'account', 'tenant', 'roles', 'profile', 'device', 'preview'])('discards late sign-in after %s', async change => {
     let resolve!: (value: api.PimProcessEvidence) => void;
     vi.mocked(api.connectPimPlan).mockImplementationOnce(() => new Promise<api.PimProcessEvidence>(done => { resolve = done; }));
     await prepare();
@@ -90,7 +90,7 @@ describe('PIM read-only workflow', () => {
     else if (change === 'profile') await fireEvent.change(screen.getAllByLabelText('Authentication')[0], { target: { value: 'phishingResistant' } });
     else if (change === 'device') await fireEvent.change(screen.getAllByLabelText('Device requirement')[0], { target: { value: 'compliant' } });
     else if (change === 'preview') await fireEvent.click(screen.getByRole('checkbox', { name: 'Preview changes to existing PIM objects (read-only)' }));
-    else await fireEvent.input(screen.getByLabelText(change === 'account' ? 'Account' : change === 'tenant' ? 'Tenant ID' : 'Existing client ID'), { target: { value: 'changed' } });
+    else await fireEvent.input(screen.getByLabelText(change === 'account' ? 'Account' : 'Tenant ID'), { target: { value: 'changed' } });
     resolve(observed);
     await waitFor(() => expect(screen.queryByRole('region', { name: 'PIM plan review' })).not.toBeInTheDocument());
     expect(api.runPimPlan).not.toHaveBeenCalled();

@@ -13,7 +13,7 @@ const path = "schemas/azd-gui.schema.json";
 const raw = "https://raw.githubusercontent.com/nathanmcnulty";
 const latestUrl = `${raw}/azd-gui/main/${path}`;
 const pinnedUrl = `${raw}/azd-gui/${commit}/${path}`;
-const externalUrl = `${raw}/azd-pim/c1f9135214835c96eac3950bc1673fe6213238da/azd-gui.json`;
+const externalUrl = `${raw}/azd-pim/630bc558cf78f8da7dce96c782d8704115e001fb/azd-gui.json`;
 
 function source(path) {
   return execFileSync("git", ["show", `${commit}:${path}`]);

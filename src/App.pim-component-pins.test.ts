@@ -73,7 +73,7 @@ it("opens only the pinned producer guide on explicit action", async () => {
 
   await fireEvent.click(guideButton);
   expect(open).toHaveBeenCalledExactlyOnceWith(
-    "https://github.com/nathanmcnulty/azd-pim/blob/c1f9135214835c96eac3950bc1673fe6213238da/docs/component-updates.md"
+    "https://github.com/nathanmcnulty/azd-pim/blob/630bc558cf78f8da7dce96c782d8704115e001fb/docs/component-updates.md"
   );
   expect(connect).not.toHaveBeenCalled();
   expect(refreshRoles).not.toHaveBeenCalled();
