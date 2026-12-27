@@ -240,7 +240,7 @@ it("keeps unknown deployment details visible when incrementally adding a source 
   vi.spyOn(bridge, "bootstrap").mockResolvedValue(data);
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
-  await fireEvent.click(screen.getByRole("checkbox", { name: /queue maester/i }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Maester — Automation Account" }));
   await fireEvent.click(screen.getByRole("checkbox", { name: "Queue MyWorkID" }));
   const summary = within(screen.getByRole("region", { name: "Combined pre-deployment summary" }));
   const unknown = within(summary.getByRole("article", { name: "MyWorkID" }));
@@ -251,4 +251,57 @@ it("keeps unknown deployment details visible when incrementally adding a source 
   expect(maester.getByText(/automation job runtime/i)).toBeVisible();
   await fireEvent.click(unknown.getByRole("button", { name: "Remove MyWorkID from queue" }));
   expect(summary.getAllByRole("article")).toHaveLength(1);
+});
+
+it("adds notification projects independently and saves only the selected workspace binding", async () => {
+  const prepare = vi.spyOn(bridge, "prepareDeployment");
+  const open = vi.spyOn(bridge, "openExternalTerminal");
+  const run = vi.spyOn(bridge, "startAzdOperation");
+  const subscription = "11111111-1111-1111-1111-111111111111";
+  const workspace = `/subscriptions/${subscription}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-monitor`;
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
+  expect(screen.getAllByRole("checkbox", { name: "Queue Maester — Automation Account" })).toHaveLength(1);
+  for (const name of ["Emergency Access", "Sysmon", "Maester — Azure DevOps", "Maester — Container Apps Job", "Maester — Function App"]) {
+    expect(screen.getByRole("checkbox", { name: `Queue ${name}` })).toBeVisible();
+  }
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Authentication Method Notifications" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Device Lifecycle Notifications" }));
+  const queue = () => within(screen.getByRole("region", { name: "Catalog queue" }));
+  await fireEvent.input(queue().getByLabelText("Shared Log Analytics workspace resource ID"), { target: { value: workspace } });
+  await fireEvent.input(queue().getByLabelText("Shared workspace location"), { target: { value: "westus2" } });
+
+  for (const [templateId, sharing] of [["auth-notifications", true], ["device-notifications", false]] as const) {
+    if (!sharing) {
+      await fireEvent.input(queue().getByLabelText("Shared Log Analytics workspace resource ID"), { target: { value: "" } });
+      await fireEvent.input(queue().getByLabelText("Shared workspace location"), { target: { value: "" } });
+    }
+    await fireEvent.click(queue().getByRole("button", { name: "Configure next template" }));
+    const destination = `C:\\Deployments\\${templateId}`;
+    await fireEvent.input(await screen.findByLabelText(/new project destination/i), { target: { value: destination } });
+    for (let step = 0; step < 10 && !screen.queryByRole("heading", { name: "Review deployment" }); step++) {
+      const input = screen.queryByLabelText("Existing Log Analytics workspace resource ID");
+      if (input) expect(input).toHaveValue(sharing ? workspace : "");
+      const next = screen.getByRole("button", { name: "Continue" });
+      await waitFor(() => expect(next).toBeEnabled());
+      await fireEvent.click(next);
+    }
+    await fireEvent.click(screen.getByRole("checkbox", { name: /approve pinned template code execution/i }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Prepare and open terminal" }));
+    await waitFor(() => expect(open).toHaveBeenLastCalledWith(destination, "dev"));
+    expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({ templateId, destination }));
+    const request = prepare.mock.lastCall?.[0];
+    expect(request?.environmentValues.AZD_MONITOR_WORKSPACE_RESOURCE_ID || "").toBe(sharing ? workspace : "");
+    expect(request?.environmentValues.AZD_MONITOR_WORKSPACE_LOCATION || "").toBe(sharing ? "westus2" : "");
+    await fireEvent.click(screen.getByRole("button", { name: "Mark project prepared and return" }));
+  }
+  expect(run).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "Catalog queue" })).not.toBeInTheDocument();
+  await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+  await fireEvent.click(await screen.findByRole("button", { name: /auth-notifications/ }));
+  expect(await screen.findByRole("region", { name: "Interactive deployment" })).toHaveTextContent("npm ci");
+  await fireEvent.click(screen.getByRole("button", { name: "Open deployment terminal" }));
+  await waitFor(() => expect(open).toHaveBeenLastCalledWith("C:\\Deployments\\auth-notifications", "dev"));
+  expect(prepare).toHaveBeenCalledTimes(2);
 });

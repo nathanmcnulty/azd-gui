@@ -198,7 +198,7 @@ async fn discover(
     repository: &str,
     revision: &str,
     supports_preparation: bool,
-    cli_pilot: bool,
+    supports_local_upgrade: bool,
 ) -> Option<SolutionUpdate> {
     let client = Client::builder()
         .user_agent("azd-gui")
@@ -255,7 +255,7 @@ async fn discover(
             release_url,
         });
     }
-    let upgrade = cli_pilot
+    let upgrade = supports_local_upgrade
         .then(|| pilot_upgrade(&tags, &installed, revision, &release.tag_name, target_sha))
         .flatten();
     let preparation = supports_preparation.then(|| ReleaseTemplate {
@@ -356,12 +356,13 @@ pub(crate) async fn check_solution_update(
     else {
         return Ok(SolutionUpdate::SourceUnavailable);
     };
-    let cli_pilot = crate::catalog::is_cli_pilot(&entry);
-    let supports_preparation = !cli_pilot
+    let supports_local_upgrade = crate::catalog::is_cli_pilot(&entry)
+        || crate::catalog::standalone_cli_slug(&entry).is_some();
+    let supports_preparation = !supports_local_upgrade
         && entry.subdirectory.as_deref().is_none_or(str::is_empty)
         && !matches!(entry.id.as_str(), "pim-pilot" | "pim-application-adoption");
     Ok(
-        discover(repository, &entry.commit, supports_preparation, cli_pilot)
+        discover(repository, &entry.commit, supports_preparation, supports_local_upgrade)
             .await
             .unwrap_or(SolutionUpdate::ReleaseUnavailable),
     )

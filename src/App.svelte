@@ -23,7 +23,7 @@
   import SharedWorkspacePicker from "./components/SharedWorkspacePicker.svelte";
   import { cliPilotKind, isCliPilot } from "./lib/cli-pilot";
   import CliPilotHandoff from "./components/CliPilotHandoff.svelte";
-  import { catalogPin, cliPilotWorkspaceError, syncSharedWorkspace, workspaceInputErrors, type SharedWorkspace, type WorkspaceFields } from "./lib/catalog-queue";
+  import { catalogPin, cliPilotWorkspaceError, notificationWorkspaceError, syncSharedWorkspace, usesNotificationWorkspace, workspaceInputErrors, type SharedWorkspace, type WorkspaceFields } from "./lib/catalog-queue";
   import CatalogComponentPins from "./components/CatalogComponentPins.svelte";
   import StatusPill from "./components/StatusPill.svelte";
   import VisibleProfiles from "./components/VisibleProfiles.svelte";
@@ -1479,13 +1479,12 @@
       outputOpen = true;
       return;
     }
-    if (manualPilot) {
-      const issue = cliPilotWorkspaceError(wizardValues);
-      if (issue) {
-        addSystemLog(issue, "error");
-        outputOpen = true;
-        return;
-      }
+    const workspaceIssue = manualPilot ? cliPilotWorkspaceError(wizardValues)
+      : usesNotificationWorkspace(selectedEntry) ? notificationWorkspaceError(wizardValues) : "";
+    if (workspaceIssue) {
+      addSystemLog(workspaceIssue, "error");
+      outputOpen = true;
+      return;
     }
     if (!(await runRegisteredPermissionChecks())) return;
     if (session !== wizardSession || generation !== wizardEditGeneration || !hookExecutionAccepted) return;
@@ -2915,7 +2914,8 @@
       return requiredTenantMismatch ? "Reconnect the required accounts to the same Azure tenant."
         : !requiredConnectionsReady ? connectionBlockingGuidance(requiredConnections) : "";
     } else if (page.kind === "configuration") {
-      return page.blockingIssues[0] ?? (isCliPilot(selectedEntry) ? cliPilotWorkspaceError(wizardValues) : "");
+      return page.blockingIssues[0] ?? (isCliPilot(selectedEntry) ? cliPilotWorkspaceError(wizardValues)
+        : usesNotificationWorkspace(selectedEntry) ? notificationWorkspaceError(wizardValues) : "");
     } else if (page.kind === "preflight") {
       if (isCliPilot(selectedEntry)) return "Prepare the local project and follow the CLI handoff.";
       return preflightRan ? "" : requiresInteractiveTerminal
@@ -3360,8 +3360,13 @@
               </label>
               <label class="field">
                 <span>Resource group</span>
-                <input list="azure-resource-groups" value={String(wizardValues.resourceGroup ?? "")} oninput={(e) => setWizardValue("resourceGroup", e.currentTarget.value)} placeholder={isCliPilot(selectedEntry) ? "Dedicated deployment group" : "Created from environment name"} />
-                <small>{isCliPilot(selectedEntry) ? "Use a separate group for each pilot. Keep the shared workspace in its own group." : "Choose an existing group or enter a new name."}</small>
+                {#if usesNotificationWorkspace(selectedEntry)}
+                  <input value={`rg-${wizardValues.environmentName || "dev"}`} readonly />
+                  <small>The template names the resource group from the environment. Use a separate environment for each solution.</small>
+                {:else}
+                  <input list="azure-resource-groups" value={String(wizardValues.resourceGroup ?? "")} oninput={(e) => setWizardValue("resourceGroup", e.currentTarget.value)} placeholder={isCliPilot(selectedEntry) ? "Dedicated deployment group" : "Created from environment name"} />
+                  <small>{isCliPilot(selectedEntry) ? "Use a separate group for each pilot. Keep the shared workspace in its own group." : "Choose an existing group or enter a new name."}</small>
+                {/if}
               </label>
             </div>
             {#if regionalFailureReport}
@@ -3597,8 +3602,8 @@
         {#if queuedPin}
           <div class="section-toolbar">
             <button class="secondary" disabled={queueBusy} onclick={() => returnToQueue(false)}>Return to catalog queue</button>
-            {#if isCliPilot(selectedEntry)}
-              <button class="secondary" disabled={queueBusy || !projectPrepared || !preflightRan} onclick={() => returnToQueue(true)}>Mark project prepared and return</button>
+            {#if requiresInteractiveTerminal}
+              <button class="secondary" disabled={queueBusy || !projectPrepared || (isCliPilot(selectedEntry) && !preflightRan)} onclick={() => returnToQueue(true)}>Mark project prepared and return</button>
             {:else}
               <button class="secondary" disabled={queueBusy} onclick={() => returnToQueue(true)}>Mark template done and return</button>
             {/if}
@@ -3758,7 +3763,7 @@
             </div>
           </div>
           {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
-            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} cliAssisted={Boolean(cliPilotKind(selectedProject.templateId))} onUpgraded={async (project, version) => {
+            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} cliAssisted={projectRequiresInteractiveTerminal || Boolean(cliPilotKind(selectedProject.templateId))} onUpgraded={async (project, version) => {
               data = { ...data, projects: data.projects.map((saved) => saved.path === project.path ? project : saved) };
               addSystemLog(`Verified local upgrade to ${version} at ${project.revision}.`, "success");
               if (selectedProject?.path === project.path) await openProjectWorkspace(project);
@@ -3868,6 +3873,9 @@
                 <section class="workspace-panel full project-preflight" aria-label="Interactive deployment">
                   <div class="section-toolbar"><div><h2>Continue in a terminal</h2><p>This template requires interactive prompts. Preview, deploy, and remove resources from the external terminal.</p></div><StatusPill tone="warning" label="Interactive template" /></div>
                   <p>The terminal opens in this project with a command for the selected environment. Opening it does not run a deployment. Review the template's instructions before running azd.</p>
+                  {#if selectedProject.templateId === "auth-notifications"}
+                    <p>Install Node.js 26 and run <code>npm ci</code> in the project before running <code>azd up</code>.</p>
+                  {/if}
                   {#if !selectedProject.environment}<p>Select or create an environment in Environments first.</p>{/if}
                   {#if hasUnsavedProjectEdits}<p>Save or discard your configuration and advanced-variable edits before opening the terminal.</p>{/if}
                   <button class="primary" disabled={!projectEnvironmentReady || terminalOpening || Boolean(activeOperationId)} onclick={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Open deployment terminal</button>

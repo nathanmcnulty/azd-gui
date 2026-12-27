@@ -118,6 +118,26 @@ Queue **PIM notifications (CLI-assisted)** and **Risk-Based Conditional Access (
 
 The two CLI-assisted entries pin both the source commit and the SHA-256 of its upstream `azd-gui.json`. Their bundled manifests describe local preparation. When updating an entry, review the source's environment variables, lifecycle hooks and CLI instructions together with the local preparation fields. Recheck local initialization, workspace value readback, and terminal scope review against the new pin before shipping. Solution updates offers a local preview and a separate Apply action when it can verify the installed and target release tags. The GUI obtains the exact target checkout and uses its updater. A verified apply advances the installed pin, retains the original source revision, and preserves saved azd environments.
 
+### Standalone CLI catalog
+
+Auth Notifications, Device Notifications, Emergency Access, Sysmon, and the
+four Maester hosts use the standard interactive terminal workflow. Preparing a
+project initializes the pinned source and saves the selected environment.
+Run the template's setup and deployment commands in that terminal. Auth
+Notifications also needs Node.js 26 and `npm ci` in the prepared directory.
+
+The queue can supply Auth and Device Notifications with
+`AZD_MONITOR_WORKSPACE_RESOURCE_ID` and `AZD_MONITOR_WORKSPACE_LOCATION` when
+the workspace matches the deployment subscription and region. Leave both
+fields blank for the solution-owned default.
+
+For reviewed standalone projects, Solution updates can preview a direct
+transition declared by a stable release. The app verifies both tags, checks
+the target template's identity and version, and runs its updater in a private
+staging directory. Apply preserves local environment state and advances the
+saved pin after verification. Run deployment separately in the project
+terminal. A pin without a published matching tag remains unknown.
+
 ## Security model
 
 - The Svelte renderer has no shell capability.

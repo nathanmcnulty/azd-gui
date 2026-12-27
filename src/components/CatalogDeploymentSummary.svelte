@@ -23,12 +23,12 @@
 <section aria-labelledby="catalog-deployment-summary">
   <h3 id="catalog-deployment-summary">Combined pre-deployment summary</h3>
   <p>Based on the selected template pins. Review each saved configuration before deployment. Permissions still need to be checked in the selected tenant.</p>
-  {#if selected.some(({ facts }) => facts?.workspace === "existing")}
+  {#if selected.some(({ facts }) => facts?.workspace === "existing" || facts?.workspace === "insights")}
     <p><strong>Shared Log Analytics workspace</strong>
       {#if workspaceSelected}
-        <code>{workspace.id.trim()}</code> ({workspace.location.trim()}). Confirm each pilot targets its subscription and uses a dedicated resource group outside the workspace group.
+        <code>{workspace.id.trim()}</code> ({workspace.location.trim()}). Confirm each template targets its subscription and uses a dedicated resource group outside the workspace group.
       {:else}
-        Select an existing workspace and region to share across the queued CLI pilots.
+        Select an existing workspace and region to share across supported CLI templates.
       {/if}
     </p>
   {/if}
@@ -65,6 +65,8 @@
             <div><dt>Workspace and resources</dt><dd>
               {#if item.facts?.workspace === "existing"}
                 <p>{workspaceSelected ? "Uses the selected existing workspace when Log Analytics notifications are enabled." : "Needs an existing workspace for Log Analytics notifications."}</p>
+              {:else if item.facts?.workspace === "insights"}
+                <p>Application Insights can use the selected workspace when the subscription and region match. Leave both fields blank to keep the solution-owned workspace.</p>
               {:else if item.facts?.workspace === "none"}
                 <p>Uses no shared workspace from this queue.</p>
               {/if}

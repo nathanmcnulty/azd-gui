@@ -1,7 +1,10 @@
-//! Upgrade only the two CLI-assisted pilots, using the published target's updater.
+//! Upgrade reviewed standalone CLI solutions using the published target's updater.
 use super::{discover, repository_path, PilotUpgrade, SolutionUpdate};
 use crate::{
-    catalog::{entry_by_id, is_cli_pilot, pinned_git_options, validate_cli_pilot_checkout},
+    catalog::{
+        entry_by_id, is_cli_pilot, pinned_git_options, standalone_cli_slug,
+        standalone_release_manifest, validate_cli_pilot_checkout, validate_standalone_cli_checkout,
+    },
     command_runner::{capture, git_command, CommandSpec, Executable},
     error::{AppError, AppResult},
     local_source,
@@ -84,11 +87,11 @@ pub(super) fn project_source(
         ) {
             return Ok(None);
         }
-        if is_cli_pilot(&snapshot.entry) {
+        if is_cli_pilot(&snapshot.entry) || standalone_cli_slug(&snapshot.entry).is_some() {
             let canonical = entry_by_id(&snapshot.entry.id)?;
             if canonical.repository != snapshot.entry.repository {
                 return Err(invalid(
-                    "The saved pilot repository does not match the bundled source.",
+                    "The saved repository does not match the bundled source.",
                 ));
             }
             return Ok(Some(Source {
@@ -237,10 +240,11 @@ fn target_contract(
         .to_tag
         .strip_prefix('v')
         .ok_or_else(|| invalid("Expected a stable target release tag."))?;
-    let slug = if source.id == "pim-notifications-cli" {
-        "azd-pim"
-    } else {
-        "azd-risk-based-ca"
+    let slug = match source.id.as_str() {
+        "pim-notifications-cli" => "azd-pim",
+        "risk-based-ca-cli" => "azd-risk-based-ca",
+        _ => standalone_cli_slug(&source)
+            .ok_or_else(|| invalid("The project does not have a reviewed standalone source."))?,
     };
     local_source::inspect(checkout)?;
     let helper = checkout.join(HELPER);
@@ -262,10 +266,24 @@ fn target_contract(
         ));
     }
     source.commit = upgrade.to_revision.clone();
-    source.manifest_sha256 = Some(hex::encode(Sha256::digest(std::fs::read(
-        checkout.join("azd-gui.json"),
-    )?)));
-    validate_cli_pilot_checkout(&source, checkout)?;
+    if is_cli_pilot(&source) {
+        source.manifest_sha256 = Some(hex::encode(Sha256::digest(std::fs::read(
+            checkout.join("azd-gui.json"),
+        )?)));
+        validate_cli_pilot_checkout(&source, checkout)?;
+    } else {
+        // Some standalone releases ship only an azd template. In that case the
+        // bundled GUI form remains an advisory contract for the terminal flow.
+        if let Some(manifest) = standalone_release_manifest(checkout)? {
+            source.manifest = Some(manifest);
+            source.manifest_sha256 = Some(hex::encode(Sha256::digest(std::fs::read(
+                checkout.join("azd-gui.json"),
+            )?)));
+        } else {
+            source.manifest_sha256 = None;
+        }
+        validate_standalone_cli_checkout(&source, checkout)?;
+    }
     ProjectTemplateSnapshot::new(source)
 }
 
@@ -317,9 +335,9 @@ pub(crate) async fn preview_pilot_upgrade(
         .database
         .project_by_path(&project_path)?
         .filter(|project| project.path == project_path)
-        .ok_or_else(|| invalid("Open a saved pilot project before previewing an upgrade."))?;
+        .ok_or_else(|| invalid("Open a saved project before previewing an upgrade."))?;
     let source = project_source(&state.database, &project)?
-        .ok_or_else(|| invalid("This project's pilot source could not be verified."))?;
+        .ok_or_else(|| invalid("This project's standalone source could not be verified."))?;
     let repository = repository_path(&source.entry.repository)
         .ok_or_else(|| invalid("Invalid pilot repository."))?;
     let current = match discover(repository, &source.entry.commit, false, true).await {
@@ -474,17 +492,16 @@ impl Prepared {
         )
         .await?;
         helper(stage, self.checkout.path(), &self.upgrade, true).await?;
-        for name in ["azure.yaml", "azd-gui.json"] {
-            let current = std::fs::read(stage.join(name))?;
-            let release = std::fs::read(self.checkout.path().join(name))?;
-            let matches = if name == "azure.yaml" {
-                normalized_manifest(&current) == normalized_manifest(&release)
-            } else {
-                current == release
-            };
-            if !matches {
-                return Err(invalid("The upgraded manifest differs from the exact target release. Resolve local edits first."));
-            }
+        let staged_yaml = std::fs::read(stage.join("azure.yaml"))?;
+        let release_yaml = std::fs::read(self.checkout.path().join("azure.yaml"))?;
+        if normalized_manifest(&staged_yaml) != normalized_manifest(&release_yaml)
+            || (self.installed.entry.manifest_sha256.is_some()
+                && std::fs::read(stage.join("azd-gui.json"))?
+                    != std::fs::read(self.checkout.path().join("azd-gui.json"))?)
+            || (self.installed.entry.manifest_sha256.is_none()
+                && std::fs::symlink_metadata(stage.join("azd-gui.json")).is_ok())
+        {
+            return Err(invalid("The upgraded manifest differs from the exact target release. Resolve local edits first."));
         }
         if stage.join(".azure").exists() || stage.join(".git").exists() {
             return Err(invalid(
@@ -502,6 +519,18 @@ impl Prepared {
             "Could not snapshot the upgraded files",
         )
         .await?;
+        let state_changes = checked(
+            git(
+                stage,
+                &["diff", "--name-only", before.trim(), after.trim(), "--",
+                    ":(icase).env", ":(icase)reports", ":(icase).github", ":(icase).azdignore"],
+            ),
+            "Could not verify preserved project state",
+        )
+        .await?;
+        if !state_changes.trim().is_empty() {
+            return Err(invalid("The target helper changed files reserved for local state or workflows."));
+        }
         let patch = metadata.path().join("upgrade.patch");
         checked(
             git(
@@ -571,6 +600,87 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires the Device v1 source and exact local target checkout; no network"]
+    async fn actual_standalone_upgrade_keeps_bundled_contract_without_upstream_gui_manifest() {
+        let fixtures = std::path::PathBuf::from(
+            std::env::var_os("AZD_GUI_TEST_STANDALONE_UPGRADE").expect("stage standalone upgrade fixtures"),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let database = Database::open(&root.path().join("projects.db")).unwrap();
+        let install = root.path().join("installed");
+        std::fs::create_dir(&install).unwrap();
+        checked(
+            CommandSpec::new(Executable::Azd, [
+                "init".into(), "--template".into(),
+                fixtures.join("v1-template").display().to_string(),
+                "--environment".into(), "portfolio".into(), "--location".into(), "westus2".into(),
+                "--subscription".into(), "11111111-1111-1111-1111-111111111111".into(),
+                "--no-prompt".into(),
+            ]).cwd(&install),
+            "Could not initialize the actual Device Notifications v1 source",
+        ).await.unwrap();
+        let environment = install.join(".azure/portfolio/.env");
+        let saved = std::fs::read(&environment).unwrap();
+        let report = install.join("reports/retained.txt");
+        std::fs::create_dir(report.parent().unwrap()).unwrap();
+        std::fs::write(&report, "retained report").unwrap();
+        let checkout = tempfile::tempdir_in(root.path()).unwrap();
+        checked(
+            git_command(checkout.path(), [
+                "clone", "--quiet", "--no-hardlinks",
+                fixtures.join("source").to_str().unwrap(), ".",
+            ]).env("GIT_ALLOW_PROTOCOL", "file"),
+            "Could not stage the trusted standalone release",
+        ).await.unwrap();
+        let pin = |tag: &str| format!("refs/tags/{tag}^{{commit}}");
+        let from_revision = checked(
+            git_command(checkout.path(), ["rev-parse", &pin("v1.0.0")]), "Check base tag",
+        ).await.unwrap().trim().to_owned();
+        let to_revision = checked(
+            git_command(checkout.path(), ["rev-parse", &pin("v1.1.0")]), "Check target tag",
+        ).await.unwrap().trim().to_owned();
+        let upgrade = PilotUpgrade {
+            from_tag: "v1.0.0".into(), from_revision: from_revision.clone(),
+            to_tag: "v1.1.0".into(), to_revision: to_revision.clone(),
+        };
+        let mut entry = entry_by_id("device-notifications").unwrap();
+        entry.commit = from_revision.clone();
+        let project = ProjectSummary {
+            id: "standalone".into(), name: "Device Notifications".into(),
+            path: install.canonicalize().unwrap().display().to_string(),
+            environment: Some("portfolio".into()), template_id: Some(entry.id.clone()),
+            revision: Some(from_revision.clone()), last_operation: None, state: "ready".into(),
+        };
+        database.upsert_project(&project).unwrap();
+        let original = ProjectTemplateSnapshot::new(entry.clone()).unwrap();
+        database.save_project_template(&project, &original).unwrap();
+        let source = project_source(&database, &project).unwrap().unwrap();
+        verify_tags(checkout.path(), &upgrade).await.unwrap();
+        let installed = target_contract(source.entry, checkout.path(), &upgrade).unwrap();
+        assert!(installed.entry.manifest_sha256.is_none());
+        assert_eq!(
+            serde_json::to_value(&installed.entry.manifest).unwrap(),
+            serde_json::to_value(&original.entry.manifest).unwrap()
+        );
+        let binding = local_source::inspect(&install).unwrap();
+        let stage = local_source::stage_for_path(&binding, &install, root.path()).unwrap();
+        helper(stage.path(), checkout.path(), &upgrade, false).await.unwrap();
+        assert_eq!(local_source::inspect(stage.path()).unwrap().content_digest, binding.content_digest);
+        let prepared = Prepared {
+            id: "standalone-preview".into(), created_at: Instant::now(),
+            selection_revision: database.project_selection_revision(&project.path).unwrap().unwrap(),
+            project, binding, upgrade, checkout_binding: local_source::inspect(checkout.path()).unwrap(),
+            checkout, stage, installed,
+        };
+        let applied = prepared.apply(&database).await.unwrap();
+        assert_eq!(applied.revision.as_deref(), Some(to_revision.as_str()));
+        assert_eq!(database.pilot_upgrade_provenance(&applied.path).unwrap(), (from_revision, "1.1.0".into()));
+        assert_eq!(std::fs::read(&environment).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "retained report");
+        assert_eq!(project_source(&database, &applied).unwrap().unwrap().entry.commit, to_revision);
+    }
 
     #[tokio::test]
     #[ignore = "requires local v1/v2 release fixtures, azd, git and PowerShell; no network"]

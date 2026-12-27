@@ -4,7 +4,7 @@ import type { CatalogEntry } from "./types";
 
 type DeploymentFacts = {
   revision: string;
-  workspace?: "existing" | "own" | "none";
+  workspace?: "existing" | "insights" | "own" | "none";
   permissions?: string;
   resources: string;
   costs: string;
@@ -45,6 +45,50 @@ const reviewed: Record<string, DeploymentFacts> = {
     workspace: "none",
     resources: "Creates Logic Apps and a Teams connection in its deployment scope.",
     costs: "Logic App executions and connector actions."
+  },
+  "auth-notifications": {
+    revision: "4adb274597481ca1e1035d7dbca755306964707f",
+    workspace: "insights",
+    permissions: "Review Graph application roles for the notification identity and the configured Exchange or Teams delivery permissions in the terminal.",
+    resources: "A Flex Consumption Function, storage, Insights, and optional Teams bot in the solution group.",
+    costs: "Function executions, storage capacity and requests, and telemetry ingestion and retention."
+  },
+  "device-notifications": {
+    revision: "443bcd2b7879ded227e44937cc1e3c881063724f",
+    workspace: "insights",
+    permissions: "Review Graph and Intune permissions for the selected monitoring scope, and authorize the configured delivery routes separately.",
+    resources: "A Flex Consumption Function, storage, Insights, and optional Teams bot in the solution group.",
+    costs: "Function executions, queue and state storage, and telemetry ingestion and retention."
+  },
+  "emergency-access": {
+    revision: "664c00fb3fa7f47f1480f4e49513863497c6b832",
+    permissions: "Review Entra access for the existing emergency group and the permissions for the selected Azure Monitor or Sentinel delivery mode.",
+    resources: "The chosen mode determines the Automation, Functions, Azure Monitor, and Sentinel resources. Existing alert workspaces are configured in the CLI.",
+    costs: "Automation and Functions use, alert evaluations, and workspace ingestion and retention where enabled."
+  },
+  sysmon: {
+    revision: "93a23d11c88276951b781e5a8e2174cb7882bfa9",
+    permissions: "Review Azure resource permissions and any additional Intune publishing or Azure VM Run Command authority before selecting endpoints.",
+    resources: "Can create a data collection rule and endpoint associations for an existing workspace selected in the terminal.",
+    costs: "Sysmon event ingestion and retention when Azure Monitor routing is enabled."
+  },
+  "maester-azuredevops": {
+    revision: "f15bf7a672fef33b2a31000bce916cefa1a558e4",
+    permissions: "Review Azure DevOps project and service connection access, and the assessment identity's selected Graph roles.",
+    resources: "An Azure DevOps pipeline and service connection with Azure report storage and an optional viewer.",
+    costs: "Pipeline usage, report storage and requests, and any selected viewer hosting."
+  },
+  "maester-containerappjob": {
+    revision: "5238ec331594d30de23b991dc9a200acad3452ef",
+    permissions: "Review the job identity's Graph roles and any selected registry and Azure access.",
+    resources: "A Container Apps job and environment, report storage, and an optional registry and viewer.",
+    costs: "Job execution, storage and network usage, and any selected registry or viewer."
+  },
+  "maester-functionapp": {
+    revision: "0455a6e2aec66dd054c2a4b69f00d6e06c13af98",
+    permissions: "Review Graph application roles for the Function identity and additional grants for selected assessments.",
+    resources: "A timer-triggered Function App, report and runtime storage, and an optional viewer.",
+    costs: "The selected Function hosting plan, storage capacity and requests, and any selected viewer."
   },
   "deployment-check": {
     revision: "abc6e896620990e68360a63dd14efda66a3f75cd",

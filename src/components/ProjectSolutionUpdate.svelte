@@ -190,7 +190,7 @@
       </button>
     {/if}
     {#if exactUpgrade && onUpgraded}
-      <h3>Local pilot upgrade</h3>
+      <h3>Local solution upgrade</h3>
       <p>{exactUpgrade.fromTag} → {exactUpgrade.toTag} · <code>{exactUpgrade.toRevision}</code></p>
       {#if preview}
         <pre aria-label="Upgrade preview">{preview.output}</pre>

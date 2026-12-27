@@ -121,6 +121,132 @@
       ],
       "manifest": "manifests/risk-based-ca-cli.json",
       "manifestSha256": "0a7b78f64765800d67a7040c16e4af18bf84dd1be38bbfb3dc3b4684954ee082"
+    },
+    {
+      "id": "auth-notifications",
+      "title": "Authentication Method Notifications",
+      "summary": "Notify users when a new Entra authentication method is registered.",
+      "description": "Install Node.js 26 and run npm ci in the prepared project before configuring delivery in the terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-auth-notifications",
+      "commit": "4adb274597481ca1e1035d7dbca755306964707f",
+      "tags": [
+        "Entra",
+        "Notifications"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/notification-workspace-cli.json"
+    },
+    {
+      "id": "device-notifications",
+      "title": "Device Lifecycle Notifications",
+      "summary": "Notify users or administrators about device lifecycle events.",
+      "description": "Review Intune and Entra monitoring scope, notification routes, and collection in the solution's terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-device-notifications",
+      "commit": "443bcd2b7879ded227e44937cc1e3c881063724f",
+      "tags": [
+        "Intune",
+        "Notifications"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/notification-workspace-cli.json"
+    },
+    {
+      "id": "emergency-access",
+      "title": "Emergency Access",
+      "summary": "Monitor emergency-access account activity and configure alerts.",
+      "description": "Use the terminal to review the existing emergency access group and choose the alert delivery mode.",
+      "repository": "https://github.com/nathanmcnulty/azd-emergency-access",
+      "commit": "664c00fb3fa7f47f1480f4e49513863497c6b832",
+      "tags": [
+        "Entra",
+        "Azure Monitor"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "sysmon",
+      "title": "Sysmon",
+      "summary": "Prepare Windows Sysmon collection and optional Azure Monitor routing.",
+      "description": "Review endpoint targeting and deployment effects in the terminal before configuring rollout.",
+      "repository": "https://github.com/nathanmcnulty/azd-sysmon",
+      "commit": "93a23d11c88276951b781e5a8e2174cb7882bfa9",
+      "tags": [
+        "Windows endpoints",
+        "Azure Monitor"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "maester-azuredevops",
+      "title": "Maester — Azure DevOps",
+      "summary": "Run Maester assessments through Azure DevOps.",
+      "description": "Configure the Azure DevOps project, pipeline, and service connection in the solution's terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-azuredevops",
+      "commit": "f15bf7a672fef33b2a31000bce916cefa1a558e4",
+      "tags": [
+        "Maester",
+        "Azure DevOps"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "maester-containerappjob",
+      "title": "Maester — Container Apps Job",
+      "summary": "Run Maester assessments as an Azure Container Apps Job.",
+      "description": "Choose job triggers, registry options, and assessment permissions in the solution's terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-containerappjob",
+      "commit": "5238ec331594d30de23b991dc9a200acad3452ef",
+      "tags": [
+        "Maester",
+        "Container Apps"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "maester-functionapp",
+      "title": "Maester — Function App",
+      "summary": "Run scheduled Maester assessments with Azure Functions.",
+      "description": "Review the Function hosting plan, assessment permissions, and reporting options in the terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-functionapp",
+      "commit": "0455a6e2aec66dd054c2a4b69f00d6e06c13af98",
+      "tags": [
+        "Maester",
+        "Azure Functions"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
     }
   ]
 }

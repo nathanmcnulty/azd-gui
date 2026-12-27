@@ -281,6 +281,12 @@ fn require_manifest_digest(bytes: &[u8], expected_digest: &str) -> AppResult<()>
 
 fn manifest_json(path: &str) -> AppResult<&'static str> {
     match path.replace('\\', "/").as_str() {
+        "manifests/standalone-cli.json" => Ok(include_str!(
+            "../../catalog/manifests/standalone-cli.json"
+        )),
+        "manifests/notification-workspace-cli.json" => Ok(include_str!(
+            "../../catalog/manifests/notification-workspace-cli.json"
+        )),
         "manifests/pim-pilot.json" => Ok(PIM_PILOT_MANIFEST),
         "manifests/pim-notifications-cli.json" => Ok(include_str!(
             "../../catalog/manifests/pim-notifications-cli.json"
@@ -540,6 +546,75 @@ pub(crate) fn is_cli_pilot(entry: &CatalogEntry) -> bool {
             entry.id.as_str(),
             "pim-notifications-cli" | "risk-based-ca-cli"
         )
+}
+
+/// Only these reviewed repository-root templates use the standalone updater.
+pub(crate) fn standalone_cli_slug(entry: &CatalogEntry) -> Option<&'static str> {
+    if entry.source.as_deref() != Some("bundled")
+        || !entry.trusted
+        || entry.subdirectory.as_deref().is_some_and(|path| !path.is_empty())
+    {
+        return None;
+    }
+    let slug = match entry.id.as_str() {
+        "auth-notifications" => "azd-auth-notifications",
+        "device-notifications" => "azd-device-notifications",
+        "emergency-access" => "azd-emergency-access",
+        "sysmon" => "azd-sysmon",
+        "maester-automation" => "azd-maester-azureautomation",
+        "maester-azuredevops" => "azd-maester-azuredevops",
+        "maester-containerappjob" => "azd-maester-containerappjob",
+        "maester-functionapp" => "azd-maester-functionapp",
+        _ => return None,
+    };
+    (entry.repository == format!("https://github.com/nathanmcnulty/{slug}")).then_some(slug)
+}
+
+pub(crate) fn validate_standalone_cli_checkout(entry: &CatalogEntry, source: &Path) -> AppResult<()> {
+    use crate::inspection_yaml::Value;
+    let slug = standalone_cli_slug(entry)
+        .ok_or_else(|| AppError::Invalid("Expected a reviewed standalone template.".into()))?;
+    let yaml = crate::inspection_yaml::parse(&read_bounded_local_text(
+        &source.join("azure.yaml"),
+        AZURE_YAML_LIMIT,
+        "azure.yaml",
+    )?)?;
+    let hooks = yaml.get("hooks").and_then(Value::as_mapping);
+    let unsupported_workflows = yaml.get("workflows").is_some_and(|workflows| {
+        !workflows.as_mapping().is_some_and(|items| items.keys().all(|key| key == "up"))
+    });
+    if yaml.get("name").and_then(Value::as_str) != Some(slug)
+        || !entry.manifest.as_ref().is_some_and(|manifest| manifest.requires_interactive_terminal)
+        || yaml.get("services").is_some()
+        || yaml.get("infra").is_some_and(|infra| {
+            infra.get("hooks").is_some() || infra.get("layers").is_some()
+        })
+        || !hooks.is_some_and(|hooks| {
+            hooks.keys().all(|key| matches!(key.as_str(),
+                "preup" | "postup" | "preprovision" | "postprovision" |
+                "predeploy" | "postdeploy" | "predown" | "postdown"))
+                && hooks.values().any(|hook| hook.get("interactive").and_then(Value::as_bool) == Some(true))
+        })
+        || unsupported_workflows
+    {
+        return Err(AppError::Invalid(
+            "The standalone template no longer matches its reviewed interactive preparation flow.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn standalone_release_manifest(source: &Path) -> AppResult<Option<TemplateManifest>> {
+    let path = source.join("azd-gui.json");
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {
+            let text = read_bounded_local_text(&path, TEMPLATE_MANIFEST_LIMIT, "azd-gui.json")?;
+            Ok(Some(serde_json::from_str(&text)?))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(_) => Err(AppError::Invalid("Expected a regular release GUI manifest.".into())),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(crate) fn validate_cli_pilot_checkout(entry: &CatalogEntry, source: &Path) -> AppResult<()> {

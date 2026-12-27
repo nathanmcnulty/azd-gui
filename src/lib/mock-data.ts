@@ -22,7 +22,12 @@ import pimPilotManifest from "../../catalog/manifests/pim-pilot.json";
 import pimNotificationsManifest from "../../catalog/manifests/pim-notifications-cli.json";
 import riskBasedCaManifest from "../../catalog/manifests/risk-based-ca-cli.json";
 
+import standaloneCliManifest from "../../catalog/manifests/standalone-cli.json";
+import notificationWorkspaceManifest from "../../catalog/manifests/notification-workspace-cli.json";
+
 const bundledManifests = {
+  "manifests/standalone-cli.json": standaloneCliManifest,
+  "manifests/notification-workspace-cli.json": notificationWorkspaceManifest,
   "manifests/pim-notifications-cli.json": pimNotificationsManifest,
   "manifests/risk-based-ca-cli.json": riskBasedCaManifest,
   "manifests/pim-pilot.json": pimPilotManifest,

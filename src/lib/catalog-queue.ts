@@ -26,13 +26,31 @@ export function workspaceSubscription(id: string): string | undefined {
 
 export type WorkspaceFields = { id: string; location: string };
 
+export function usesNotificationWorkspace(entry: CatalogEntry | null | undefined): boolean {
+  return entry?.source === "bundled" && ["auth-notifications", "device-notifications"].includes(entry.id);
+}
+
+function workspaceMatchesLocation(entry: CatalogEntry, values: WizardValues, location: string) {
+  return !usesNotificationWorkspace(entry) || String(values.location ?? "").trim().toLowerCase() === location;
+}
+
+export function notificationWorkspaceError(values: WizardValues): string {
+  const id = String(values.workspaceId ?? "").trim();
+  const location = String(values.workspaceLocation ?? "").trim().toLowerCase();
+  if (!id && !location) return "";
+  if (location !== String(values.location ?? "").trim().toLowerCase()) {
+    return "Select an existing workspace in the deployment region, or leave both fields blank.";
+  }
+  return cliPilotWorkspaceError({ ...values, resourceGroup: `rg-${values.environmentName || "dev"}` });
+}
+
 function sharedWorkspaceFields(
   entry: CatalogEntry, values: WizardValues, workspace: SharedWorkspace, editedFields: ReadonlySet<string>
 ): WorkspaceFields[] {
   const id = workspace.id.trim();
   const location = workspace.location.trim().toLowerCase();
   const subscription = workspaceSubscription(id);
-  if (!subscription || subscription !== String(values.subscriptionId ?? "").trim().toLowerCase() || !azureRegion.test(location)) return [];
+  if (!subscription || subscription !== String(values.subscriptionId ?? "").trim().toLowerCase() || !azureRegion.test(location) || !workspaceMatchesLocation(entry, values, location)) return [];
 
   const fields = (entry.manifest?.configuration.groups.flatMap((group) => group.fields) ?? []).filter(
     (field) => !field.sensitive && !field.optionsProvider && !field.lookup && !editedFields.has(field.id)
@@ -61,7 +79,8 @@ export function syncSharedWorkspace(
   const subscription = workspaceSubscription(workspace.id);
   const matchesSubscription = subscription === String(values.subscriptionId ?? "").trim().toLowerCase();
   const retained = applied.filter((pair) => {
-    if (matchesSubscription && !edited.has(pair.id) && !edited.has(pair.location)) return true;
+    if (matchesSubscription && workspaceMatchesLocation(entry, values, workspace.location.trim().toLowerCase())
+      && !edited.has(pair.id) && !edited.has(pair.location)) return true;
     if (changedField !== pair.id) delete next[pair.id];
     if (changedField !== pair.location) delete next[pair.location];
     return false;

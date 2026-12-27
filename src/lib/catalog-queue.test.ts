@@ -56,3 +56,14 @@ it("keeps draft fields intact and clears previously applied values as a pair whe
     subscriptionId, workspaceLocation: "eastus"
   });
 });
+
+it.each(["auth-notifications", "device-notifications"])("keeps %s standalone until a same-region workspace is selected", (id) => {
+  const notification = mockBootstrap.catalog.entries.find(entry => entry.id === id)!;
+  const values = { subscriptionId, location: "westus2" };
+  expect(syncSharedWorkspace(notification, values, { id: "", location: "" }, [], new Set()).values).toEqual(values);
+  const applied = syncSharedWorkspace(notification, values, workspace, [], new Set());
+  expect(applied.values).toEqual({ ...values, workspaceId: workspace.id, workspaceLocation: workspace.location });
+  const relocated = { ...applied.values, location: "eastus" };
+  expect(syncSharedWorkspace(notification, relocated, workspace, applied.applied, new Set()).values)
+    .toEqual({ subscriptionId, location: "eastus" });
+});
