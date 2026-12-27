@@ -35,7 +35,7 @@ function Get-PimPlannerFailureCode {
         # Locations identify explicit throws in the exact embedded planner, not
         # tenant-controlled names, IDs or exception text. A changed pin must be
         # reviewed with this map; otherwise diagnostics remain safely generic.
-        if ((Get-FileHash -LiteralPath $planner -Algorithm SHA256).Hash -ine '54619ebe8e5c0d443b332eb8ecdf2213ae0a59a955d9fd8bceb109a688bb0bfd') { return $fallback }
+        if ((Get-FileHash -LiteralPath $planner -Algorithm SHA256).Hash -ine 'c70cb7f8de941d346b0289a80e33d5c2bbbc403db59780e85815e9bb6d929b4e') { return $fallback }
         if ($Record.Exception -is [System.Management.Automation.PropertyNotFoundException]) {
             switch ($lineNumber) {
                 { $_ -in @(344, 345, 346) } { return 'PimRoleReferenceDataInvalid' }
