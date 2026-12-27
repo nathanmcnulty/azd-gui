@@ -86,21 +86,40 @@ fn reviewed_role_delta(
     field_id: &str,
     variable: &str,
 ) -> AppResult<Vec<FeatureRole>> {
-    const PIN: &str = "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff";
     const PRINCIPAL: &str = "Automation account managed identity";
-    const SETUP: &str = "automation-account/scripts/Setup-PostDeploy.ps1";
     let entry = &contract.entry;
     if entry.id != "maester-automation"
-        || entry.commit != PIN
-        || entry.repository != "https://github.com/nathanmcnulty/azd-maester"
-        || entry.subdirectory.as_deref() != Some("automation-account")
         || entry.source.as_deref() != Some("bundled")
         || !entry.trusted
     {
         return Ok(vec![]);
     }
-    let bundled = ProjectTemplateSnapshot::new(crate::catalog::entry_by_id("maester-automation")?)?;
-    if contract.digest != bundled.digest {
+    let mut reviewed = crate::catalog::entry_by_id("maester-automation")?;
+    let (setup, web_app) = match (
+        entry.repository.as_str(),
+        entry.commit.as_str(),
+        entry.subdirectory.as_deref(),
+    ) {
+        ("https://github.com/nathanmcnulty/azd-maester-azureautomation", "b0e2c791e567dde86cff5effb903b040fc663b06", None) => (
+            "scripts/Setup-PostDeploy.ps1",
+            "infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
+        ),
+        ("https://github.com/nathanmcnulty/azd-maester", "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff", Some("automation-account")) => {
+            reviewed.repository = entry.repository.clone();
+            reviewed.commit = entry.commit.clone();
+            reviewed.subdirectory = entry.subdirectory.clone();
+            reviewed.description = "A pinned deployment choice from the automation-account subdirectory.".into();
+            reviewed.manifest = Some(serde_json::from_str(include_str!(
+                "../../catalog/manifests/maester-automation-legacy.json"
+            ))?);
+            (
+                "automation-account/scripts/Setup-PostDeploy.ps1",
+                "automation-account/infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
+            )
+        }
+        _ => return Ok(vec![]),
+    };
+    if contract.digest != ProjectTemplateSnapshot::new(reviewed)?.digest {
         return Ok(vec![]);
     }
 
@@ -118,20 +137,20 @@ fn reviewed_role_delta(
             "Azure RBAC",
             "Website Contributor",
             "Report App Service site",
-            "automation-account/infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
+            web_app,
         )],
         ("includeExchange", "INCLUDE_EXCHANGE") => vec![
             role(
                 "Exchange application role",
                 "Exchange.ManageAsApp",
                 "Exchange Online",
-                SETUP,
+                setup,
             ),
             role(
                 "Exchange RBAC",
                 "View-Only Configuration",
                 "Exchange Online",
-                SETUP,
+                setup,
             ),
         ],
         ("includeTeams", "INCLUDE_TEAMS") => {
@@ -139,7 +158,7 @@ fn reviewed_role_delta(
                 "Entra directory role",
                 "Teams Reader",
                 "Selected tenant",
-                SETUP,
+                setup,
             )]
         }
         ("includeAzure", "INCLUDE_AZURE") => {
@@ -147,7 +166,7 @@ fn reviewed_role_delta(
                 "Azure RBAC",
                 "Reader",
                 "Selected subscription by default, or each configured Azure check scope",
-                SETUP,
+                setup,
             )]
         }
         _ => vec![],
@@ -365,6 +384,46 @@ mod tests {
                 .iter()
                 .all(|role| role.principal == "Automation account managed identity"));
         }
+    }
+
+    #[test]
+    fn saved_umbrella_maester_keeps_its_contract_and_role_source() {
+        let mut entry = crate::catalog::entry_by_id("maester-automation").unwrap();
+        assert_eq!(
+            entry.repository,
+            "https://github.com/nathanmcnulty/azd-maester-azureautomation"
+        );
+        entry.repository = "https://github.com/nathanmcnulty/azd-maester".into();
+        entry.commit = "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff".into();
+        entry.subdirectory = Some("automation-account".into());
+        entry.description = "A pinned deployment choice from the automation-account subdirectory.".into();
+        entry.manifest = Some(
+            serde_json::from_str(include_str!(
+                "../../catalog/manifests/maester-automation-legacy.json"
+            ))
+            .unwrap(),
+        );
+        let original = ProjectTemplateSnapshot::new(entry).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let project_path = root.path().canonicalize().unwrap().display().to_string();
+        let project = crate::models::ProjectSummary {
+            id: "saved-maester".into(),
+            name: "Saved Maester".into(),
+            path: project_path,
+            environment: Some("lab".into()),
+            template_id: Some(original.entry.id.clone()),
+            revision: Some(original.entry.commit.clone()),
+            last_operation: None,
+            state: "ready".into(),
+        };
+        let database = crate::persistence::Database::open(&root.path().join("projects.db")).unwrap();
+        database.upsert_project(&project).unwrap();
+        database.save_project_template(&project, &original).unwrap();
+        let saved = database.project_template_exact(&project.path).unwrap().unwrap();
+        assert_eq!(saved.digest, original.digest);
+        assert_eq!(saved.entry.commit, original.entry.commit);
+        let roles = reviewed_role_delta(&saved, "includeTeams", "INCLUDE_TEAMS").unwrap();
+        assert_eq!(roles[0].source_path, "automation-account/scripts/Setup-PostDeploy.ps1");
     }
 
     #[test]

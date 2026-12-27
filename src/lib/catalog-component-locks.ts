@@ -1,5 +1,6 @@
 import deploymentCheckLock from "../../catalog/component-locks/deployment-check.json";
-import maesterAutomationLock from "../../catalog/component-locks/maester-automation.json";
+import legacyMaesterAutomationLock from "../../catalog/component-locks/maester-automation.json";
+import maesterAutomationLock from "../../catalog/component-locks/maester-azureautomation.json";
 import pimPilotLock from "../../catalog/component-locks/pim-pilot.json";
 import type { CatalogEntry } from "./types";
 
@@ -17,6 +18,13 @@ const reviewedLocks = [
     repository: "https://github.com/nathanmcnulty/azd-maester",
     commit: "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff",
     subdirectory: "automation-account",
+    lock: legacyMaesterAutomationLock
+  },
+  {
+    id: "maester-automation",
+    repository: "https://github.com/nathanmcnulty/azd-maester-azureautomation",
+    commit: "b0e2c791e567dde86cff5effb903b040fc663b06",
+    subdirectory: undefined,
     lock: maesterAutomationLock
   },
   {

@@ -106,10 +106,23 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
   await fireEvent.click(screen.getByRole("checkbox", { name: "Queue PIM notifications (CLI-assisted)" }));
-  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Risk-Based Conditional Access (CLI-assisted)" }));
   const queue = () => within(screen.getByRole("region", { name: "Catalog queue" }));
+  const summary = () => within(queue().getByRole("region", { name: "Combined pre-deployment summary" }));
+  expect(summary().getAllByRole("article")).toHaveLength(1);
+  const pimSummary = () => within(summary().getByRole("article", { name: "PIM notifications (CLI-assisted)" }));
+  expect(pimSummary().getByText(/plan uses delegated graph reads/i)).toBeVisible();
+  expect(pimSummary().getByText(/plan starts with notifications off/i)).toBeVisible();
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Risk-Based Conditional Access (CLI-assisted)" }));
+  const riskSummary = within(summary().getByRole("article", { name: "Risk-Based Conditional Access (CLI-assisted)" }));
+  expect(riskSummary.getByText(/report-only still writes conditional access policies/i)).toBeVisible();
+  expect(riskSummary.getByText(/dead-letter storage/i)).toBeVisible();
+  expect(riskSummary.getByText(/storage capacity and operations/i)).toBeVisible();
   await fireEvent.input(queue().getByLabelText("Shared Log Analytics workspace resource ID"), { target: { value: workspace } });
   await fireEvent.input(queue().getByLabelText("Shared workspace location"), { target: { value: "eastus" } });
+  expect(summary().getByText(workspace)).toBeVisible();
+  expect(summary().getByText(/remove each installation from its own saved project/i)).toBeVisible();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(signIn).not.toHaveBeenCalled();
 
   async function launchSaved(directory: string, environment: string) {
     const handoff = within(await screen.findByRole("region", { name: "CLI pilot handoff" }));
@@ -193,6 +206,8 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
     if (pilot.id === "pim-notifications-cli") {
       await fireEvent.click(screen.getByRole("button", { name: "Mark project prepared and return" }));
       expect(queue().getAllByRole("listitem")).toHaveLength(1);
+      expect(summary().queryByRole("article", { name: /PIM notifications/ })).not.toBeInTheDocument();
+      expect(summary().getByText(workspace)).toBeVisible();
     } else {
       await fireEvent.click(screen.getByRole("button", { name: "Open saved project" }));
       expect(await screen.findByRole("heading", { name: pilot.id })).toBeVisible();
@@ -214,4 +229,26 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
   await launchSaved("C:\\Deployments\\pim.lab(test)", "pim.lab(test)");
   expect(open).toHaveBeenCalledTimes(4);
   expect(signIn).not.toHaveBeenCalled();
+});
+
+
+it("keeps unknown deployment details visible when incrementally adding a source without reviewed facts", async () => {
+  const data = await bridge.bootstrap();
+  const changed = data.catalog.entries.find(entry => entry.id === "myworkid")!;
+  changed.commit = "1".repeat(40);
+  changed.manifest = undefined;
+  vi.spyOn(bridge, "bootstrap").mockResolvedValue(data);
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: /queue maester/i }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue MyWorkID" }));
+  const summary = within(screen.getByRole("region", { name: "Combined pre-deployment summary" }));
+  const unknown = within(summary.getByRole("article", { name: "MyWorkID" }));
+  expect(unknown.getByText(/permission and consent details are unavailable/i)).toBeVisible();
+  expect(unknown.getByText(/resource creation and sharing are unknown/i)).toBeVisible();
+  expect(unknown.getByText(/unknown until the resources, tiers, and usage/i)).toBeVisible();
+  const maester = within(summary.getByRole("article", { name: /maester/i }));
+  expect(maester.getByText(/automation job runtime/i)).toBeVisible();
+  await fireEvent.click(unknown.getByRole("button", { name: "Remove MyWorkID from queue" }));
+  expect(summary.getAllByRole("article")).toHaveLength(1);
 });

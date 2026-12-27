@@ -19,6 +19,7 @@
   import ProjectReportArtifacts from "./components/ProjectReportArtifacts.svelte";
   import ProjectComponentProvenance from "./components/ProjectComponentProvenance.svelte";
   import ProjectSolutionUpdate, { type ReleaseTemplate } from "./components/ProjectSolutionUpdate.svelte";
+  import CatalogDeploymentSummary from "./components/CatalogDeploymentSummary.svelte";
   import SharedWorkspacePicker from "./components/SharedWorkspacePicker.svelte";
   import { cliPilotKind, isCliPilot } from "./lib/cli-pilot";
   import CliPilotHandoff from "./components/CliPilotHandoff.svelte";
@@ -3673,15 +3674,8 @@
               <h2>Catalog queue</h2>
               <button class="text-button" onclick={() => { catalogQueue = []; sharedWorkspace = { id: "", location: "" }; }}>Clear queue</button>
             </div>
-            <ol>
-              {#each catalogQueue as item (item.pin)}
-                <li>
-                  {item.title} · <code>{item.commit.slice(0, 7)}</code>
-                  <button class="text-button" aria-label={`Remove ${item.title} from queue`} onclick={() => removeQueuedEntry(item.pin)}>Remove</button>
-                </li>
-              {/each}
-            </ol>
             <SharedWorkspacePicker bind:workspace={sharedWorkspace} />
+            <CatalogDeploymentSummary queue={catalogQueue} entries={data.catalog.entries} workspace={sharedWorkspace} onRemove={removeQueuedEntry} />
             {#if !queueHead}<p>The first pinned source is no longer in the catalog. Remove it to continue.</p>{/if}
             <button class="primary" disabled={!queueHead || queueBusy || workspaceErrors.id || workspaceErrors.location} onclick={startQueuedEntry}>Configure next template</button>
           </section>

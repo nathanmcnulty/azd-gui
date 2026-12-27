@@ -19,10 +19,9 @@
       "id": "maester-automation",
       "title": "Maester — Automation Account",
       "summary": "Schedule Maester security tests with Azure Automation.",
-      "description": "A pinned deployment choice from the automation-account subdirectory.",
-      "repository": "https://github.com/nathanmcnulty/azd-maester",
-      "commit": "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff",
-      "subdirectory": "automation-account",
+      "description": "Deploy the standalone Maester Automation template.",
+      "repository": "https://github.com/nathanmcnulty/azd-maester-azureautomation",
+      "commit": "b0e2c791e567dde86cff5effb903b040fc663b06",
       "tags": ["Maester", "Security", "Automation"],
       "platforms": ["windows", "macos", "linux"],
       "manifest": "manifests/maester-automation.json"

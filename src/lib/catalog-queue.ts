@@ -1,7 +1,7 @@
 import type { CatalogEntry, WizardValues } from "./types";
 import { validateField } from "./wizard";
 
-export function catalogPin(entry: CatalogEntry): string {
+export function catalogPin(entry: Pick<CatalogEntry, "id" | "repository" | "commit" | "subdirectory" | "manifestSha256">): string {
   return JSON.stringify([entry.id, entry.repository, entry.commit, entry.subdirectory ?? "", entry.manifestSha256 ?? null]);
 }
 

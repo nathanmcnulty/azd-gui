@@ -56,7 +56,7 @@ describe("desktop experience", () => {
     expect(disclosure).toHaveAttribute("open");
     expect(within(card).getByText(maester.repository)).toBeInTheDocument();
     expect(within(card).getByText(maester.commit)).toBeInTheDocument();
-    expect(within(card).getByText(maester.subdirectory!)).toBeInTheDocument();
+    expect(within(card).getByText("Repository root")).toBeInTheDocument();
     expect(within(card).getByText("External terminal required by the template contract")).toBeInTheDocument();
     const pim = data.catalog.entries.find((entry) => entry.id === "pim-pilot")!;
     const pimCard = screen.getByRole("heading", { name: pim.title }).closest("article")!;
@@ -923,7 +923,7 @@ describe("desktop experience", () => {
     await fireEvent.input(destination, { target: { value: "C:\\Deployments\\maester-pinned" } });
     await fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
 
-    expect(await screen.findByText("1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff")).toBeInTheDocument();
+    expect(await screen.findByText("b0e2c791e567dde86cff5effb903b040fc663b06")).toBeInTheDocument();
     expect(screen.queryByText("Mutable local source")).not.toBeInTheDocument();
   });
 
