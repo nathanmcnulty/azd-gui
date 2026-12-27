@@ -1,8 +1,26 @@
 #Requires -Version 7.6
-param([Parameter(Mandatory)][string]$AdapterDirectory, [switch]$CheckInstalledSdk)
+param(
+    [Parameter(Mandatory)][string]$AdapterDirectory,
+    [switch]$CheckInstalledSdk,
+    [string]$Workspace
+)
 
 $ErrorActionPreference = 'Stop'
-$workspace = [IO.Directory]::CreateTempSubdirectory('azd-gui-sdk-fixture-').FullName
+if (-not $Workspace) {
+    $Workspace = [IO.Directory]::CreateTempSubdirectory('azd-gui-sdk-fixture-').FullName
+    try {
+        # Windows keeps the adapter DLL locked until the process that loaded it exits.
+        $pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
+        $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $PSCommandPath,
+            '-AdapterDirectory', $AdapterDirectory, '-Workspace', $Workspace)
+        if ($CheckInstalledSdk) { $arguments += '-CheckInstalledSdk' }
+        & $pwsh @arguments
+        if ($LASTEXITCODE -ne 0) { throw "Graph PowerShell fixture exited with code $LASTEXITCODE." }
+    } finally {
+        [IO.Directory]::Delete($Workspace, $true)
+    }
+    return
+}
 $oldModulePath = $env:PSModulePath
 try {
     Copy-Item -LiteralPath (Join-Path $AdapterDirectory 'AzdGui.GraphAdapter.dll') -Destination $workspace
@@ -169,5 +187,4 @@ exit 0
     'Verified fresh and saved-project Graph PowerShell sessions with no client input and a bound Azure CLI operator.'
 } finally {
     $env:PSModulePath = $oldModulePath
-    [IO.Directory]::Delete($workspace, $true)
 }

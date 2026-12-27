@@ -219,7 +219,7 @@
       "summary": "Run Maester assessments as an Azure Container Apps Job.",
       "description": "Choose job triggers, registry options, and assessment permissions in the solution's terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-maester-containerappjob",
-      "commit": "db0ba526360efcd8868cb66c108b833a4d4cb4bc",
+      "commit": "f4d6cc7e98761931e27142aa2b3f71f743d82514",
       "tags": [
         "Maester",
         "Container Apps"

@@ -79,7 +79,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Pipeline usage, report storage and requests, and any selected viewer hosting."
   },
   "maester-containerappjob": {
-    revision: "db0ba526360efcd8868cb66c108b833a4d4cb4bc",
+    revision: "f4d6cc7e98761931e27142aa2b3f71f743d82514",
     permissions: "Review the job identity's Graph roles and any selected registry and Azure access.",
     resources: "A Container Apps job and environment, report storage, and an optional registry and viewer.",
     costs: "Job execution, storage and network usage, and any selected registry or viewer."
