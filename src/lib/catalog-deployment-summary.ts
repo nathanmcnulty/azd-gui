@@ -41,7 +41,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "App Service tier and runtime, telemetry ingestion and retention, and Key Vault operations."
   },
   "entra-health-monitoring": {
-    revision: "8c5b4a1d21ebcccacfd500348f78b74b5cf2d2a2",
+    revision: "d6e3926f9c68d2ee976ce44fa37a2858d5873961",
     workspace: "none",
     resources: "Creates Logic Apps and a Teams connection in its deployment scope.",
     costs: "Logic App executions and connector actions."

@@ -32,7 +32,7 @@
       "summary": "Deploy tenant health collection and reporting resources.",
       "description": "A Windows-specific deployment using Azure CLI for Microsoft Graph setup.",
       "repository": "https://github.com/nathanmcnulty/azd-entra-health-monitoring",
-      "commit": "8c5b4a1d21ebcccacfd500348f78b74b5cf2d2a2",
+      "commit": "d6e3926f9c68d2ee976ce44fa37a2858d5873961",
       "tags": ["Entra", "Health", "Monitoring"],
       "platforms": ["windows"],
       "manifest": "manifests/entra-health-monitoring.json"
