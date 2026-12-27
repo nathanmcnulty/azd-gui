@@ -35,7 +35,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Automation job runtime, report storage, and the selected App Service tier if the dashboard is enabled."
   },
   myworkid: {
-    revision: "25d73938e85dcb961433565fe910a427e52da9fe",
+    revision: "00f38a41eb0a80308ca630688cf73188794e24a5",
     workspace: "own",
     resources: "Creates its own resource group, Log Analytics workspace, Application Insights, Key Vault, and App Service resources.",
     costs: "App Service tier and runtime, telemetry ingestion and retention, and Key Vault operations."

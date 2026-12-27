@@ -10,7 +10,7 @@
       "summary": "Discover and secure identities that can access Microsoft 365 and Azure.",
       "description": "A cross-platform deployment with conditional collection, reporting, and Microsoft Graph options.",
       "repository": "https://github.com/nathanmcnulty/azd-myworkid",
-      "commit": "25d73938e85dcb961433565fe910a427e52da9fe",
+      "commit": "00f38a41eb0a80308ca630688cf73188794e24a5",
       "tags": ["Identity", "Microsoft Graph", "App Service"],
       "platforms": ["windows", "macos", "linux"],
       "manifest": "manifests/myworkid.json"
