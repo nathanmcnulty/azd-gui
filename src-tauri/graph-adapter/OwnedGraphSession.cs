@@ -217,8 +217,11 @@ public sealed partial class OwnedGraphSession : IDisposable
         {
             if (options.Purpose is not ("pimPlan" or "pimPilot") || disposed || !authenticated || verificationReads != 1 || ++pimReads > 100)
                 throw new GraphBoundaryException("PimReadBudgetOrSessionRejected");
+            var recoveryRule = pilotWritesArmed && pilotRecoveryReads.Remove(uri);
             string? requiredScope;
-            if (!PimReads.TryGetValue(uri, out requiredScope) && !pimContinuations.Remove(uri, out requiredScope))
+            if (recoveryRule)
+                requiredScope = "RoleManagementPolicy.ReadWrite.Directory";
+            else if (!PimReads.TryGetValue(uri, out requiredScope) && !pimContinuations.Remove(uri, out requiredScope))
                 throw new GraphBoundaryException("UnregisteredPimRead");
             var pilotEquivalent = options.Purpose == "pimPilot" ? requiredScope switch
             {
@@ -251,8 +254,16 @@ public sealed partial class OwnedGraphSession : IDisposable
                 bytes.Write(buffer, 0, count);
             }
             using var json = JsonDocument.Parse(bytes.ToArray());
-            if (json.RootElement.ValueKind != JsonValueKind.Object ||
-                !json.RootElement.TryGetProperty("value", out var values) || values.ValueKind != JsonValueKind.Array)
+            if (json.RootElement.ValueKind != JsonValueKind.Object)
+                throw new GraphBoundaryException("InvalidPimResponse");
+            if (recoveryRule)
+            {
+                if (!json.RootElement.TryGetProperty("id", out var ruleId) || ruleId.ValueKind != JsonValueKind.String ||
+                    !uri.AsSpan(uri.LastIndexOf('/') + 1).SequenceEqual(ruleId.GetString().AsSpan()) ||
+                    json.RootElement.TryGetProperty("@odata.nextLink", out _))
+                    throw new GraphBoundaryException("InvalidPimResponse");
+            }
+            else if (!json.RootElement.TryGetProperty("value", out var values) || values.ValueKind != JsonValueKind.Array)
                 throw new GraphBoundaryException("InvalidPimResponse");
             if (json.RootElement.TryGetProperty("@odata.nextLink", out var next) && next.ValueKind != JsonValueKind.Null)
             {
@@ -276,12 +287,14 @@ public sealed partial class OwnedGraphSession : IDisposable
     }
 
     private bool pilotWritesArmed;
+    private readonly HashSet<string> pilotRecoveryReads = new(StringComparer.Ordinal);
     private readonly List<PimWriteObservation> pilotWriteEvidence = [];
     public string PilotWriteEvidenceJson() => JsonSerializer.Serialize(pilotWriteEvidence, Bootstrap.JsonOptions);
     public void SetPilotWritesArmed(bool armed)
     {
         if (options.Purpose != "pimPilot" || disposed) throw new GraphBoundaryException("InvalidPimSession");
         if (armed) pilotWriteEvidence.Clear();
+        pilotRecoveryReads.Clear();
         pilotWritesArmed = armed;
     }
 
@@ -300,6 +313,7 @@ public sealed partial class OwnedGraphSession : IDisposable
         var role = method == "PATCH" && System.Text.RegularExpressions.Regex.IsMatch(uri,
             @"\Ahttps://graph\.microsoft\.com/v1\.0/policies/roleManagementPolicies/[a-zA-Z0-9_-]{1,256}/rules/(?:AuthenticationContext_EndUser_Assignment|Enablement_EndUser_Assignment)\z");
         if (!context && !ca && !role) throw new GraphBoundaryException("UnregisteredPimWrite");
+        pilotRecoveryReads.Clear();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         GraphContext result;
@@ -312,12 +326,23 @@ public sealed partial class OwnedGraphSession : IDisposable
         var index = pilotWriteEvidence.Count;
         pilotWriteEvidence.Add(new(method, uri, "verificationRequired"));
         void Outcome(string value) => pilotWriteEvidence[index] = new(method, uri, value);
+        GraphBoundaryException RejectWrite()
+        {
+            Outcome("rejected");
+            // The pinned engine rereads both rules before compensating. Permit
+            // one read of each rule from the same policy after a definite rejection.
+            if (role && uri.EndsWith("/AuthenticationContext_EndUser_Assignment", StringComparison.Ordinal))
+            {
+                pilotRecoveryReads.Add(uri);
+                pilotRecoveryReads.Add(uri[..(uri.LastIndexOf('/') + 1)] + "Enablement_EndUser_Assignment");
+            }
+            return new GraphBoundaryException("PimWriteRejected");
+        }
         HttpResponseMessage response;
         try { response = requestGraph(request); }
         catch (Exception error) when (error.GetBaseException() is GraphBoundaryException { Code: "PimWriteRejected" })
         {
-            Outcome("rejected");
-            throw new GraphBoundaryException("PimWriteRejected");
+            throw RejectWrite();
         }
         catch { Outcome("uncertain"); Dispose(); throw new GraphBoundaryException("PimWriteUncertain"); }
         using (response) {
@@ -326,8 +351,7 @@ public sealed partial class OwnedGraphSession : IDisposable
                 if ((int)response.StatusCode >= 500 || (int)response.StatusCode is >= 300 and < 400 || (int)response.StatusCode == 408) {
                     Outcome("uncertain"); Dispose(); throw new GraphBoundaryException("PimWriteUncertain");
                 }
-                Outcome("rejected");
-                throw new GraphBoundaryException("PimWriteRejected");
+                throw RejectWrite();
             }
             try {
                 using var stream = response.Content.ReadAsStreamAsync(timeout.Token).GetAwaiter().GetResult();

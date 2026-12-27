@@ -133,10 +133,26 @@ internal sealed class FakeGraphCredential(SessionOptions options, string control
         if (control.Mode is "pim" or "pilot")
         {
             var fixtures = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(Path.Combine(Path.GetDirectoryName(controlFile)!, "responses.json")))!;
-            response.Content = new StringContent(request.RequestUri!.AbsoluteUri == options.ProbeUri ? "{\"value\":[]}" : fixtures[request.RequestUri.OriginalString].GetRawText());
+            var uri = request.RequestUri!.OriginalString;
+            if (request.RequestUri.AbsoluteUri == options.ProbeUri)
+                response.Content = new StringContent("{\"value\":[]}");
+            else if (control.Mode == "pilot" && uri.Contains("/roleManagementPolicies/", StringComparison.Ordinal))
+            {
+                // The recovery read reflects writes made to the synthetic tenant.
+                var segments = uri.Split('/');
+                var policy = fixtures[RolePolicies].GetProperty("value").EnumerateArray()
+                    .Single(candidate => candidate.GetProperty("id").GetString() == segments[^3]);
+                var rule = policy.GetProperty("rules").EnumerateArray()
+                    .Single(candidate => candidate.GetProperty("id").GetString() == segments[^1]);
+                response.Content = new StringContent(rule.GetRawText());
+            }
+            else
+                response.Content = new StringContent(fixtures[uri].GetRawText());
         }
         return response;
     }
+
+    private const string RolePolicies = "https://graph.microsoft.com/v1.0/policies/roleManagementPolicies?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$expand=rules&$top=999";
 
     private sealed class NonSeekableBody(byte[] bytes) : MemoryStream(bytes)
     {
@@ -186,7 +202,7 @@ internal sealed class FakeGraphCredential(SessionOptions options, string control
         }
         else if (uri.Contains("/roleManagementPolicies/", StringComparison.Ordinal))
         {
-            var policies = responses["https://graph.microsoft.com/v1.0/policies/roleManagementPolicies?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$expand=rules&$top=999"]!["value"]!.AsArray();
+            var policies = responses[RolePolicies]!["value"]!.AsArray();
             var segments = uri.Split('/');
             var policy = policies.OfType<JsonObject>().Single(value => value["id"]!.GetValue<string>() == segments[^3]);
             var rule = policy["rules"]!.AsArray().OfType<JsonObject>().Single(value => value["id"]!.GetValue<string>() == segments[^1]);

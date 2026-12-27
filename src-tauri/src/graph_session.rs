@@ -5014,11 +5014,28 @@ $plan=Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json -Depth 100
                 .ends_with("/Enablement_EndUser_Assignment"),
             "the confirmed write after rejection is the engine's MFA restoration"
         );
+        let calls = fixture.calls();
+        let recovery_reads = calls
+            .iter()
+            .filter(|call| call["kind"] == "protected-read-start")
+            .filter_map(|call| call["uri"].as_str())
+            .filter(|uri| uri.contains("/rules/"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recovery_reads,
+            [
+                "https://graph.microsoft.com/v1.0/policies/roleManagementPolicies/fixture-policy/rules/AuthenticationContext_EndUser_Assignment",
+                "https://graph.microsoft.com/v1.0/policies/roleManagementPolicies/fixture-policy/rules/Enablement_EndUser_Assignment"
+            ],
+            "compensation must reread both current rules on the same policy"
+        );
+        let restored_rules = json!(["Justification", "MultiFactorAuthentication"]);
+        let restore_write = pilot_writes(&fixture).pop().unwrap();
+        assert_eq!(restore_write["body"]["enabledRules"], restored_rules);
         let responses = pilot_read_responses(&fixture);
         assert_eq!(
-            responses[PILOT_RULES]["value"][0]["rules"][1]["enabledRules"],
-            json!(["MultiFactorAuthentication", "Justification"]),
-            "known rejected attachment must restore MFA"
+            responses[PILOT_RULES]["value"][0]["rules"][1]["enabledRules"], restored_rules,
+            "restoration must preserve the existing Justification rule and restore MFA"
         );
         assert_eq!(
             partial["state"]["pendingRoleRules"]["33333333-3333-4333-8333-333333333333"]
