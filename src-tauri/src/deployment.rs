@@ -1063,7 +1063,26 @@ mod tests {
         let source = root.path().join("fixture-source");
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("azure.yaml"), "name: local-preparation-smoke\n").unwrap();
+        // The inferred deployment contract requires a signed-in azd connection.
+        // This fixture exercises local initialization and needs only the azd executable.
+        std::fs::write(
+            source.join("azd-gui.json"),
+            json!({
+                "schemaVersion": "1.0",
+                "prerequisites": [{
+                    "id": "azd",
+                    "name": "Azure Developer CLI",
+                    "kind": "tool",
+                    "required": true
+                }],
+                "connections": [],
+                "configuration": { "groups": [] }
+            })
+            .to_string(),
+        )
+        .unwrap();
         let inspection = crate::catalog::inspect_local(source.to_str().unwrap()).unwrap();
+        assert_eq!(inspection.manifest_source, "embedded");
         let mut request = myworkid_request();
         request.reviewed_contract_digest = ProjectTemplateSnapshot::new(inspection.entry.clone())
             .unwrap()
@@ -1077,20 +1096,23 @@ mod tests {
             .join("selected-destination")
             .display()
             .to_string();
-        request.tenant = None;
-        request.subscription = None;
-        request.resource_group = None;
+        request.resource_group = Some("rg-local-preparation-smoke".into());
+        let tenant = request.tenant.clone().unwrap();
+        let subscription = request.subscription.clone().unwrap();
         request.environment_values.clear();
         let database = crate::persistence::Database::open(&root.path().join("review.db")).unwrap();
         let project = super::prepare(request, &root.path().join("cache"), &database, None)
             .await
             .unwrap();
-        assert!(std::path::Path::new(&project.path)
-            .join("azure.yaml")
-            .is_file());
-        assert!(std::path::Path::new(&project.path)
-            .join(".azure/dev/.env")
-            .is_file());
+        let destination = std::path::Path::new(&project.path);
+        assert!(destination.join("azure.yaml").is_file());
+        assert!(destination.join(".azure/dev/.env").is_file());
+        let values = crate::azd::environment_get_values(destination, "dev")
+            .await
+            .unwrap();
+        assert_eq!(values["AZURE_TENANT_ID"], tenant);
+        assert_eq!(values["AZURE_SUBSCRIPTION_ID"], subscription);
+        assert_eq!(values["AZURE_RESOURCE_GROUP"], "rg-local-preparation-smoke");
     }
 
     #[tokio::test]
