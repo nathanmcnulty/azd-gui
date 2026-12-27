@@ -304,7 +304,8 @@ pub(crate) async fn check_solution_update(
     else {
         return Ok(SolutionUpdate::SourceUnavailable);
     };
-    let supports_preparation = entry.subdirectory.as_deref().is_none_or(str::is_empty)
+    let supports_preparation = !crate::catalog::is_cli_pilot(&entry)
+        && entry.subdirectory.as_deref().is_none_or(str::is_empty)
         && !matches!(entry.id.as_str(), "pim-pilot" | "pim-application-adoption");
     Ok(discover(repository, &entry.commit, supports_preparation)
         .await

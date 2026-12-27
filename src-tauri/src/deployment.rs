@@ -516,9 +516,16 @@ pub async fn prepare(
         )
         .await?,
     );
-    crate::graph_session::reject_unadapted_execution(&ProjectTemplateSnapshot::new(
-        entry.as_ref().expect("resolved template").clone(),
-    )?)?;
+    let selected_entry = entry.as_ref().expect("resolved template");
+    let cli_pilot =
+        request.source_mode == "catalog" && crate::catalog::is_cli_pilot(selected_entry);
+    if cli_pilot {
+        validate_cli_pilot_target(&request, selected_entry)?;
+    } else {
+        crate::graph_session::reject_unadapted_execution(&ProjectTemplateSnapshot::new(
+            selected_entry.clone(),
+        )?)?;
+    }
     if let Some(manifest) = entry.as_ref().and_then(|entry| entry.manifest.as_ref()) {
         crate::options_provider::reject_fixture_execution(manifest)?;
         crate::acknowledgements::validate_preparation(
@@ -549,15 +556,19 @@ pub async fn prepare(
         .ensure_ready()
         .await?;
     }
-    // Verify external content before creating a destination or recording a project.
+    // Verify reviewed source content before creating a destination or recording a project.
     // Retain this exact checkout through azd init; do not fetch it a second time.
-    let external_checkout = if request.source_mode == "externalCatalog" {
+    let reviewed_checkout = if request.source_mode == "externalCatalog" || cli_pilot {
         let entry = entry.as_ref().expect("resolved template");
         let checkout =
             checkout_pinned_template(cache_root, &entry.repository, &entry.commit, &entry.id)
                 .await?;
         let source = template_path(checkout.path(), entry)?;
-        crate::catalog::validate_external_checkout(entry, &source)?;
+        if cli_pilot {
+            crate::catalog::validate_cli_pilot_checkout(entry, &source)?;
+        } else {
+            crate::catalog::validate_external_checkout(entry, &source)?;
+        }
         Some(checkout)
     } else {
         None
@@ -614,9 +625,9 @@ pub async fn prepare(
     if !existing_project {
         let mut temporary_checkout = None;
         let source = match request.source_mode.as_str() {
-            "externalCatalog" => {
+            "externalCatalog" | "catalog" if reviewed_checkout.is_some() => {
                 template_path(
-                    external_checkout.as_ref().expect("verified external checkout").path(),
+                    reviewed_checkout.as_ref().expect("verified checkout").path(),
                     entry.as_ref().expect("resolved template"),
                 )?
             }
@@ -791,6 +802,53 @@ pub async fn prepare(
     Ok(project)
 }
 
+fn validate_cli_pilot_target(
+    request: &PrepareDeploymentRequest,
+    entry: &CatalogEntry,
+) -> AppResult<()> {
+    let (id_key, location_key) = if entry.id == "pim-notifications-cli" {
+        (
+            "AZD_PIM_SENTINEL_WORKSPACE_RESOURCE_ID",
+            "AZD_PIM_SENTINEL_WORKSPACE_LOCATION",
+        )
+    } else {
+        (
+            "AZD_CA_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID",
+            "AZD_CA_LOG_ANALYTICS_WORKSPACE_LOCATION",
+        )
+    };
+    let value = |key: &str| {
+        request
+            .environment_values
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+    };
+    let id = value(id_key).unwrap_or_default();
+    static WORKSPACE_ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^/subscriptions/([0-9a-f-]{36})/resourceGroups/([a-z0-9._()-]{1,90})",
+            r"/providers/Microsoft\.OperationalInsights/workspaces/[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$"
+        ))
+        .expect("static Log Analytics resource ID pattern")
+    });
+    let correct_target = WORKSPACE_ID.captures(id).is_some_and(|parts| {
+        request
+            .subscription
+            .as_deref()
+            .is_some_and(|expected| expected.eq_ignore_ascii_case(&parts[1]))
+            && request
+                .resource_group
+                .as_deref()
+                .is_some_and(|target| !target.is_empty() && !target.eq_ignore_ascii_case(&parts[2]))
+    });
+    if !correct_target || validate_location(value(location_key).unwrap_or_default()).is_err() {
+        return Err(AppError::Invalid(
+            "Select a workspace and region in the deployment subscription, outside the dedicated deployment resource group.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn ensure_reviewed_contract_digest(
     request: &PrepareDeploymentRequest,
     snapshot: &ProjectTemplateSnapshot,
@@ -936,6 +994,30 @@ mod tests {
         let mut request = myworkid_request();
         request.environment_values = HashMap::from([("MODE".into(), json!("unknown"))]);
         assert!(environment_assignments(&request, Some(&entry)).is_err());
+    }
+
+    #[test]
+    fn cli_pilot_requires_a_same_subscription_workspace_in_another_group() {
+        let subscription = "11111111-1111-1111-1111-111111111111";
+        for (id, prefix) in [
+            ("pim-notifications-cli", "AZD_PIM_SENTINEL_WORKSPACE"),
+            ("risk-based-ca-cli", "AZD_CA_LOG_ANALYTICS_WORKSPACE"),
+        ] {
+            let entry = entry_by_id(id).unwrap();
+            let mut request = myworkid_request();
+            request.subscription = Some(subscription.into());
+            request.resource_group = Some("dedicated".into());
+            request.environment_values = HashMap::from([
+                (format!("{prefix}_RESOURCE_ID"), json!(format!("/subscriptions/{subscription}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-logs"))),
+                (format!("{prefix}_LOCATION"), json!("eastus")),
+            ]);
+            assert!(super::validate_cli_pilot_target(&request, &entry).is_ok());
+            request.resource_group = Some("FOUNDATION".into());
+            assert!(super::validate_cli_pilot_target(&request, &entry).is_err());
+            request.resource_group = Some("dedicated".into());
+            request.subscription = Some("22222222-2222-2222-2222-222222222222".into());
+            assert!(super::validate_cli_pilot_target(&request, &entry).is_err());
+        }
     }
 
     #[test]

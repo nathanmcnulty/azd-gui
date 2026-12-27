@@ -105,7 +105,9 @@ describe("catalog contracts", () => {
     "catalog/manifests/myworkid.json",
     "catalog/manifests/deployment-check.json",
     "catalog/manifests/maester-automation.json",
-    "catalog/manifests/entra-health-monitoring.json"
+    "catalog/manifests/entra-health-monitoring.json",
+    "catalog/manifests/pim-notifications-cli.json",
+    "catalog/manifests/risk-based-ca-cli.json"
   ])("validates %s", (path) => {
     expect(validateManifest(json(path)), JSON.stringify(validateManifest.errors, null, 2)).toBe(true);
   });

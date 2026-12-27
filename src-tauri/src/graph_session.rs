@@ -35,6 +35,9 @@ fn invalid(message: &str) -> AppError {
 pub fn reject_unadapted_execution(
     contract: &crate::models::ProjectTemplateSnapshot,
 ) -> AppResult<()> {
+    if crate::catalog::is_cli_pilot(&contract.entry) {
+        return Err(invalid("Open the prepared project in your own terminal and run the reviewed azd command. Graph consent and deployment approvals belong to the standard CLI flow."));
+    }
     if contract.entry.manifest.as_ref().is_some_and(|manifest| {
         manifest
             .connections

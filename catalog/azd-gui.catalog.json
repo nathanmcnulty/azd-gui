@@ -82,6 +82,46 @@
         "linux"
       ],
       "manifest": "manifests/pim-application-adoption.json"
+    },
+    {
+      "id": "pim-notifications-cli",
+      "title": "PIM notifications (CLI-assisted)",
+      "summary": "Prepare a local project that uses an existing Log Analytics workspace.",
+      "description": "Prepare selected-role PIM notification settings. Admins run the standard PIM CLI flow and review any enforcement in their terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-pim",
+      "commit": "bca87126a4088cfd14f09b101df7c959f8d2b768",
+      "tags": [
+        "Entra",
+        "Log Analytics",
+        "CLI-assisted"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/pim-notifications-cli.json",
+      "manifestSha256": "44f1a956ed1e5dda1dc2d5bf64cb1341ee2f43e8c90bc3df3dbc20cda4da0fe6"
+    },
+    {
+      "id": "risk-based-ca-cli",
+      "title": "Risk-Based Conditional Access (CLI-assisted)",
+      "summary": "Prepare a local project that uses an existing Log Analytics workspace.",
+      "description": "Prepare report-only Conditional Access and Log Analytics notifications. Admins run the standard Risk-Based CA CLI flow in their terminal.",
+      "repository": "https://github.com/nathanmcnulty/azd-risk-based-ca",
+      "commit": "bf46b504b75d5a18d92d30adb01993bc5935b3c0",
+      "tags": [
+        "Entra",
+        "Log Analytics",
+        "CLI-assisted"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/risk-based-ca-cli.json",
+      "manifestSha256": "0a7b78f64765800d67a7040c16e4af18bf84dd1be38bbfb3dc3b4684954ee082"
     }
   ]
 }

@@ -1,3 +1,4 @@
+import { isCliPilot } from "./cli-pilot";
 import type { AcknowledgementProviderViews } from "./types";
 import type {
   AcknowledgementProof,
@@ -167,19 +168,23 @@ export function calculateWizardPlan(
 
   pages.push(...targetPages);
 
+  const manualCli = isCliPilot(entry);
   pages.push(
     standardPage("review", "review", "Review deployment", "Confirm values and approve pinned template code execution."),
     standardPage("preflight", "preflight",
-      manifest?.requiresInteractiveTerminal ? "Prepare for terminal" : "Run checks and preview",
-      manifest?.requiresInteractiveTerminal
-        ? "Check access and prepare the project for interactive deployment."
-        : "Validate access and run the template's infrastructure preview."),
-    standardPage("deploy", "deploy",
+      manualCli ? "Prepare for CLI" : manifest?.requiresInteractiveTerminal ? "Prepare for terminal" : "Run checks and preview",
+      manualCli ? "Save the project and review the standard CLI instructions."
+        : manifest?.requiresInteractiveTerminal
+          ? "Check access and prepare the project for interactive deployment."
+          : "Validate access and run the template's infrastructure preview.")
+  );
+  if (!manualCli) {
+    pages.push(standardPage("deploy", "deploy",
       manifest?.requiresInteractiveTerminal ? "Continue in terminal" : "Deploy",
       manifest?.requiresInteractiveTerminal
         ? "Complete deployment in the external terminal and refresh project state."
-        : "Run azd up and follow live progress.")
-  );
+        : "Run azd up and follow live progress."));
+  }
 
   return {
     templateId: entry.id,

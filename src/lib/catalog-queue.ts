@@ -73,3 +73,19 @@ export function syncSharedWorkspace(
   }
   return { values: next, applied: [...retained, ...added] };
 }
+
+export function cliPilotWorkspaceError(values: WizardValues): string {
+  const id = String(values.workspaceId ?? "").trim();
+  const subscription = workspaceSubscription(id);
+  if (!subscription || subscription !== String(values.subscriptionId ?? "").toLowerCase()) {
+    return "Enter the full workspace resource ID in the selected subscription.";
+  }
+  if (!/^[a-z0-9]{1,64}$/i.test(String(values.workspaceLocation ?? ""))) {
+    return "Enter the existing workspace region code.";
+  }
+  const group = String(values.resourceGroup ?? "").trim();
+  if (!group || group.toLowerCase() === id.split("/")[4]?.toLowerCase()) {
+    return "Choose a dedicated deployment resource group outside the workspace resource group.";
+  }
+  return "";
+}

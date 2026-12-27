@@ -112,6 +112,12 @@ Inference never creates executable commands. Manifests can declare that a pinned
 
 Local and remote `azure.yaml` inspection share a bounded YAML parser. Inspection preserves string/boolean distinctions, follows bounded aliases, and traverses hooks at the root, service and infrastructure-layer levels. Duplicate or non-string mapping keys, unsupported tags, multiple documents and inputs exceeding size, nesting or expansion limits fail inspection. Merge keys retain their previous behavior as ordinary nested values. External file includes and property interpolation are disabled, so azd substitutions remain literal text during review.
 
+### Shared-workspace CLI pilots
+
+Queue **PIM notifications (CLI-assisted)** and **Risk-Based Conditional Access (CLI-assisted)** in the catalog, then select one existing Log Analytics workspace. Prepare each project into a separate local folder and select a dedicated resource group for each. Keep the shared workspace in an independently managed group. The app saves the reviewed workspace ID and region and presents the CLI handoff in each saved project. Run the standard Azure Developer CLI commands from your own terminal, using the template's normal Graph sign-in and approval prompts. The selected-role PIM planner and application adoption retain their own catalog entries.
+
+The two CLI-assisted entries pin both the source commit and the SHA-256 of its upstream `azd-gui.json`. Their bundled manifests describe local preparation. When updating an entry, review the source's environment variables, lifecycle hooks and CLI instructions together with the local preparation fields. Recheck local initialization and workspace value readback against the new pin before shipping.
+
 ## Security model
 
 - The Svelte renderer has no shell capability.

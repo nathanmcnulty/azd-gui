@@ -1,3 +1,4 @@
+import { cliPilotKind } from "../cli-pilot";
 import {
   getOperationHistory,
   getProjectState,
@@ -28,7 +29,7 @@ export async function loadProjectWorkspace(project: ProjectSummary): Promise<Pro
     project.templateId === 'pim-pilot' ? Promise.resolve([]) : listProjectEnvironments(project.path),
     getProjectTemplate(project.path)
   ]);
-  if (project.templateId === 'pim-pilot' || templateResult.status === 'fulfilled' && templateResult.value?.entry.repository.replace(/\.git$|\/$/g, '') === 'https://github.com/nathanmcnulty/azd-pim') {
+  if (project.templateId === 'pim-pilot' || !cliPilotKind(project.templateId) && templateResult.status === 'fulfilled' && templateResult.value?.entry.repository.replace(/\.git$|\/$/g, '') === 'https://github.com/nathanmcnulty/azd-pim') {
     return { template: templateResult.status === 'fulfilled' ? templateResult.value : null, state: null, environments: [], history: [], currentEnvironment: project.environment, failedSources: 0 };
   }
   const passiveOverview = project.templateId === 'deployment-check' || templateResult.status === 'fulfilled' && templateResult.value?.entry.repository === 'https://github.com/nathanmcnulty/azd-reference' && templateResult.value.entry.commit === 'abc6e896620990e68360a63dd14efda66a3f75cd' && templateResult.value.entry.subdirectory === 'examples/deployment-check';

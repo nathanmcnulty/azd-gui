@@ -20,7 +20,9 @@
   import ProjectComponentProvenance from "./components/ProjectComponentProvenance.svelte";
   import ProjectSolutionUpdate, { type ReleaseTemplate } from "./components/ProjectSolutionUpdate.svelte";
   import SharedWorkspacePicker from "./components/SharedWorkspacePicker.svelte";
-  import { catalogPin, syncSharedWorkspace, workspaceInputErrors, type SharedWorkspace, type WorkspaceFields } from "./lib/catalog-queue";
+  import { cliPilotKind, isCliPilot } from "./lib/cli-pilot";
+  import CliPilotHandoff from "./components/CliPilotHandoff.svelte";
+  import { catalogPin, cliPilotWorkspaceError, syncSharedWorkspace, workspaceInputErrors, type SharedWorkspace, type WorkspaceFields } from "./lib/catalog-queue";
   import CatalogComponentPins from "./components/CatalogComponentPins.svelte";
   import StatusPill from "./components/StatusPill.svelte";
   import VisibleProfiles from "./components/VisibleProfiles.svelte";
@@ -1422,7 +1424,8 @@
   }
 
   async function prepareAndOpenInteractiveTerminal() {
-    if (!selectedEntry || activeOperationId || interactivePreparing) return;
+    if (!selectedEntry || activeOperationId || interactivePreparing || permissionChecksRunning) return;
+    const manualPilot = isCliPilot(selectedEntry);
     if (regionalRetryBlocked) {
       addSystemLog("Choose a different subscription or region and rerun readiness before preparing a new terminal handoff. The failed target will not be replayed.", "warning");
       return;
@@ -1473,14 +1476,28 @@
       outputOpen = true;
       return;
     }
+    if (manualPilot) {
+      const issue = cliPilotWorkspaceError(wizardValues);
+      if (issue) {
+        addSystemLog(issue, "error");
+        outputOpen = true;
+        return;
+      }
+    }
     if (!(await runRegisteredPermissionChecks())) return;
+    if (session !== wizardSession || generation !== wizardEditGeneration || !hookExecutionAccepted) return;
     interactivePreparing = true;
     outputOpen = true;
-    addSystemLog("Preparing the approved project before opening an interactive terminal.", "info");
+    addSystemLog(manualPilot ? "Preparing the local project for the standard CLI." : "Preparing the approved project before opening an interactive terminal.", "info");
     try {
       const projectPath = await materializeProject();
       if (session !== wizardSession || generation !== wizardEditGeneration) return;
-      await launchExternalTerminal(projectPath, environment);
+      if (manualPilot) {
+        preflightRan = true;
+        addSystemLog("Local project prepared. Deployment status is unverified.", "success");
+      } else {
+        await launchExternalTerminal(projectPath, environment);
+      }
     } catch (error) {
       if (session === wizardSession) invalidateAcknowledgements();
       addSystemLog(`Could not prepare the interactive project: ${String(error)}`, "error");
@@ -2124,7 +2141,7 @@
   }
 
   function launchSelectedProjectTerminal() {
-    if (activeOperationId) return;
+    if (activeOperationId || cliPilotKind(selectedProject?.templateId)) return;
     if (!canLeaveProjectEdits()) return;
     if (selectedProject) void launchExternalTerminal(selectedProject.path, selectedProject.environment);
   }
@@ -2166,7 +2183,7 @@
   }
 
   function isPimProject(project: ProjectSummary, template: ProjectTemplateSnapshot | null = null) {
-    if (project.templateId === "pim-application-adoption" || template?.entry.manifest?.applicationOwnership?.enabledBy) return false;
+    if (cliPilotKind(project.templateId) || project.templateId === "pim-application-adoption" || template?.entry.manifest?.applicationOwnership?.enabledBy) return false;
     return project.templateId === "pim-pilot" ||
       template?.entry.repository.replace(/\.git$|\/$/g, "") === "https://github.com/nathanmcnulty/azd-pim";
   }
@@ -2878,6 +2895,7 @@
         : !wizardValues.tenantId ? "Choose an Azure tenant to continue."
         : !wizardValues.subscriptionId ? "Choose an Azure subscription to continue."
         : !wizardValues.location ? "Choose an Azure region to continue."
+        : isCliPilot(selectedEntry) && !wizardValues.resourceGroup ? "Enter a dedicated deployment resource group."
         : !requiredConnectionsMatchTarget ? connectionBlockingGuidance(requiredConnections, connectionTarget) : "";
     } else if (page.kind === "overview") {
       return !selectedPlatformSupported ? "This template does not support the current operating system. Choose a compatible template."
@@ -2888,8 +2906,9 @@
       return requiredTenantMismatch ? "Reconnect the required accounts to the same Azure tenant."
         : !requiredConnectionsReady ? connectionBlockingGuidance(requiredConnections) : "";
     } else if (page.kind === "configuration") {
-      return page.blockingIssues[0] ?? "";
+      return page.blockingIssues[0] ?? (isCliPilot(selectedEntry) ? cliPilotWorkspaceError(wizardValues) : "");
     } else if (page.kind === "preflight") {
+      if (isCliPilot(selectedEntry)) return "Prepare the local project and follow the CLI handoff.";
       return preflightRan ? "" : requiresInteractiveTerminal
         ? "Use Prepare and open terminal to complete this template's interactive deployment."
         : "Run checks and preview successfully before continuing.";
@@ -3332,8 +3351,8 @@
               </label>
               <label class="field">
                 <span>Resource group</span>
-                <input list="azure-resource-groups" value={String(wizardValues.resourceGroup ?? "")} oninput={(e) => setWizardValue("resourceGroup", e.currentTarget.value)} placeholder="Created from environment name" />
-                <small>Choose an existing group or enter a new name.</small>
+                <input list="azure-resource-groups" value={String(wizardValues.resourceGroup ?? "")} oninput={(e) => setWizardValue("resourceGroup", e.currentTarget.value)} placeholder={isCliPilot(selectedEntry) ? "Dedicated deployment group" : "Created from environment name"} />
+                <small>{isCliPilot(selectedEntry) ? "Use a separate group for each pilot. Keep the shared workspace in its own group." : "Choose an existing group or enter a new name."}</small>
               </label>
             </div>
             {#if regionalFailureReport}
@@ -3402,16 +3421,16 @@
               <div class="preflight-ring">
                 {#if preflightRan}<Icon name="check" size={34} />{:else}<Icon name="cloud" size={34} />{/if}
               </div>
-              <h2>{selectedEntry.id === "pim-application-adoption" ? "Prepare application review" : requiresInteractiveTerminal ? "Prepare for interactive terminal" : preflightRan ? "Preview completed" : "Run checks and template preview"}</h2>
-              <p>{selectedEntry.id === "pim-application-adoption" ? "Prepare the local review project, then enable review in its saved environment." : requiresInteractiveTerminal ? "Permission checks remain read-only. Prepare the approved project, then finish its prompts in an external terminal." : preflightRan ? "Manifest, tools, connections, environment inputs, and infrastructure preview completed. Review Output for hook-driven changes." : "Permission checks are read-only. Project initialization and azd preview can execute pinned template hooks that modify local or cloud state."}</p>
+              <h2>{selectedEntry.id === "pim-application-adoption" ? "Prepare application review" : isCliPilot(selectedEntry) ? "Prepare for standard CLI" : requiresInteractiveTerminal ? "Prepare for interactive terminal" : preflightRan ? "Preview completed" : "Run checks and template preview"}</h2>
+              <p>{selectedEntry.id === "pim-application-adoption" ? "Prepare the local review project, then enable review in its saved environment." : isCliPilot(selectedEntry) ? "Save the reviewed project and workspace settings locally. Run the standard CLI yourself after reviewing the handoff." : requiresInteractiveTerminal ? "Permission checks remain read-only. Prepare the approved project, then finish its prompts in an external terminal." : preflightRan ? "Manifest, tools, connections, environment inputs, and infrastructure preview completed. Review Output for hook-driven changes." : "Permission checks are read-only. Project initialization and azd preview can execute pinned template hooks that modify local or cloud state."}</p>
               {#if requiresInteractiveTerminal}
-                <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0 || terminalOpening || interactivePreparing || Boolean(activeOperationId) || regionalRetryBlocked} onclick={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
+                <button class="primary large" disabled={wizardAcknowledgementIssues.length > 0 || terminalOpening || interactivePreparing || permissionChecksRunning || Boolean(activeOperationId) || regionalRetryBlocked} onclick={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={16} /> {interactivePreparing ? "Preparing…" : isCliPilot(selectedEntry) ? "Prepare project for CLI" : "Prepare and open terminal"}</button>
               {:else}
                 <button class="primary large" onclick={runPreflight} disabled={wizardAcknowledgementIssues.length > 0 || preflightStarting || operationState === "running" || Boolean(activeOperationId)}><Icon name="play" size={16} /> {permissionChecksRunning ? "Checking access…" : selectedEntry.id === "pim-application-adoption" ? "Prepare and open review" : preflightRan ? "Run again" : "Run checks and preview"}</button>
               {/if}
             </div>
             <div class="check-grid">
-              {#each (requiresInteractiveTerminal ? ["Pinned source revision", "Platform compatibility", "Required tools", "Account alignment", "Environment inputs", "Registered permissions", "Interactive terminal handoff"] : ["Pinned source revision", "Platform compatibility", "Required tools", "Account alignment", "Environment inputs", "Registered permissions", "Infrastructure preview"]) as check}
+              {#each (requiresInteractiveTerminal ? ["Pinned source revision", "Platform compatibility", "Required tools", "Account alignment", "Environment inputs", "Registered permissions", isCliPilot(selectedEntry) ? "Local CLI handoff" : "Interactive terminal handoff"] : ["Pinned source revision", "Platform compatibility", "Required tools", "Account alignment", "Environment inputs", "Registered permissions", "Infrastructure preview"]) as check}
                 <div class={["check-item", { complete: preflightRan }]}><Icon name={preflightRan ? "check" : "chevron"} size={15} /><span>{check}</span></div>
               {/each}
             </div>
@@ -3497,9 +3516,13 @@
               <Icon name="warning" size={18} />
               <div>
                 <strong>{requiresInteractiveTerminal ? "Interactive template code can run" : "Pinned template code can run"}</strong>
-                <p>Project initialization, preview, and deployment can execute template hooks. Hooks may change local files, Azure resources, or directory objects. A hook that requests input may require the external terminal.</p>
+                {#if isCliPilot(selectedEntry)}
+                  <p>Preparation saves the pinned project and azd settings locally. Running azd in your terminal will execute the deployment hooks and can change Azure or Entra.</p>
+                {:else}
+                  <p>Project initialization, preview, and deployment can execute template hooks. Hooks may change local files, Azure resources, or directory objects. A hook that requests input may require the external terminal.</p>
+                {/if}
               </div>
-              {#if requiresInteractiveTerminal}
+              {#if requiresInteractiveTerminal && !isCliPilot(selectedEntry)}
                 <button class="secondary" disabled={terminalOpening || interactivePreparing || regionalRetryBlocked} onclick={prepareAndOpenInteractiveTerminal}><Icon name="terminal" size={14} /> {interactivePreparing ? "Preparing…" : "Prepare and open terminal"}</button>
               {/if}
             </div>
@@ -3555,10 +3578,21 @@
           {/if}
         </div>
 
+        {#if selectedEntry && isCliPilot(selectedEntry) && projectPrepared && preflightRan}
+          <CliPilotHandoff templateId={selectedEntry.id} directory={String(wizardValues.projectPath)} environment={String(wizardValues.environmentName)} onCopy={copyText} />
+          <button class="secondary" onclick={() => {
+            const project = data.projects.find((item) => item.path === wizardValues.projectPath);
+            if (project) void openProjectWorkspace(project);
+          }}>Open saved project</button>
+        {/if}
         {#if queuedPin}
           <div class="section-toolbar">
             <button class="secondary" disabled={queueBusy} onclick={() => returnToQueue(false)}>Return to catalog queue</button>
-            <button class="secondary" disabled={queueBusy} onclick={() => returnToQueue(true)}>Mark template done and return</button>
+            {#if isCliPilot(selectedEntry)}
+              <button class="secondary" disabled={queueBusy || !projectPrepared || !preflightRan} onclick={() => returnToQueue(true)}>Mark project prepared and return</button>
+            {:else}
+              <button class="secondary" disabled={queueBusy} onclick={() => returnToQueue(true)}>Mark template done and return</button>
+            {/if}
           </div>
         {/if}
         <footer class="wizard-footer">
@@ -3713,14 +3747,16 @@
                 <p>{selectedProject.path}</p>
               </div>
               <div class="project-actions">
-                <button class="secondary" disabled={terminalOpening || Boolean(activeOperationId)} onclick={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Terminal</button>
+                {#if !cliPilotKind(selectedProject.templateId)}
+                  <button class="secondary" disabled={terminalOpening || Boolean(activeOperationId)} onclick={launchSelectedProjectTerminal}><Icon name="terminal" size={15} /> Terminal</button>
+                  <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || Boolean(selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} onclick={() => runProjectAction("down")}>Down</button>
+                {/if}
                 <button class="secondary" onclick={() => runProjectAction("refresh")}><Icon name="refresh" size={15} /> Refresh</button>
-                <button class="danger" disabled={!projectContractReady || projectRequiresInteractiveTerminal || Boolean(selectedProjectTemplate?.entry.manifest?.applicationOwnership?.enabledBy) || !projectExecutionAccepted || !projectEnvironmentReady || Boolean(activeOperationId)} title={!projectContractReady ? "Review and restore the saved template contract first; use Terminal for independent cleanup." : projectRequiresInteractiveTerminal ? "Run azd down in the project terminal" : !projectExecutionAccepted ? "Approve template code execution below first" : undefined} onclick={() => runProjectAction("down")}>Down</button>
               </div>
             </div>
           </div>
           {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
-            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={prepareRelease} prepareDisabled={queueBusy} />
+            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} prepareDisabled={queueBusy} />
           {/key}
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">
@@ -3818,7 +3854,9 @@
                   {/if}
                 </section>
               {/if}
-              {#if projectRequiresInteractiveTerminal}
+              {#if cliPilotKind(selectedProject.templateId)}
+                <CliPilotHandoff templateId={selectedProject.templateId!} directory={selectedProject.path} environment={selectedProject.environment ?? ""} onCopy={copyText} />
+              {:else if projectRequiresInteractiveTerminal}
                 <section class="workspace-panel full project-preflight" aria-label="Interactive deployment">
                   <div class="section-toolbar"><div><h2>Continue in a terminal</h2><p>This template requires interactive prompts. Preview, deploy, and remove resources from the external terminal.</p></div><StatusPill tone="warning" label="Interactive template" /></div>
                   <p>The terminal opens in this project with a command for the selected environment. Opening it does not run a deployment. Review the template's instructions before running azd.</p>

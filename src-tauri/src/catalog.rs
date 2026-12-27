@@ -282,6 +282,12 @@ fn require_manifest_digest(bytes: &[u8], expected_digest: &str) -> AppResult<()>
 fn manifest_json(path: &str) -> AppResult<&'static str> {
     match path.replace('\\', "/").as_str() {
         "manifests/pim-pilot.json" => Ok(PIM_PILOT_MANIFEST),
+        "manifests/pim-notifications-cli.json" => Ok(include_str!(
+            "../../catalog/manifests/pim-notifications-cli.json"
+        )),
+        "manifests/risk-based-ca-cli.json" => Ok(include_str!(
+            "../../catalog/manifests/risk-based-ca-cli.json"
+        )),
         "manifests/pim-application-adoption.json" => Ok(include_str!(
             "../../catalog/manifests/pim-application-adoption.json"
         )),
@@ -366,7 +372,11 @@ pub fn bundled_catalog() -> AppResult<Catalog> {
             tags: entry.tags,
             platforms: entry.platforms,
             manifest,
-            manifest_sha256: None,
+            manifest_sha256: entry
+                .manifest_sha256
+                .as_deref()
+                .map(|digest| normalized_sha256(digest, "Pinned source manifest digest"))
+                .transpose()?,
             source: Some("bundled".into()),
             trusted: true,
         });
@@ -521,6 +531,52 @@ pub(crate) fn normalize_catalog_url(input: &str) -> AppResult<Url> {
     }
     reject_private_url_components(&url, "Catalog URL")?;
     Ok(url)
+}
+
+pub(crate) fn is_cli_pilot(entry: &CatalogEntry) -> bool {
+    entry.trusted
+        && entry.source.as_deref() == Some("bundled")
+        && matches!(
+            entry.id.as_str(),
+            "pim-notifications-cli" | "risk-based-ca-cli"
+        )
+}
+
+pub(crate) fn validate_cli_pilot_checkout(entry: &CatalogEntry, source: &Path) -> AppResult<()> {
+    let digest = entry.manifest_sha256.as_deref().ok_or_else(|| {
+        AppError::Invalid("The CLI pilot needs a pinned source manifest digest.".into())
+    })?;
+    let text = read_bounded_local_text(
+        &source.join("azd-gui.json"),
+        TEMPLATE_MANIFEST_LIMIT,
+        "azd-gui.json",
+    )?;
+    require_manifest_digest(text.as_bytes(), digest).map_err(|_| {
+        AppError::Invalid("The CLI pilot source manifest differs from its reviewed pin.".into())
+    })?;
+    let yaml = crate::inspection_yaml::parse(&read_bounded_local_text(
+        &source.join("azure.yaml"),
+        AZURE_YAML_LIMIT,
+        "azure.yaml",
+    )?)?;
+    let hooks = yaml
+        .get("hooks")
+        .and_then(crate::inspection_yaml::Value::as_mapping);
+    if yaml.get("services").is_some()
+        || yaml
+            .get("infra")
+            .is_some_and(|infra| infra.get("hooks").is_some() || infra.get("layers").is_some())
+        || !hooks.is_some_and(|hooks| {
+            hooks
+                .keys()
+                .all(|hook| matches!(hook.as_str(), "preprovision" | "postprovision" | "predown"))
+        })
+    {
+        return Err(AppError::Invalid(
+            "The CLI pilot must allow initialization without running template hooks.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The caller supplies a verified pinned checkout, scoped to the template subdirectory.
@@ -1023,7 +1079,28 @@ mod tests {
         assert!(!catalog.entries.is_empty());
         assert!(catalog.entries.iter().all(|entry| entry.trusted
             && entry.commit.len() == 40
-            && entry.manifest_sha256.is_none()));
+            && entry.manifest_sha256.is_some() == super::is_cli_pilot(&entry)));
+    }
+
+    #[test]
+    fn cli_pilots_pin_source_and_refuse_initialization_hooks() {
+        for id in ["pim-notifications-cli", "risk-based-ca-cli"] {
+            let mut entry = super::entry_by_id(id).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let manifest = b"{}";
+            entry.manifest_sha256 = Some(hex::encode(Sha256::digest(manifest)));
+            std::fs::write(root.path().join("azd-gui.json"), manifest).unwrap();
+            let yaml = root.path().join("azure.yaml");
+            std::fs::write(&yaml, "name: pilot\nhooks:\n  preprovision: {}\n").unwrap();
+            assert!(super::validate_cli_pilot_checkout(&entry, root.path()).is_ok());
+            let snapshot = crate::models::ProjectTemplateSnapshot::new(entry.clone()).unwrap();
+            assert!(crate::graph_session::reject_unadapted_execution(&snapshot).is_err());
+            std::fs::write(&yaml, "name: pilot\nhooks:\n  postinit: {}\n").unwrap();
+            assert!(super::validate_cli_pilot_checkout(&entry, root.path()).is_err());
+            std::fs::write(&yaml, "name: pilot\nhooks:\n  preprovision: {}\n").unwrap();
+            std::fs::write(root.path().join("azd-gui.json"), b"{ }").unwrap();
+            assert!(super::validate_cli_pilot_checkout(&entry, root.path()).is_err());
+        }
     }
 
     #[test]

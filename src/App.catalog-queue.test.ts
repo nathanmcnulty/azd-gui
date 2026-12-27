@@ -1,9 +1,10 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "./App.svelte";
+import * as bridge from "./lib/bridge";
 
-afterEach(() => { cleanup(); clearMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); clearMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); });
 
 it("opens pinned catalog choices one at a time, pauses, then routes PIM to its planner", async () => {
   render(App);
@@ -81,4 +82,108 @@ it("lists workspaces only on request and preserves manual input after a denied l
   expect(location).toHaveValue("");
   await fireEvent.input(location, { target: { value: "eastus" } });
   expect(location).toHaveValue("eastus");
+});
+
+it("prepares both shared-workspace pilots from the queue and keeps deployment in the admin CLI", async () => {
+  const checkTools = bridge.checkRequirementPrerequisites;
+  vi.spyOn(bridge, "checkRequirementPrerequisites").mockImplementation(async (...args) =>
+    (await checkTools(...args)).map((tool) => tool.id === "microsoft-graph-authentication"
+      ? { ...tool, installedVersion: "2.42.0", state: "ready" }
+      : tool));
+  const listEnvironments = bridge.listProjectEnvironments;
+  vi.spyOn(bridge, "listProjectEnvironments").mockImplementation((path) => {
+    const name = /(?:pim|risk)-lab$/.exec(path)?.[0];
+    return name ? Promise.resolve([{ name, dotEnvPath: "", hasLocal: true, hasRemote: false, isDefault: true }]) : listEnvironments(path);
+  });
+  const prepare = vi.spyOn(bridge, "prepareDeployment");
+  const run = vi.spyOn(bridge, "startAzdOperation");
+  const open = vi.spyOn(bridge, "openExternalTerminal");
+  const signIn = vi.spyOn(bridge, "requestGraphSession");
+  const workspace = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-monitor";
+
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue PIM notifications (CLI-assisted)" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Risk-Based Conditional Access (CLI-assisted)" }));
+  const queue = () => within(screen.getByRole("region", { name: "Catalog queue" }));
+  await fireEvent.input(queue().getByLabelText("Shared Log Analytics workspace resource ID"), { target: { value: workspace } });
+  await fireEvent.input(queue().getByLabelText("Shared workspace location"), { target: { value: "eastus" } });
+
+  for (const pilot of [
+    { id: "pim-notifications-cli", env: "pim-lab", prefix: "AZD_PIM_SENTINEL_WORKSPACE" },
+    { id: "risk-based-ca-cli", env: "risk-lab", prefix: "AZD_CA_LOG_ANALYTICS_WORKSPACE" }
+  ]) {
+    await fireEvent.click(queue().getByRole("button", { name: "Configure next template" }));
+    const directory = `C:\\Deployments\\${pilot.env}`;
+    await fireEvent.input(await screen.findByLabelText(/new project destination/i), { target: { value: directory } });
+
+    for (let step = 0; step < 10 && !screen.queryByRole("heading", { name: "Review deployment" }); step++) {
+      const group = screen.queryByPlaceholderText("Dedicated deployment group");
+      if (group) {
+        await fireEvent.input(group, { target: { value: "foundation" } });
+        await fireEvent.input(screen.getByLabelText(/environment name/i), { target: { value: pilot.env } });
+      }
+      const emergencyGroup = screen.queryByLabelText(/emergency-access group object id/i);
+      if (emergencyGroup) {
+        await fireEvent.input(emergencyGroup, { target: { value: "33333333-3333-3333-3333-333333333333" } });
+      }
+      const workspaceField = screen.queryByLabelText(/existing log analytics workspace resource id/i);
+      if (workspaceField) {
+        expect(workspaceField).toHaveValue(workspace);
+        expect(screen.getByLabelText(/workspace location/i)).toHaveValue("eastus");
+        expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+        expect(document.querySelector("#wizard-next-guidance")).toHaveTextContent(/outside the workspace resource group/i);
+        await fireEvent.click(screen.getByRole("button", { name: /^\d+\. Configure environment$/ }));
+        await fireEvent.input(screen.getByPlaceholderText("Dedicated deployment group"), { target: { value: `${pilot.env}-rg` } });
+        await fireEvent.click(screen.getByRole("button", { name: /^\d+\. Pilot configuration$/ }));
+      }
+      const next = screen.getByRole("button", { name: "Continue" });
+      await waitFor(() => expect(next, document.querySelector("#wizard-next-guidance")?.textContent ?? "").toBeEnabled());
+      await fireEvent.click(next);
+    }
+
+    expect(screen.getByRole("heading", { name: "Review deployment" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Mark project prepared and return" })).toBeDisabled();
+    await fireEvent.click(screen.getByRole("checkbox", { name: /approve pinned template code execution/i }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Prepare project for CLI" }));
+
+    const instructions = within(await screen.findByRole("region", { name: "CLI pilot handoff" }));
+    expect(instructions.getByText(directory)).toBeVisible();
+    expect(instructions.getByText(`azd up --environment "${pilot.env}"`)).toBeVisible();
+    expect(instructions.getByText(`azd down --environment "${pilot.env}"`)).toBeVisible();
+    expect(instructions.getByText("scripts/Update-Solution.ps1")).toBeVisible();
+    expect(instructions.getByText(/keep the shared workspace and the other pilot's resource group/i)).toBeVisible();
+    expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({
+      templateId: pilot.id, destination: directory, environment: pilot.env, resourceGroup: `${pilot.env}-rg`,
+      environmentValues: expect.objectContaining({
+        [`${pilot.prefix}_RESOURCE_ID`]: workspace, [`${pilot.prefix}_LOCATION`]: "eastus",
+        ...(pilot.id === "pim-notifications-cli"
+          ? { AZD_PIM_MODE: "plan" }
+          : { AZD_CA_POLICY_STATE: "reportOnly", AZD_CA_NOTIFICATION_MODE: "logAnalytics" })
+      })
+    }));
+
+    if (pilot.id === "pim-notifications-cli") {
+      await fireEvent.click(screen.getByRole("button", { name: "Mark project prepared and return" }));
+      expect(queue().getAllByRole("listitem")).toHaveLength(1);
+    } else {
+      await fireEvent.click(screen.getByRole("button", { name: "Open saved project" }));
+      expect(await screen.findByRole("heading", { name: pilot.id })).toBeVisible();
+      const savedInstructions = within(await screen.findByRole("region", { name: "CLI pilot handoff" }));
+      expect(savedInstructions.getByText(`azd up --environment "${pilot.env}"`)).toBeVisible();
+      expect(savedInstructions.getByRole("heading", { name: "Remove" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Down" })).not.toBeInTheDocument();
+    }
+  }
+  await fireEvent.click(screen.getByRole("button", { name: /All projects/i }));
+  await fireEvent.click(screen.getByRole("button", { name: /pim-notifications-cli/i }));
+  const savedPim = within(await screen.findByRole("region", { name: "CLI pilot handoff" }));
+  expect(savedPim.getByText('azd up --environment "pim-lab"')).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Selected-role PIM pilot" })).not.toBeInTheDocument();
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(run).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+  expect(signIn).not.toHaveBeenCalled();
 });

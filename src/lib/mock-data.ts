@@ -19,7 +19,12 @@ import deploymentCheckManifest from "../../catalog/manifests/deployment-check.js
 import pimApplicationAdoptionManifest from "../../catalog/manifests/pim-application-adoption.json";
 import pimPilotManifest from "../../catalog/manifests/pim-pilot.json";
 
+import pimNotificationsManifest from "../../catalog/manifests/pim-notifications-cli.json";
+import riskBasedCaManifest from "../../catalog/manifests/risk-based-ca-cli.json";
+
 const bundledManifests = {
+  "manifests/pim-notifications-cli.json": pimNotificationsManifest,
+  "manifests/risk-based-ca-cli.json": riskBasedCaManifest,
   "manifests/pim-pilot.json": pimPilotManifest,
   "manifests/pim-application-adoption.json": pimApplicationAdoptionManifest,
   "manifests/myworkid.json": myworkidManifest,
