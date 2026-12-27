@@ -2,8 +2,8 @@
 use super::{discover, repository_path, PilotUpgrade, SolutionUpdate};
 use crate::{
     catalog::{
-        entry_by_id, is_cli_pilot, pinned_git_options, standalone_template_name,
-        standalone_release_manifest, validate_cli_pilot_checkout, validate_standalone_cli_checkout,
+        entry_by_id, is_cli_pilot, pinned_git_options, standalone_release_manifest,
+        standalone_template_name, validate_cli_pilot_checkout, validate_standalone_cli_checkout,
     },
     command_runner::{capture, git_command, CommandSpec, Executable},
     error::{AppError, AppResult},
@@ -276,9 +276,14 @@ fn target_contract(
         // bundled GUI form remains an advisory contract for the terminal flow.
         if let Some(manifest) = standalone_release_manifest(checkout)? {
             if !manifest.requires_interactive_terminal
-                && source.manifest.as_ref().is_some_and(|current| current.requires_interactive_terminal)
+                && source
+                    .manifest
+                    .as_ref()
+                    .is_some_and(|current| current.requires_interactive_terminal)
             {
-                return Err(invalid("The target release changes the reviewed terminal handoff."));
+                return Err(invalid(
+                    "The target release changes the reviewed terminal handoff.",
+                ));
             }
             source.manifest = Some(manifest);
             source.manifest_sha256 = Some(hex::encode(Sha256::digest(std::fs::read(
@@ -527,14 +532,25 @@ impl Prepared {
         let state_changes = checked(
             git(
                 stage,
-                &["diff", "--name-only", before.trim(), after.trim(), "--",
-                    ":(icase).env", ":(icase)reports", ":(icase).github", ":(icase).azdignore"],
+                &[
+                    "diff",
+                    "--name-only",
+                    before.trim(),
+                    after.trim(),
+                    "--",
+                    ":(icase).env",
+                    ":(icase)reports",
+                    ":(icase).github",
+                    ":(icase).azdignore",
+                ],
             ),
             "Could not verify preserved project state",
         )
         .await?;
         if !state_changes.trim().is_empty() {
-            return Err(invalid("The target helper changed files reserved for local state or workflows."));
+            return Err(invalid(
+                "The target helper changed files reserved for local state or workflows.",
+            ));
         }
         let patch = metadata.path().join("upgrade.patch");
         checked(
@@ -610,7 +626,8 @@ mod tests {
     #[ignore = "requires the Device v1 source and exact local target checkout; no network"]
     async fn actual_standalone_upgrade_keeps_bundled_contract_without_upstream_gui_manifest() {
         let fixtures = std::path::PathBuf::from(
-            std::env::var_os("AZD_GUI_TEST_STANDALONE_UPGRADE").expect("stage standalone upgrade fixtures"),
+            std::env::var_os("AZD_GUI_TEST_STANDALONE_UPGRADE")
+                .expect("stage standalone upgrade fixtures"),
         );
         check_standalone_upgrade(&fixtures, "device-notifications", "v1.0.0", "v1.1.0").await;
     }
@@ -625,21 +642,37 @@ mod tests {
         check_standalone_upgrade(&fixtures, "entra-health-monitoring", "v0.0.1", "v0.0.2").await;
     }
 
-    async fn check_standalone_upgrade(fixtures: &Path, template_id: &str, from_tag: &str, to_tag: &str) {
+    async fn check_standalone_upgrade(
+        fixtures: &Path,
+        template_id: &str,
+        from_tag: &str,
+        to_tag: &str,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let database = Database::open(&root.path().join("projects.db")).unwrap();
         let install = root.path().join("installed");
         std::fs::create_dir(&install).unwrap();
         checked(
-            CommandSpec::new(Executable::Azd, [
-                "init".into(), "--template".into(),
-                fixtures.join("v1-template").display().to_string(),
-                "--environment".into(), "portfolio".into(), "--location".into(), "westus2".into(),
-                "--subscription".into(), "11111111-1111-1111-1111-111111111111".into(),
-                "--no-prompt".into(),
-            ]).cwd(&install),
+            CommandSpec::new(
+                Executable::Azd,
+                [
+                    "init".into(),
+                    "--template".into(),
+                    fixtures.join("v1-template").display().to_string(),
+                    "--environment".into(),
+                    "portfolio".into(),
+                    "--location".into(),
+                    "westus2".into(),
+                    "--subscription".into(),
+                    "11111111-1111-1111-1111-111111111111".into(),
+                    "--no-prompt".into(),
+                ],
+            )
+            .cwd(&install),
             "Could not initialize the standalone base release",
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let environment = install.join(".azure/portfolio/.env");
         let saved = std::fs::read(&environment).unwrap();
         let report = install.join("reports/retained.txt");
@@ -647,30 +680,55 @@ mod tests {
         std::fs::write(&report, "retained report").unwrap();
         let checkout = tempfile::tempdir_in(root.path()).unwrap();
         checked(
-            git_command(checkout.path(), [
-                "clone", "--quiet", "--no-hardlinks",
-                fixtures.join("source").to_str().unwrap(), ".",
-            ]).env("GIT_ALLOW_PROTOCOL", "file"),
+            git_command(
+                checkout.path(),
+                [
+                    "clone",
+                    "--quiet",
+                    "--no-hardlinks",
+                    fixtures.join("source").to_str().unwrap(),
+                    ".",
+                ],
+            )
+            .env("GIT_ALLOW_PROTOCOL", "file"),
             "Could not stage the trusted standalone release",
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let pin = |tag: &str| format!("refs/tags/{tag}^{{commit}}");
         let from_revision = checked(
-            git_command(checkout.path(), ["rev-parse", &pin(from_tag)]), "Check base tag",
-        ).await.unwrap().trim().to_owned();
+            git_command(checkout.path(), ["rev-parse", &pin(from_tag)]),
+            "Check base tag",
+        )
+        .await
+        .unwrap()
+        .trim()
+        .to_owned();
         let to_revision = checked(
-            git_command(checkout.path(), ["rev-parse", &pin(to_tag)]), "Check target tag",
-        ).await.unwrap().trim().to_owned();
+            git_command(checkout.path(), ["rev-parse", &pin(to_tag)]),
+            "Check target tag",
+        )
+        .await
+        .unwrap()
+        .trim()
+        .to_owned();
         let upgrade = PilotUpgrade {
-            from_tag: from_tag.into(), from_revision: from_revision.clone(),
-            to_tag: to_tag.into(), to_revision: to_revision.clone(),
+            from_tag: from_tag.into(),
+            from_revision: from_revision.clone(),
+            to_tag: to_tag.into(),
+            to_revision: to_revision.clone(),
         };
         let mut entry = entry_by_id(template_id).unwrap();
         entry.commit = from_revision.clone();
         let project = ProjectSummary {
-            id: "standalone".into(), name: entry.title.clone(),
+            id: "standalone".into(),
+            name: entry.title.clone(),
             path: install.canonicalize().unwrap().display().to_string(),
-            environment: Some("portfolio".into()), template_id: Some(entry.id.clone()),
-            revision: Some(from_revision.clone()), last_operation: None, state: "ready".into(),
+            environment: Some("portfolio".into()),
+            template_id: Some(entry.id.clone()),
+            revision: Some(from_revision.clone()),
+            last_operation: None,
+            state: "ready".into(),
         };
         database.upsert_project(&project).unwrap();
         let original = ProjectTemplateSnapshot::new(entry.clone()).unwrap();
@@ -685,20 +743,44 @@ mod tests {
         );
         let binding = local_source::inspect(&install).unwrap();
         let stage = local_source::stage_for_path(&binding, &install, root.path()).unwrap();
-        helper(stage.path(), checkout.path(), &upgrade, false).await.unwrap();
-        assert_eq!(local_source::inspect(stage.path()).unwrap().content_digest, binding.content_digest);
+        helper(stage.path(), checkout.path(), &upgrade, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            local_source::inspect(stage.path()).unwrap().content_digest,
+            binding.content_digest
+        );
         let prepared = Prepared {
-            id: "standalone-preview".into(), created_at: Instant::now(),
-            selection_revision: database.project_selection_revision(&project.path).unwrap().unwrap(),
-            project, binding, upgrade, checkout_binding: local_source::inspect(checkout.path()).unwrap(),
-            checkout, stage, installed,
+            id: "standalone-preview".into(),
+            created_at: Instant::now(),
+            selection_revision: database
+                .project_selection_revision(&project.path)
+                .unwrap()
+                .unwrap(),
+            project,
+            binding,
+            upgrade,
+            checkout_binding: local_source::inspect(checkout.path()).unwrap(),
+            checkout,
+            stage,
+            installed,
         };
         let applied = prepared.apply(&database).await.unwrap();
         assert_eq!(applied.revision.as_deref(), Some(to_revision.as_str()));
-        assert_eq!(database.pilot_upgrade_provenance(&applied.path).unwrap(), (from_revision, to_tag.trim_start_matches('v').into()));
+        assert_eq!(
+            database.pilot_upgrade_provenance(&applied.path).unwrap(),
+            (from_revision, to_tag.trim_start_matches('v').into())
+        );
         assert_eq!(std::fs::read(&environment).unwrap(), saved);
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "retained report");
-        assert_eq!(project_source(&database, &applied).unwrap().unwrap().entry.commit, to_revision);
+        assert_eq!(
+            project_source(&database, &applied)
+                .unwrap()
+                .unwrap()
+                .entry
+                .commit,
+            to_revision
+        );
     }
 
     #[tokio::test]

@@ -529,14 +529,24 @@ pub async fn prepare(
         request.source_mode == "catalog" && crate::catalog::is_cli_pilot(selected_entry);
     let standalone_cli = request.source_mode == "catalog"
         && crate::catalog::standalone_template_name(selected_entry).is_some();
-    if standalone_cli && !selected_entry.platforms.iter().any(|os| os == std::env::consts::OS) {
+    if standalone_cli
+        && !selected_entry
+            .platforms
+            .iter()
+            .any(|os| os == std::env::consts::OS)
+    {
         return Err(AppError::Invalid(format!(
             "{} supports preparation on {}.",
             selected_entry.title,
             selected_entry.platforms.join(", ")
         )));
     }
-    if standalone_cli && matches!(selected_entry.id.as_str(), "auth-notifications" | "device-notifications") {
+    if standalone_cli
+        && matches!(
+            selected_entry.id.as_str(),
+            "auth-notifications" | "device-notifications"
+        )
+    {
         validate_optional_monitor_workspace(&request)?;
     }
     if cli_pilot {
@@ -578,7 +588,10 @@ pub async fn prepare(
     }
     // Verify reviewed source content before creating a destination or recording a project.
     // Retain this exact checkout through azd init; do not fetch it a second time.
-    let reviewed_checkout = if request.source_mode == "externalCatalog" || cli_pilot || standalone_cli {
+    let reviewed_checkout = if request.source_mode == "externalCatalog"
+        || cli_pilot
+        || standalone_cli
+    {
         let entry = entry.as_ref().expect("resolved template");
         let checkout =
             checkout_pinned_template(cache_root, &entry.repository, &entry.commit, &entry.id).await;
@@ -874,10 +887,14 @@ pub(crate) fn cli_pilot_workspace_keys(template_id: &str) -> (&'static str, &'st
 }
 
 fn validate_optional_monitor_workspace(request: &PrepareDeploymentRequest) -> AppResult<()> {
-    let value = |key| request.environment_values.get(key)
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .trim();
+    let value = |key| {
+        request
+            .environment_values
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim()
+    };
     let id = value("AZD_MONITOR_WORKSPACE_RESOURCE_ID");
     let location = value("AZD_MONITOR_WORKSPACE_LOCATION");
     if id.is_empty() && location.is_empty() {
@@ -938,8 +955,9 @@ fn ensure_reviewed_contract_digest(
 #[cfg(test)]
 mod tests {
     use super::{
-        environment_assignments, environment_exists, validate_environment_name, validate_optional_guid,
-        validate_resource_group, validate_template_tree, MAX_TEMPLATE_FILE_BYTES,
+        environment_assignments, environment_exists, validate_environment_name,
+        validate_optional_guid, validate_resource_group, validate_template_tree,
+        MAX_TEMPLATE_FILE_BYTES,
     };
     use crate::{
         catalog::entry_by_id,
@@ -1337,12 +1355,16 @@ mod tests {
     #[ignore = "requires installed azd and exact standalone archives in AZD_GUI_TEST_STANDALONE_SOURCES"]
     async fn installed_azd_prepares_reviewed_standalone_catalog_projects() {
         let sources = std::path::PathBuf::from(
-            std::env::var_os("AZD_GUI_TEST_STANDALONE_SOURCES").expect("stage the standalone archives"),
+            std::env::var_os("AZD_GUI_TEST_STANDALONE_SOURCES")
+                .expect("stage the standalone archives"),
         );
         let root = tempfile::tempdir().unwrap();
         let entries = crate::catalog::bundled_catalog().unwrap().entries;
         let mut tested = 0;
-        for entry in entries.iter().filter(|entry| crate::catalog::standalone_template_name(entry).is_some()) {
+        for entry in entries
+            .iter()
+            .filter(|entry| crate::catalog::standalone_template_name(entry).is_some())
+        {
             let source = sources.join(&entry.id);
             crate::catalog::validate_standalone_cli_checkout(entry, &source).unwrap();
             let mut request = myworkid_request();
@@ -1353,22 +1375,47 @@ mod tests {
             request.environment_values.clear();
             let destination = std::path::Path::new(&request.destination);
             std::fs::create_dir(destination).unwrap();
-            super::initialize_azd_project(&source, destination, &request).await.unwrap();
-            let before = crate::azd::environment_get_values(destination, &request.environment).await.unwrap();
+            super::initialize_azd_project(&source, destination, &request)
+                .await
+                .unwrap();
+            let before = crate::azd::environment_get_values(destination, &request.environment)
+                .await
+                .unwrap();
             assert!(!before.contains_key("AZD_MONITOR_WORKSPACE_RESOURCE_ID"));
-            if matches!(entry.id.as_str(), "auth-notifications" | "device-notifications") {
+            if matches!(
+                entry.id.as_str(),
+                "auth-notifications" | "device-notifications"
+            ) {
                 let workspace = format!("/subscriptions/{}/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-logs", request.subscription.as_deref().unwrap());
-                request.environment_values.insert("AZD_MONITOR_WORKSPACE_RESOURCE_ID".into(), json!(workspace));
+                request
+                    .environment_values
+                    .insert("AZD_MONITOR_WORKSPACE_RESOURCE_ID".into(), json!(workspace));
                 assert!(super::validate_optional_monitor_workspace(&request).is_err());
-                request.environment_values.insert("AZD_MONITOR_WORKSPACE_LOCATION".into(), json!(request.location));
+                request.environment_values.insert(
+                    "AZD_MONITOR_WORKSPACE_LOCATION".into(),
+                    json!(request.location),
+                );
                 super::validate_optional_monitor_workspace(&request).unwrap();
                 let assignments = environment_assignments(&request, Some(entry)).unwrap();
-                crate::azd::environment_set_values(destination, &request.environment, &assignments).await.unwrap();
-                let saved = crate::azd::environment_get_values(destination, &request.environment).await.unwrap();
-                assert_eq!(saved.get("AZD_MONITOR_WORKSPACE_RESOURCE_ID"), Some(&workspace));
-                assert_eq!(saved.get("AZD_MONITOR_WORKSPACE_LOCATION"), Some(&request.location));
+                crate::azd::environment_set_values(destination, &request.environment, &assignments)
+                    .await
+                    .unwrap();
+                let saved = crate::azd::environment_get_values(destination, &request.environment)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    saved.get("AZD_MONITOR_WORKSPACE_RESOURCE_ID"),
+                    Some(&workspace)
+                );
+                assert_eq!(
+                    saved.get("AZD_MONITOR_WORKSPACE_LOCATION"),
+                    Some(&request.location)
+                );
             }
-            assert_eq!(std::fs::read(destination.join("azure.yaml")).unwrap(), std::fs::read(source.join("azure.yaml")).unwrap());
+            assert_eq!(
+                std::fs::read(destination.join("azure.yaml")).unwrap(),
+                std::fs::read(source.join("azure.yaml")).unwrap()
+            );
             assert!(!destination.join("reports").exists());
             tested += 1;
         }
@@ -1378,7 +1425,8 @@ mod tests {
     #[tokio::test]
     async fn private_templates_require_the_local_cli_before_any_checkout() {
         let cache = tempfile::tempdir().unwrap();
-        let database = crate::persistence::Database::open(&cache.path().join("projects.db")).unwrap();
+        let database =
+            crate::persistence::Database::open(&cache.path().join("projects.db")).unwrap();
         for id in ["auth-notifications", "entra-iga"] {
             let mut request = myworkid_request();
             request.template_id = id.into();

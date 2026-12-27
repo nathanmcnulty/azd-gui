@@ -102,7 +102,9 @@ fn reviewed_role_delta(
     ) {
         (
             "https://github.com/nathanmcnulty/azd-maester-azureautomation",
-            "691100f37460b36df45109d03468769762ce1955" | "0cb0ec7178c9dc442952669c074ac9de88a6ebc5" | "b0e2c791e567dde86cff5effb903b040fc663b06",
+            "691100f37460b36df45109d03468769762ce1955"
+            | "0cb0ec7178c9dc442952669c074ac9de88a6ebc5"
+            | "b0e2c791e567dde86cff5effb903b040fc663b06",
             None,
         ) => {
             reviewed.commit = entry.commit.clone();
@@ -111,11 +113,16 @@ fn reviewed_role_delta(
                 "infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
             )
         }
-        ("https://github.com/nathanmcnulty/azd-maester", "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff", Some("automation-account")) => {
+        (
+            "https://github.com/nathanmcnulty/azd-maester",
+            "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff",
+            Some("automation-account"),
+        ) => {
             reviewed.repository = entry.repository.clone();
             reviewed.commit = entry.commit.clone();
             reviewed.subdirectory = entry.subdirectory.clone();
-            reviewed.description = "A pinned deployment choice from the automation-account subdirectory.".into();
+            reviewed.description =
+                "A pinned deployment choice from the automation-account subdirectory.".into();
             reviewed.manifest = Some(serde_json::from_str(include_str!(
                 "../../catalog/manifests/maester-automation-legacy.json"
             ))?);
@@ -403,7 +410,8 @@ mod tests {
         entry.repository = "https://github.com/nathanmcnulty/azd-maester".into();
         entry.commit = "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff".into();
         entry.subdirectory = Some("automation-account".into());
-        entry.description = "A pinned deployment choice from the automation-account subdirectory.".into();
+        entry.description =
+            "A pinned deployment choice from the automation-account subdirectory.".into();
         entry.manifest = Some(
             serde_json::from_str(include_str!(
                 "../../catalog/manifests/maester-automation-legacy.json"
@@ -423,14 +431,21 @@ mod tests {
             last_operation: None,
             state: "ready".into(),
         };
-        let database = crate::persistence::Database::open(&root.path().join("projects.db")).unwrap();
+        let database =
+            crate::persistence::Database::open(&root.path().join("projects.db")).unwrap();
         database.upsert_project(&project).unwrap();
         database.save_project_template(&project, &original).unwrap();
-        let saved = database.project_template_exact(&project.path).unwrap().unwrap();
+        let saved = database
+            .project_template_exact(&project.path)
+            .unwrap()
+            .unwrap();
         assert_eq!(saved.digest, original.digest);
         assert_eq!(saved.entry.commit, original.entry.commit);
         let roles = reviewed_role_delta(&saved, "includeTeams", "INCLUDE_TEAMS").unwrap();
-        assert_eq!(roles[0].source_path, "automation-account/scripts/Setup-PostDeploy.ps1");
+        assert_eq!(
+            roles[0].source_path,
+            "automation-account/scripts/Setup-PostDeploy.ps1"
+        );
     }
 
     #[test]

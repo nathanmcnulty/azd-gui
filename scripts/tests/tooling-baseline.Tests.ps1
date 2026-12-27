@@ -21,15 +21,15 @@ Describe 'Owned PowerShell tooling baseline' {
     }
 
     It 'keeps current catalog PowerShell prerequisites at 7.6' {
-        $found = 0
-        foreach ($file in Get-ChildItem (Join-Path $root 'catalog/manifests/*.json')) {
+        $manifests = @(Get-ChildItem (Join-Path $root 'catalog/manifests/*.json') |
+            Where-Object Name -NotIn 'pim-pilot.json', 'pim-application-adoption.json')
+        $manifests.Count | Should -BeGreaterThan 0
+        foreach ($file in $manifests) {
             $manifest = Get-Content $file.FullName -Raw | ConvertFrom-Json
-            foreach ($requirement in $manifest.prerequisites | Where-Object id -EQ 'pwsh') {
-                $requirement.minimumVersion | Should -BeExactly '7.6.0'
-                $found++
-            }
+            $requirements = @($manifest.prerequisites | Where-Object id -EQ 'pwsh')
+            $requirements.Count | Should -Be 1 -Because $file.Name
+            $requirements[0].minimumVersion | Should -BeExactly '7.6.0' -Because $file.Name
         }
-        $found | Should -Be 4
     }
 
     It 'asserts the engine and pins Pester before existing validation in <Name>' -ForEach @(

@@ -281,9 +281,9 @@ fn require_manifest_digest(bytes: &[u8], expected_digest: &str) -> AppResult<()>
 
 fn manifest_json(path: &str) -> AppResult<&'static str> {
     match path.replace('\\', "/").as_str() {
-        "manifests/standalone-cli.json" => Ok(include_str!(
-            "../../catalog/manifests/standalone-cli.json"
-        )),
+        "manifests/standalone-cli.json" => {
+            Ok(include_str!("../../catalog/manifests/standalone-cli.json"))
+        }
         "manifests/global-secure-access.json" => Ok(include_str!(
             "../../catalog/manifests/global-secure-access.json"
         )),
@@ -557,7 +557,10 @@ pub(crate) fn is_cli_pilot(entry: &CatalogEntry) -> bool {
 pub(crate) fn standalone_template_name(entry: &CatalogEntry) -> Option<&'static str> {
     if entry.source.as_deref() != Some("bundled")
         || !entry.trusted
-        || entry.subdirectory.as_deref().is_some_and(|path| !path.is_empty())
+        || entry
+            .subdirectory
+            .as_deref()
+            .is_some_and(|path| !path.is_empty())
     {
         return None;
     }
@@ -583,7 +586,10 @@ pub(crate) fn standalone_template_name(entry: &CatalogEntry) -> Option<&'static 
     (entry.repository == format!("https://github.com/nathanmcnulty/{slug}")).then_some(name)
 }
 
-pub(crate) fn validate_standalone_cli_checkout(entry: &CatalogEntry, source: &Path) -> AppResult<()> {
+pub(crate) fn validate_standalone_cli_checkout(
+    entry: &CatalogEntry,
+    source: &Path,
+) -> AppResult<()> {
     use crate::inspection_yaml::Value;
     let name = standalone_template_name(entry)
         .ok_or_else(|| AppError::Invalid("Expected a reviewed standalone template.".into()))?;
@@ -596,28 +602,46 @@ pub(crate) fn validate_standalone_cli_checkout(entry: &CatalogEntry, source: &Pa
         node.as_mapping().is_some()
             && node.get("hooks").is_none_or(|hooks| {
                 hooks.as_mapping().is_some_and(|hooks| {
-                    hooks.keys().all(|key| matches!(key.as_str(),
-                        "preup" | "postup" | "preprovision" | "postprovision" |
-                        "preinfracreate" | "prepackage" | "predeploy" | "postdeploy" |
-                        "predown" | "postdown"))
+                    hooks.keys().all(|key| {
+                        matches!(
+                            key.as_str(),
+                            "preup"
+                                | "postup"
+                                | "preprovision"
+                                | "postprovision"
+                                | "preinfracreate"
+                                | "prepackage"
+                                | "predeploy"
+                                | "postdeploy"
+                                | "predown"
+                                | "postdown"
+                        )
+                    })
                 })
             })
     };
     let (interactive_hooks, windows_hooks, posix_hooks) = hook_characteristics(&yaml);
     if yaml.get("name").and_then(Value::as_str) != Some(name)
-        || !entry.manifest.as_ref().is_some_and(|manifest| {
-            manifest.requires_interactive_terminal || !interactive_hooks
-        })
+        || !entry
+            .manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.requires_interactive_terminal || !interactive_hooks)
         || (windows_hooks && !posix_hooks && entry.platforms.iter().any(|os| os != "windows"))
         || !lifecycle_hooks(&yaml)
         || !yaml.get("services").is_none_or(|services| {
-            services.as_mapping().is_some_and(|services| services.values().all(lifecycle_hooks))
+            services
+                .as_mapping()
+                .is_some_and(|services| services.values().all(lifecycle_hooks))
         })
         || !yaml.get("infra").is_none_or(|infra| {
-            infra.as_mapping().is_some() && infra.get("hooks").is_none() && infra.get("layers").is_none()
+            infra.as_mapping().is_some()
+                && infra.get("hooks").is_none()
+                && infra.get("layers").is_none()
         })
         || !yaml.get("workflows").is_none_or(|workflows| {
-            workflows.as_mapping().is_some_and(|workflows| workflows.keys().all(|key| key == "up"))
+            workflows
+                .as_mapping()
+                .is_some_and(|workflows| workflows.keys().all(|key| key == "up"))
         })
     {
         return Err(AppError::Invalid(
@@ -635,7 +659,9 @@ pub(crate) fn standalone_release_manifest(source: &Path) -> AppResult<Option<Tem
             Ok(Some(serde_json::from_str(&text)?))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Ok(_) => Err(AppError::Invalid("Expected a regular release GUI manifest.".into())),
+        Ok(_) => Err(AppError::Invalid(
+            "Expected a regular release GUI manifest.".into(),
+        )),
         Err(error) => Err(error.into()),
     }
 }
@@ -1163,11 +1189,11 @@ mod tests {
 
     use super::is_public_ip;
     use super::{
-        bundled_catalog, entry_by_id, external_manifest_digest, inspect_local, normalize_catalog_url,
-        require_catalog_entry_count, require_manifest_digest, require_payload_size, same_origin,
-        template_path, validate_external_snapshot, validate_standalone_cli_checkout,
-        validate_template_subdirectory,
-        AZURE_YAML_LIMIT, MAX_CATALOG_ENTRIES,
+        bundled_catalog, entry_by_id, external_manifest_digest, inspect_local,
+        normalize_catalog_url, require_catalog_entry_count, require_manifest_digest,
+        require_payload_size, same_origin, template_path, validate_external_snapshot,
+        validate_standalone_cli_checkout, validate_template_subdirectory, AZURE_YAML_LIMIT,
+        MAX_CATALOG_ENTRIES,
     };
     use sha2::{Digest, Sha256};
     use std::{fs, net::IpAddr};

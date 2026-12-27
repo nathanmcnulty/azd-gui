@@ -16,7 +16,10 @@ const FILES: &[(&str, &str)] = &[
 ];
 pub fn supported(snapshot: &ProjectTemplateSnapshot) -> bool {
     snapshot.entry.repository == "https://github.com/nathanmcnulty/azd-reference"
-        && matches!(snapshot.entry.commit.as_str(), REVISION | "9cd11a6a594ab0b51a4e998345759ee73bebb2d6" | PREVIOUS_REVISION)
+        && matches!(
+            snapshot.entry.commit.as_str(),
+            REVISION | "9cd11a6a594ab0b51a4e998345759ee73bebb2d6" | PREVIOUS_REVISION
+        )
         && snapshot.entry.subdirectory.as_deref() == Some("examples/deployment-check")
 }
 pub fn command(

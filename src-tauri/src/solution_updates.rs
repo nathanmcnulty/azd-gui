@@ -361,11 +361,14 @@ pub(crate) async fn check_solution_update(
     let supports_preparation = !supports_local_upgrade
         && entry.subdirectory.as_deref().is_none_or(str::is_empty)
         && !matches!(entry.id.as_str(), "pim-pilot" | "pim-application-adoption");
-    Ok(
-        discover(repository, &entry.commit, supports_preparation, supports_local_upgrade)
-            .await
-            .unwrap_or(SolutionUpdate::ReleaseUnavailable),
+    Ok(discover(
+        repository,
+        &entry.commit,
+        supports_preparation,
+        supports_local_upgrade,
     )
+    .await
+    .unwrap_or(SolutionUpdate::ReleaseUnavailable))
 }
 
 #[cfg(test)]
