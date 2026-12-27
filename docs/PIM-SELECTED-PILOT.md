@@ -115,7 +115,7 @@ packet authorizes new consent or tenant mutation.
 
 ## Publishing the PIM source and GUI
 
-Publish the reviewed Reference Graph authentication commit `a62e59c6d1e0bd519f8c2c9e82c2aa76fa70d345` before its PIM consumer. Publish the exact reviewed azd-pim revision `479aa58694a95378a275f3851750c451f5086460`
+Publish the reviewed Reference Graph authentication commit `a62e59c6d1e0bd519f8c2c9e82c2aa76fa70d345` before its PIM consumer. Publish the exact reviewed azd-pim revision `5d0d56378d85ce96a6a4eb388a59062b76dc1bbc`
 to the standalone repository first. Verify the commit and its raw files are
 reachable from the upstream default branch. If the merge rewrites the commit,
 refresh the GUI catalog entries, native source and hash pins, bundled component

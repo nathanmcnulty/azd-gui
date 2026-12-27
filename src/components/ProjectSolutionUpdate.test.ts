@@ -70,3 +70,30 @@ it("shows an untagged CLI pilot transition as unknown and offers local upgrade g
   expect(await screen.findByText(/local commit without a matching published release tag/i)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Configure release as a new project" })).not.toBeInTheDocument();
 });
+
+it("offers separate CLI upgrade commands only after reviewing an exact publisher transition", async () => {
+  const copy = vi.fn();
+  const fromRevision = "1".repeat(40);
+  const toRevision = "2".repeat(40);
+  const invoke = vi.fn(() => ({
+    state: "available", version: "2.0.0", releaseUrl: "https://github.com/example/azd-example/releases/tag/v2.0.0",
+    transition: { from: "1.0.0", breaking: false, permissionsChanged: true, configurationChanged: false, notes: "Review consent changes." },
+    pilotUpgrade: { fromTag: "v1.0.0", fromRevision, toTag: "v2.0.0", toRevision }
+  }));
+  vi.stubGlobal("isTauri", true);
+  mockIPC(invoke);
+  render(ProjectSolutionUpdate, { projectPath: "C:/Projects/local-pilot", cliAssisted: true, onCopy: copy });
+  expect(screen.queryByRole("button", { name: "Copy upgrade apply command" })).not.toBeInTheDocument();
+  await fireEvent.click(screen.getByRole("button", { name: "Check for solution updates" }));
+  expect(await screen.findByText("Review consent changes.")).toBeVisible();
+  expect(copy).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Copy upgrade preview command" }));
+  const preview = copy.mock.calls[0][0];
+  expect(preview).toContain(fromRevision);
+  expect(preview).toContain(toRevision);
+  expect(preview).toContain("Update-Solution.ps1 -Source $source -From 'v1.0.0' -To 'v2.0.0'");
+  expect(preview).not.toContain("-Apply");
+  await fireEvent.click(screen.getByRole("button", { name: "Copy upgrade apply command" }));
+  expect(copy.mock.calls[1][0]).toBe(preview.replace("'v2.0.0'\n}", "'v2.0.0' -Apply\n}"));
+  expect(invoke.mock.calls).toHaveLength(1);
+});

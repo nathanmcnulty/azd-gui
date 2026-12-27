@@ -821,7 +821,23 @@ fn validate_cli_pilot_target(
     request: &PrepareDeploymentRequest,
     entry: &CatalogEntry,
 ) -> AppResult<()> {
-    let (id_key, location_key) = if entry.id == "pim-notifications-cli" {
+    let (id_key, location_key) = cli_pilot_workspace_keys(&entry.id);
+    let value = |key: &str| {
+        request
+            .environment_values
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+    };
+    validate_cli_pilot_workspace(
+        request.subscription.as_deref(),
+        request.resource_group.as_deref(),
+        value(id_key).unwrap_or_default(),
+        value(location_key).unwrap_or_default(),
+    )
+}
+
+pub(crate) fn cli_pilot_workspace_keys(template_id: &str) -> (&'static str, &'static str) {
+    if template_id == "pim-notifications-cli" {
         (
             "AZD_PIM_SENTINEL_WORKSPACE_RESOURCE_ID",
             "AZD_PIM_SENTINEL_WORKSPACE_LOCATION",
@@ -831,14 +847,15 @@ fn validate_cli_pilot_target(
             "AZD_CA_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID",
             "AZD_CA_LOG_ANALYTICS_WORKSPACE_LOCATION",
         )
-    };
-    let value = |key: &str| {
-        request
-            .environment_values
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-    };
-    let id = value(id_key).unwrap_or_default();
+    }
+}
+
+pub(crate) fn validate_cli_pilot_workspace(
+    subscription: Option<&str>,
+    resource_group: Option<&str>,
+    id: &str,
+    location: &str,
+) -> AppResult<()> {
     static WORKSPACE_ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?i)^/subscriptions/([0-9a-f-]{36})/resourceGroups/([a-z0-9._()-]{1,90})",
@@ -847,16 +864,11 @@ fn validate_cli_pilot_target(
         .expect("static Log Analytics resource ID pattern")
     });
     let correct_target = WORKSPACE_ID.captures(id).is_some_and(|parts| {
-        request
-            .subscription
-            .as_deref()
-            .is_some_and(|expected| expected.eq_ignore_ascii_case(&parts[1]))
-            && request
-                .resource_group
-                .as_deref()
+        subscription.is_some_and(|expected| expected.eq_ignore_ascii_case(&parts[1]))
+            && resource_group
                 .is_some_and(|target| !target.is_empty() && !target.eq_ignore_ascii_case(&parts[2]))
     });
-    if !correct_target || validate_location(value(location_key).unwrap_or_default()).is_err() {
+    if !correct_target || validate_location(location).is_err() {
         return Err(AppError::Invalid(
             "Select a workspace and region in the deployment subscription, outside the dedicated deployment resource group.".into(),
         ));
@@ -1123,6 +1135,7 @@ mod tests {
                 .expect("stage the pinned pilot fixtures"),
         );
         let root = tempfile::tempdir().unwrap();
+        let database = crate::persistence::Database::open(&root.path().join("review.db")).unwrap();
         for (id, workspace_prefix, mode_key, mode) in [
             (
                 "pim-notifications-cli",
@@ -1197,6 +1210,69 @@ mod tests {
                     "wrong saved value for {key}"
                 );
             }
+            let project = crate::models::ProjectSummary {
+                id: id.into(),
+                name: id.into(),
+                path: destination.canonicalize().unwrap().display().to_string(),
+                environment: Some(request.environment.clone()),
+                template_id: Some(id.into()),
+                revision: Some(entry.commit.clone()),
+                last_operation: None,
+                state: "prepared".into(),
+            };
+            database.upsert_project(&project).unwrap();
+            let snapshot = ProjectTemplateSnapshot::new(entry).unwrap();
+            database.save_project_template(&project, &snapshot).unwrap();
+            for action in [
+                crate::terminal::PilotAction::Up,
+                crate::terminal::PilotAction::Down,
+            ] {
+                let review = crate::terminal::PilotTerminalReview::inspect(
+                    &database,
+                    &project.path,
+                    &request.environment,
+                    action,
+                )
+                .unwrap();
+                let confirmation = review.confirmation();
+                for detail in [
+                    &project.path,
+                    &request.environment,
+                    &values["AZURE_TENANT_ID"],
+                    &values["AZURE_SUBSCRIPTION_ID"],
+                    &values["AZURE_RESOURCE_GROUP"],
+                    &values["AZD_GUI_AZURE_CLOUD"],
+                    &values[&format!("{workspace_prefix}_RESOURCE_ID")],
+                ] {
+                    assert!(
+                        confirmation.contains(detail.as_str()),
+                        "missing reviewed value {detail}"
+                    );
+                }
+                assert!(confirmation.contains(&format!("azd {}", action.command())));
+                assert!(confirmation.contains(&format!("{workspace_prefix}_LOCATION: eastus")));
+            }
+            assert!(crate::terminal::PilotTerminalReview::inspect(
+                &database,
+                &project.path,
+                "another-environment",
+                crate::terminal::PilotAction::Up,
+            )
+            .is_err());
+            crate::azd::environment_set_values(
+                &destination,
+                &request.environment,
+                &[("AZURE_RESOURCE_GROUP".into(), "foundation".into())],
+            )
+            .await
+            .unwrap();
+            assert!(crate::terminal::PilotTerminalReview::inspect(
+                &database,
+                &project.path,
+                &request.environment,
+                crate::terminal::PilotAction::Down,
+            )
+            .is_err());
         }
     }
 

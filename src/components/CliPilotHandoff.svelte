@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { PilotTerminalAction } from "../lib/types";
   import { cliPilotKind } from "../lib/cli-pilot";
 
   interface Props {
@@ -6,9 +7,11 @@
     directory: string;
     environment: string;
     onCopy: (value: string) => void;
+    onLaunch?: (action: PilotTerminalAction) => void;
+    launchDisabled?: boolean;
   }
 
-  let { templateId, directory, environment, onCopy }: Props = $props();
+  let { templateId, directory, environment, onCopy, onLaunch, launchDisabled = false }: Props = $props();
   let kind = $derived(cliPilotKind(templateId));
   let target = $derived(/^[a-z0-9_.()-]{1,64}$/i.test(environment) ? `"${environment}"` : "");
   let deploy = $derived(target ? `azd up --environment ${target}` : "");
@@ -23,7 +26,8 @@
 
 <section class="workspace-panel full" aria-label="CLI pilot handoff">
   <h2>Continue in your terminal</h2>
-  <p>Deployment status is unverified. Open your terminal in <code>{directory}</code> and use the selected azd environment. Confirm the tenant and subscription in azd and Azure CLI. Use the template's standard Microsoft Graph PowerShell sign-in, consent and approval prompts.</p>
+  {#if onLaunch}<p>Review the saved scope to launch interactive azd. The terminal handles sign-in and azd prompts.</p>{/if}
+  <p>For manual use, open your terminal in <code>{directory}</code> and use the selected azd environment. Confirm the tenant and subscription in azd and Azure CLI. Use the template's standard Microsoft Graph PowerShell sign-in, consent and approval prompts.</p>
   <button class="secondary compact" onclick={() => onCopy(directory)}>Copy project directory</button>
 
   {#if target}
@@ -39,6 +43,7 @@
     {:else}
       <p>Confirm the workspace receives <code>AADRiskyUsers</code> and <code>AADUserRiskEvents</code>, and verify the saved emergency-access group. Keep Conditional Access in report-only mode. Report-only setup still writes policies to Entra. Supply the administrator Teams channel link when prompted or set <code>AZD_CA_ADMIN_TEAMS_CHANNEL_LINK</code> in the selected local environment first. Complete Teams connector authorization in the CLI flow. The first Log Analytics invocation seeds state before delivery.</p>
     {/if}
+    {#if onLaunch}<button class="primary" disabled={launchDisabled} onclick={() => onLaunch?.("up")}>Review and launch deployment</button>{/if}
     <button class="secondary compact" onclick={() => onCopy(deploy)}>Copy azd up command</button>
 
     <h3>Upgrade</h3>
@@ -51,6 +56,8 @@
     {:else}
       <p>Default removal preserves Conditional Access. Review any opt-in cleanup separately and retain Teams connector grants used by other deployments.</p>
     {/if}
+    {#if onLaunch}<button class="danger" disabled={launchDisabled} onclick={() => onLaunch?.("down")}>Review and launch removal</button>{/if}
+    <button class="secondary compact" onclick={() => onCopy(remove)}>Copy azd down command</button>
   {:else}
     <p>Select a saved environment to get the exact CLI commands.</p>
   {/if}

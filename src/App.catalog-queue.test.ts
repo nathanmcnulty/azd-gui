@@ -111,6 +111,22 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
   await fireEvent.input(queue().getByLabelText("Shared Log Analytics workspace resource ID"), { target: { value: workspace } });
   await fireEvent.input(queue().getByLabelText("Shared workspace location"), { target: { value: "eastus" } });
 
+  async function launchSaved(directory: string, environment: string) {
+    const handoff = within(await screen.findByRole("region", { name: "CLI pilot handoff" }));
+    for (const [action, label] of [["up", "deployment"], ["down", "removal"]] as const) {
+      const button = handoff.getByRole("button", { name: `Review and launch ${label}` });
+      await waitFor(() => expect(button).toBeEnabled());
+      const calls = open.mock.calls.length;
+      await fireEvent.click(button);
+      const notice = within(await screen.findByRole("region", { name: "Terminal handoff" }));
+      expect(open).toHaveBeenLastCalledWith(directory, environment, action);
+      expect(open).toHaveBeenCalledTimes(calls + 1);
+      expect(notice.getByText("Outcome unverified.")).toBeVisible();
+      expect(notice.queryByRole("button", { name: "Retry terminal handoff" })).toBeNull();
+      await fireEvent.click(notice.getByRole("button", { name: "Dismiss terminal notice" }));
+    }
+  }
+
   for (const pilot of [
     { id: "pim-notifications-cli", env: "pim-lab", prefix: "AZD_PIM_SENTINEL_WORKSPACE" },
     { id: "risk-based-ca-cli", env: "risk-lab", prefix: "AZD_CA_LOG_ANALYTICS_WORKSPACE" }
@@ -153,6 +169,7 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
 
     const instructions = within(await screen.findByRole("region", { name: "CLI pilot handoff" }));
     expect(instructions.getByText(directory)).toBeVisible();
+    expect(instructions.queryByRole("button", { name: /review and launch/i })).toBeNull();
     await fireEvent.click(instructions.getByRole("button", { name: "Copy workspace preview command" }));
     expect(copy).toHaveBeenLastCalledWith([
       `$workspaceId = azd env get-value ${pilot.prefix}_RESOURCE_ID --environment "${pilot.env}" --no-prompt`,
@@ -183,6 +200,8 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
       expect(savedInstructions.getByText(`azd up --environment "${pilot.env}"`)).toBeVisible();
       expect(savedInstructions.getByRole("heading", { name: "Remove" })).toBeVisible();
       expect(screen.queryByRole("button", { name: "Down" })).not.toBeInTheDocument();
+      expect(open).not.toHaveBeenCalled();
+      await launchSaved(directory, pilot.env);
     }
   }
   await fireEvent.click(screen.getByRole("button", { name: /All projects/i }));
@@ -192,6 +211,7 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
   expect(screen.queryByRole("heading", { name: "Selected-role PIM pilot" })).not.toBeInTheDocument();
   expect(prepare).toHaveBeenCalledTimes(2);
   expect(run).not.toHaveBeenCalled();
-  expect(open).not.toHaveBeenCalled();
+  await launchSaved("C:\\Deployments\\pim-lab", "pim-lab");
+  expect(open).toHaveBeenCalledTimes(4);
   expect(signIn).not.toHaveBeenCalled();
 });

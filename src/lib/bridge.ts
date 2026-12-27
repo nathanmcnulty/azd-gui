@@ -28,6 +28,7 @@ import type {
   ExecutionApprovalGrant,
   ExecutionApprovalRequest,
   ExternalTerminalLaunch,
+  PilotTerminalAction,
   OperationEvent,
   PermissionCheckRequest,
   PermissionCheckResult,
@@ -376,19 +377,21 @@ export async function requestExecutionApproval(
 
 export async function openExternalTerminal(
   projectPath: string,
-  environment?: string
+  environment?: string,
+  pilotAction?: PilotTerminalAction
 ): Promise<ExternalTerminalLaunch> {
   if (!isTauri()) {
     return {
       projectPath,
       environment,
       workingDirectory: projectPath,
-      command: environment ? `azd up --environment ${environment}` : "azd up",
+      command: environment ? `azd ${pilotAction ?? "up"} --environment ${environment}` : "azd up",
+      ...(pilotAction ? { action: pilotAction } : {}),
       opened: true,
       historical: false
     };
   }
-  return invoke<ExternalTerminalLaunch>("open_external_terminal", { projectPath, environment });
+  return invoke<ExternalTerminalLaunch>("open_external_terminal", { projectPath, environment, ...(pilotAction ? { pilotAction } : {}) });
 }
 
 export async function getExternalTerminalHandoff(projectPath: string, environment?: string): Promise<ExternalTerminalLaunch | null> {

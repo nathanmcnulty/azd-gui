@@ -57,6 +57,15 @@ pub(crate) struct ReleaseTemplate {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PilotUpgrade {
+    from_tag: String,
+    from_revision: String,
+    to_tag: String,
+    to_revision: String,
+}
+
+#[derive(Serialize)]
 #[serde(
     tag = "state",
     rename_all = "camelCase",
@@ -84,6 +93,8 @@ pub(crate) enum SolutionUpdate {
         release_url: String,
         transition: Transition,
         preparation: Option<ReleaseTemplate>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pilot_upgrade: Option<PilotUpgrade>,
     },
 }
 
@@ -185,6 +196,7 @@ async fn discover(
     repository: &str,
     revision: &str,
     supports_preparation: bool,
+    cli_pilot: bool,
 ) -> Option<SolutionUpdate> {
     let client = Client::builder()
         .user_agent("azd-gui")
@@ -272,6 +284,30 @@ async fn discover(
     })
 }
 
+fn pilot_upgrade(
+    tags: &[Tag],
+    installed: &Version,
+    revision: &str,
+    to_tag: &str,
+    to_revision: &str,
+) -> Option<PilotUpgrade> {
+    let from_tag = format!("v{installed}");
+    let target = tag_version(to_tag)?;
+    if to_tag != format!("v{target}")
+        || !tags
+            .iter()
+            .any(|tag| tag.name == from_tag && tag.commit.sha.eq_ignore_ascii_case(revision))
+    {
+        return None;
+    }
+    Some(PilotUpgrade {
+        from_tag,
+        from_revision: revision.to_ascii_lowercase(),
+        to_tag: to_tag.into(),
+        to_revision: to_revision.to_ascii_lowercase(),
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn check_solution_update(
     state: State<'_, AppState>,
@@ -304,12 +340,15 @@ pub(crate) async fn check_solution_update(
     else {
         return Ok(SolutionUpdate::SourceUnavailable);
     };
-    let supports_preparation = !crate::catalog::is_cli_pilot(&entry)
+    let cli_pilot = crate::catalog::is_cli_pilot(&entry);
+    let supports_preparation = !cli_pilot
         && entry.subdirectory.as_deref().is_none_or(str::is_empty)
         && !matches!(entry.id.as_str(), "pim-pilot" | "pim-application-adoption");
-    Ok(discover(repository, &entry.commit, supports_preparation)
-        .await
-        .unwrap_or(SolutionUpdate::ReleaseUnavailable))
+    Ok(
+        discover(repository, &entry.commit, supports_preparation, cli_pilot)
+            .await
+            .unwrap_or(SolutionUpdate::ReleaseUnavailable),
+    )
 }
 
 #[cfg(test)]
@@ -369,6 +408,23 @@ mod tests {
             incomplete.as_object_mut().unwrap().remove(field);
             assert!(serde_json::from_value::<Transition>(incomplete).is_err());
         }
+    }
+
+    #[test]
+    fn pilot_upgrade_requires_the_reviewed_stable_tag_pair() {
+        let base = "1".repeat(40);
+        let target = "2".repeat(40);
+        let tags = [Tag {
+            name: "v1.0.0".into(),
+            commit: Commit { sha: base.clone() },
+        }];
+        let installed = Version::new(1, 0, 0);
+        let upgrade = pilot_upgrade(&tags, &installed, &base, "v2.0.0", &target).unwrap();
+        assert_eq!(upgrade.from_tag, "v1.0.0");
+        assert_eq!(upgrade.from_revision, base);
+        assert_eq!(upgrade.to_revision, target);
+        assert!(pilot_upgrade(&tags, &installed, &target, "v2.0.0", &target).is_none());
+        assert!(pilot_upgrade(&tags, &installed, &base, "2.0.0", &target).is_none());
     }
 
     #[test]

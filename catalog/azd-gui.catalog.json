@@ -56,7 +56,7 @@
       "summary": "Configure selected Entra roles, inspect saved attempts and verify core PIM controls.",
       "description": "Uses the supported native azd-pim planner and recovery engine. Sign-in and application require separate explicit review. No generic template hooks.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "479aa58694a95378a275f3851750c451f5086460",
+      "commit": "5d0d56378d85ce96a6a4eb388a59062b76dc1bbc",
       "tags": [
         "Identity",
         "PIM",
@@ -73,7 +73,7 @@
       "summary": "Verify an existing deployment and review an application ownership checkpoint.",
       "description": "Uses the saved project and a delegated Graph and ARM session. The native approval records only local ownership.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "479aa58694a95378a275f3851750c451f5086460",
+      "commit": "5d0d56378d85ce96a6a4eb388a59062b76dc1bbc",
       "tags": [
         "Identity",
         "PIM"
@@ -89,7 +89,7 @@
       "summary": "Prepare a local project that uses an existing Log Analytics workspace.",
       "description": "Prepare selected-role PIM notification settings. Admins run the standard PIM CLI flow and review any enforcement in their terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-pim",
-      "commit": "479aa58694a95378a275f3851750c451f5086460",
+      "commit": "5d0d56378d85ce96a6a4eb388a59062b76dc1bbc",
       "tags": [
         "Entra",
         "Log Analytics",

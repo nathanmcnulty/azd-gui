@@ -23,12 +23,16 @@
 <section class="terminal-launch-notice" aria-label="Terminal handoff">
   <Icon name="terminal" size={18} />
   <div>
-  <h2>{handoff.opened ? handoff.historical ? 'Last terminal handoff opened' : 'External terminal opened' : 'Terminal not opened'}</h2>
-  <p><strong>Prepared, deployment not observed.</strong> Opening a terminal does not run the command or prove deployment.</p>
+  <h2>{handoff.opened ? handoff.action ? 'Interactive azd handoff requested' : handoff.historical ? 'Last terminal handoff opened' : 'External terminal opened' : 'Terminal not opened'}</h2>
+  {#if handoff.action}
+    <p><strong>Outcome unverified.</strong> {handoff.opened ? "Continue with azd in the terminal and review its result before starting another operation." : "Use the reviewed command in your own terminal if needed."}</p>
+  {:else}
+    <p><strong>Prepared, deployment not observed.</strong> Opening a terminal does not run the command or prove deployment.</p>
+  {/if}
   {#if handoff.detail}<p>{handoff.detail}</p>{/if}
   <p>Project directory: <code>{handoff.workingDirectory}</code></p>
   <p>Reviewed command: <code>{handoff.command}</code></p>
-  <p>Use this directory in your terminal. Review the source, account and selected environment before running the command yourself. {canRetry ? 'Retry opens a terminal only; it does not prepare the project again.' : 'To try again, use Open external terminal after reviewing the current project checks.'}</p>
+  {#if !handoff.action}<p>Use this directory in your terminal. Review the source, account and selected environment before running the command yourself. {canRetry ? 'Retry opens a terminal only; it does not prepare the project again.' : 'To try again, use Open external terminal after reviewing the current project checks.'}</p>{/if}
   </div>
   <div class="terminal-launch-actions">
     <button class="secondary compact" onclick={() => onCopy(handoff.workingDirectory)}>Copy project directory</button>

@@ -50,7 +50,7 @@ match their respective source locks byte for byte.
   `1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff`.
 - [Selected-role PIM pilot](../catalog/component-locks/pim-pilot.json) uses
   `azd-components.lock.json` in azd-pim at
-  `479aa58694a95378a275f3851750c451f5086460`. Its standalone planner shows
+  `5d0d56378d85ce96a6a4eb388a59062b76dc1bbc`. Its standalone planner shows
   these declarations when the catalog pin matches the bundled native source.
   **Open update guide** opens the azd-pim project guide in your browser. The
   guide has its own reviewed documentation revision alongside the template pin.

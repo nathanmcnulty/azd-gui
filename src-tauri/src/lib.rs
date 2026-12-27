@@ -901,12 +901,60 @@ async fn cancel_operation(state: State<'_, AppState>, operation_id: String) -> A
 }
 
 #[tauri::command]
-fn open_external_terminal(
+async fn open_external_terminal(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_path: String,
     environment: Option<String>,
+    pilot_action: Option<terminal::PilotAction>,
 ) -> AppResult<terminal::TerminalLaunch> {
-    terminal::open_recorded(&state.database, &project_path, environment.as_deref())
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    let Some(action) = pilot_action else {
+        return terminal::open_recorded(&state.database, &project_path, environment.as_deref());
+    };
+    let environment = environment
+        .as_deref()
+        .ok_or_else(|| AppError::Invalid("Select a saved CLI pilot environment first.".into()))?;
+    if !state.operations.is_idle().await {
+        return Err(AppError::Invalid(
+            "Wait for the current operation to finish.".into(),
+        ));
+    }
+    let reviewed = terminal::PilotTerminalReview::inspect(
+        &state.database,
+        &project_path,
+        environment,
+        action,
+    )?;
+    let label = format!("Launch azd {}", action.command());
+    let approved = app
+        .dialog()
+        .message(reviewed.confirmation())
+        .title(label.clone())
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(label, "Cancel".into()))
+        .blocking_show();
+    if !approved {
+        return Err(AppError::Invalid(
+            "Interactive azd launch cancelled.".into(),
+        ));
+    }
+    let _lock = state.environment_writes.lock().await;
+    let _guard = state.operations.begin_environment_change()?;
+    let current = terminal::PilotTerminalReview::inspect(
+        &state.database,
+        &project_path,
+        environment,
+        action,
+    )?;
+    if current != reviewed {
+        return Err(AppError::Invalid(
+            "Project files or saved Azure scope changed during review. Review the project again."
+                .into(),
+        ));
+    }
+    current.launch(&state.database)
 }
 
 #[tauri::command]

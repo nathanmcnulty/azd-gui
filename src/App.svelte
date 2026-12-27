@@ -89,6 +89,7 @@
     ConnectionTarget,
     ExternalCatalogPreview,
     ExternalTerminalLaunch,
+    PilotTerminalAction,
     OperationEvent,
     PermissionCheckResult,
     ProjectEnvironment,
@@ -2065,12 +2066,12 @@
     }
   }
 
-  async function launchExternalTerminal(projectPath: string, environment?: string) {
+  async function launchExternalTerminal(projectPath: string, environment?: string, action?: PilotTerminalAction) {
     if (!projectPath || terminalOpening || activeOperationId) return;
     terminalOpening = true;
     const request = ++terminalRequest;
     try {
-      const result = await openExternalTerminal(projectPath, environment);
+      const result = action ? await openExternalTerminal(projectPath, environment, action) : await openExternalTerminal(projectPath, environment);
       if (request !== terminalRequest) return;
       terminalLaunch = result;
       const matches = (path: string) => [projectPath, result.projectPath, result.workingDirectory].includes(path);
@@ -2084,7 +2085,7 @@
           }
         } catch { addSystemLog("Terminal handoff history could not be refreshed. Reopen the project to check it.", "warning", null); }
       }
-      addSystemLog(result.opened ? "Terminal opened. Prepared, deployment not observed. The app did not run the command." : result.detail ?? "No terminal opened. Copy the reviewed instructions or retry the handoff.", result.opened ? "info" : "error", null);
+      addSystemLog(result.opened ? action ? `Interactive azd ${action} handed off. Outcome unverified.` : "Terminal opened. Prepared, deployment not observed. The app did not run the command." : result.detail ?? "No terminal opened. Copy the reviewed instructions or retry the handoff.", result.opened ? "info" : "error", null);
     } catch (error) {
       if (request !== terminalRequest) return;
       // A rejected native request (for example a newly blocked contract) must
@@ -2146,11 +2147,17 @@
     if (selectedProject) void launchExternalTerminal(selectedProject.path, selectedProject.environment);
   }
 
+  function launchCliPilot(action: PilotTerminalAction) {
+    if (!selectedProject?.environment || !isCliPilot(selectedProjectTemplate?.entry) ||
+        !projectEnvironmentReady || hasUnsavedProjectEdits || terminalOpening || activeOperationId) return;
+    void launchExternalTerminal(selectedProject.path, selectedProject.environment, action);
+  }
+
   async function retryTerminalHandoff() {
     // Re-enter the current handoff guards, never project preparation. Saved
     // instructions confer no source approval or authority to execute a lifecycle.
     const handoff = terminalLaunch;
-    if (!handoff || terminalOpening || interactivePreparing || activeOperationId) return;
+    if (!handoff || handoff.action || terminalOpening || interactivePreparing || activeOperationId) return;
     const samePath = (path: string) => {
       const normalize = (value: string) => data.platform === "windows"
         ? value.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "").toLowerCase()
@@ -2984,7 +2991,7 @@
   <main class="workspace">
     {#if terminalLaunch}
       <TerminalHandoff handoff={terminalLaunch} busy={terminalOpening || Boolean(activeOperationId)}
-        canRetry={!selectedEntry || wizardValues.sourceMode !== "existingProject"}
+        canRetry={!terminalLaunch.action && (!selectedEntry || wizardValues.sourceMode !== "existingProject")}
         onCopy={copyText} onRetry={retryTerminalHandoff}
         onDismiss={clearTerminalHandoff} />
     {/if}
@@ -3756,7 +3763,7 @@
             </div>
           </div>
           {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
-            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} cliAssisted={Boolean(cliPilotKind(selectedProject.templateId))} prepareDisabled={queueBusy} />
+            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} cliAssisted={Boolean(cliPilotKind(selectedProject.templateId))} onCopy={copyText} prepareDisabled={queueBusy} />
           {/key}
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">
@@ -3855,7 +3862,9 @@
                 </section>
               {/if}
               {#if cliPilotKind(selectedProject.templateId)}
-                <CliPilotHandoff templateId={selectedProject.templateId!} directory={selectedProject.path} environment={selectedProject.environment ?? ""} onCopy={copyText} />
+                <CliPilotHandoff templateId={selectedProject.templateId!} directory={selectedProject.path} environment={selectedProject.environment ?? ""} onCopy={copyText}
+                  onLaunch={launchCliPilot}
+                  launchDisabled={!isCliPilot(selectedProjectTemplate?.entry) || !projectEnvironmentReady || hasUnsavedProjectEdits || terminalOpening || Boolean(activeOperationId)} />
               {:else if projectRequiresInteractiveTerminal}
                 <section class="workspace-panel full project-preflight" aria-label="Interactive deployment">
                   <div class="section-toolbar"><div><h2>Continue in a terminal</h2><p>This template requires interactive prompts. Preview, deploy, and remove resources from the external terminal.</p></div><StatusPill tone="warning" label="Interactive template" /></div>

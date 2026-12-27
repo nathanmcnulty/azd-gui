@@ -605,7 +605,10 @@ export interface LocalSourceBinding {
   contentDigest: string;
 }
 
+export type PilotTerminalAction = "up" | "down";
+
 export interface ExternalTerminalLaunch {
+  action?: PilotTerminalAction;
   projectPath: string;
   environment?: string;
   workingDirectory: string;

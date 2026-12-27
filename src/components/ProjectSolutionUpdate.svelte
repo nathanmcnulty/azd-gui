@@ -14,9 +14,29 @@
     onPrepare?: ((template: ReleaseTemplate) => Promise<void>) | undefined;
     prepareDisabled?: boolean;
     cliAssisted?: boolean;
+    onCopy?: (command: string) => void;
   }
 
-  let { projectPath, onPrepare = undefined, prepareDisabled = false, cliAssisted = false }: Props = $props();
+  let { projectPath, onPrepare = undefined, prepareDisabled = false, cliAssisted = false, onCopy }: Props = $props();
+
+  type PilotUpgrade = { fromTag: string; fromRevision: string; toTag: string; toRevision: string };
+
+  function upgradeCommand(upgrade: PilotUpgrade, apply: boolean) {
+    const { fromTag, fromRevision, toTag, toRevision } = upgrade;
+    if (![fromTag, toTag].every((tag) => /^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag)) ||
+        ![fromRevision, toRevision].every((revision) => /^[0-9a-f]{40}$/.test(revision))) return null;
+    return [
+      '& {',
+      '    $source = Read-Host "Path to the trusted source clone"',
+      '    if (-not $source) { throw "Choose a trusted source clone." }',
+      `    $from = git -C $source rev-parse --verify 'refs/tags/${fromTag}^{commit}'`,
+      `    if ($LASTEXITCODE -ne 0 -or $from -cne '${fromRevision}') { throw "Installed release tag differs from the reviewed notice." }`,
+      `    $to = git -C $source rev-parse --verify 'refs/tags/${toTag}^{commit}'`,
+      `    if ($LASTEXITCODE -ne 0 -or $to -cne '${toRevision}') { throw "Target release tag differs from the reviewed notice." }`,
+      `    ./scripts/Update-Solution.ps1 -Source $source -From '${fromTag}' -To '${toTag}'${apply ? " -Apply" : ""}`,
+      '}'
+    ].join("\n");
+  }
 
   type Update =
     | { state: "sourceUnavailable" }
@@ -24,7 +44,7 @@
     | { state: "unknown"; version: string; releaseUrl: string; preparation?: ReleaseTemplate | null }
     | { state: "current"; version: string; releaseUrl: string }
     | { state: "ahead"; version: string; installedVersion: string; releaseUrl: string }
-    | { state: "available"; version: string; releaseUrl: string; preparation?: ReleaseTemplate | null; transition: {
+    | { state: "available"; version: string; releaseUrl: string; preparation?: ReleaseTemplate | null; pilotUpgrade?: PilotUpgrade; transition: {
         from: string;
         breaking: boolean;
         permissionsChanged: boolean;
@@ -32,7 +52,10 @@
         notes: string;
       } };
 
-  let result = $state<Update | undefined | undefined>();
+  let result = $state<Update>();
+  let exactUpgrade = $derived(cliAssisted && result?.state === "available" ? result.pilotUpgrade : undefined);
+  let preview = $derived(exactUpgrade ? upgradeCommand(exactUpgrade, false) : null);
+  let apply = $derived(exactUpgrade ? upgradeCommand(exactUpgrade, true) : null);
   let checking = $state(false);
   let linkFailed = $state(false);
   let preparing = $state(false);
@@ -121,6 +144,12 @@
       <button class="secondary" disabled={preparing || prepareDisabled} onclick={() => prepare(template)}>
         {preparing ? "Inspecting release…" : "Configure release as a new project"}
       </button>
+    {/if}
+    {#if onCopy && preview && apply}
+      <h3>Preview and apply with PowerShell</h3>
+      <p>From this project directory, preview the local patch first. Both commands check the tags in your trusted clone against the reviewed release commits. Run Apply separately after reviewing the preview and release notice. The GUI retains the original preparation pin after a local upgrade.</p>
+      <button class="secondary" onclick={() => { if (preview) onCopy?.(preview); }}>Copy upgrade preview command</button>
+      <button class="secondary" onclick={() => { if (apply) onCopy?.(apply); }}>Copy upgrade apply command</button>
     {/if}
     {#if preparationFailed}<p role="alert">Could not inspect the exact release template.</p>{/if}
     {#if linkFailed}<p role="alert">Could not open the release page.</p>{/if}
