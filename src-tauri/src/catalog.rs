@@ -1206,7 +1206,7 @@ mod tests {
         assert!(!catalog.entries.is_empty());
         assert!(catalog.entries.iter().all(|entry| entry.trusted
             && entry.commit.len() == 40
-            && entry.manifest_sha256.is_some() == super::is_cli_pilot(&entry)));
+            && entry.manifest_sha256.is_some() == super::is_cli_pilot(entry)));
     }
 
     #[test]
