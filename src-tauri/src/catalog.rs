@@ -284,6 +284,9 @@ fn manifest_json(path: &str) -> AppResult<&'static str> {
         "manifests/standalone-cli.json" => Ok(include_str!(
             "../../catalog/manifests/standalone-cli.json"
         )),
+        "manifests/global-secure-access.json" => Ok(include_str!(
+            "../../catalog/manifests/global-secure-access.json"
+        )),
         "manifests/notification-workspace-cli.json" => Ok(include_str!(
             "../../catalog/manifests/notification-workspace-cli.json"
         )),
@@ -549,56 +552,74 @@ pub(crate) fn is_cli_pilot(entry: &CatalogEntry) -> bool {
 }
 
 /// Only these reviewed repository-root templates use the standalone updater.
-pub(crate) fn standalone_cli_slug(entry: &CatalogEntry) -> Option<&'static str> {
+pub(crate) fn standalone_template_name(entry: &CatalogEntry) -> Option<&'static str> {
     if entry.source.as_deref() != Some("bundled")
         || !entry.trusted
         || entry.subdirectory.as_deref().is_some_and(|path| !path.is_empty())
     {
         return None;
     }
-    let slug = match entry.id.as_str() {
-        "auth-notifications" => "azd-auth-notifications",
-        "device-notifications" => "azd-device-notifications",
-        "emergency-access" => "azd-emergency-access",
-        "sysmon" => "azd-sysmon",
-        "maester-automation" => "azd-maester-azureautomation",
-        "maester-azuredevops" => "azd-maester-azuredevops",
-        "maester-containerappjob" => "azd-maester-containerappjob",
-        "maester-functionapp" => "azd-maester-functionapp",
+    let (slug, name) = match entry.id.as_str() {
+        "advanced-auditing" => ("azd-advanced-auditing", "advanced-auditing"),
+        "myworkid" => ("azd-myworkid", "myworkid"),
+        "entra-health-monitoring" => ("azd-entra-health-monitoring", "entra-health-monitoring"),
+        "maester-automation" => ("azd-maester-azureautomation", "azd-maester-azureautomation"),
+        "auth-notifications" => ("azd-auth-notifications", "azd-auth-notifications"),
+        "device-notifications" => ("azd-device-notifications", "azd-device-notifications"),
+        "device-cleanup" => ("azd-device-cleanup", "azd-device-cleanup"),
+        "emergency-access" => ("azd-emergency-access", "azd-emergency-access"),
+        "entra-iga" => ("azd-entra-iga", "azd-entra-iga"),
+        "global-secure-access" => ("azd-global-secure-access", "azd-global-secure-access"),
+        "santa" => ("azd-santa", "azd-santa"),
+        "sysmon" => ("azd-sysmon", "azd-sysmon"),
+        "verified-id" => ("azd-verified-id", "azd-verified-id"),
+        "maester-azuredevops" => ("azd-maester-azuredevops", "azd-maester-azuredevops"),
+        "maester-containerappjob" => ("azd-maester-containerappjob", "azd-maester-containerappjob"),
+        "maester-functionapp" => ("azd-maester-functionapp", "azd-maester-functionapp"),
         _ => return None,
     };
-    (entry.repository == format!("https://github.com/nathanmcnulty/{slug}")).then_some(slug)
+    (entry.repository == format!("https://github.com/nathanmcnulty/{slug}")).then_some(name)
 }
 
 pub(crate) fn validate_standalone_cli_checkout(entry: &CatalogEntry, source: &Path) -> AppResult<()> {
     use crate::inspection_yaml::Value;
-    let slug = standalone_cli_slug(entry)
+    let name = standalone_template_name(entry)
         .ok_or_else(|| AppError::Invalid("Expected a reviewed standalone template.".into()))?;
     let yaml = crate::inspection_yaml::parse(&read_bounded_local_text(
         &source.join("azure.yaml"),
         AZURE_YAML_LIMIT,
         "azure.yaml",
     )?)?;
-    let hooks = yaml.get("hooks").and_then(Value::as_mapping);
-    let unsupported_workflows = yaml.get("workflows").is_some_and(|workflows| {
-        !workflows.as_mapping().is_some_and(|items| items.keys().all(|key| key == "up"))
-    });
-    if yaml.get("name").and_then(Value::as_str) != Some(slug)
-        || !entry.manifest.as_ref().is_some_and(|manifest| manifest.requires_interactive_terminal)
-        || yaml.get("services").is_some()
-        || yaml.get("infra").is_some_and(|infra| {
-            infra.get("hooks").is_some() || infra.get("layers").is_some()
+    let lifecycle_hooks = |node: &Value| {
+        node.as_mapping().is_some()
+            && node.get("hooks").is_none_or(|hooks| {
+                hooks.as_mapping().is_some_and(|hooks| {
+                    hooks.keys().all(|key| matches!(key.as_str(),
+                        "preup" | "postup" | "preprovision" | "postprovision" |
+                        "preinfracreate" | "prepackage" | "predeploy" | "postdeploy" |
+                        "predown" | "postdown"))
+                })
+            })
+    };
+    let (interactive_hooks, windows_hooks, posix_hooks) = hook_characteristics(&yaml);
+    if yaml.get("name").and_then(Value::as_str) != Some(name)
+        || !entry.manifest.as_ref().is_some_and(|manifest| {
+            manifest.requires_interactive_terminal || !interactive_hooks
         })
-        || !hooks.is_some_and(|hooks| {
-            hooks.keys().all(|key| matches!(key.as_str(),
-                "preup" | "postup" | "preprovision" | "postprovision" |
-                "predeploy" | "postdeploy" | "predown" | "postdown"))
-                && hooks.values().any(|hook| hook.get("interactive").and_then(Value::as_bool) == Some(true))
+        || (windows_hooks && !posix_hooks && entry.platforms.iter().any(|os| os != "windows"))
+        || !lifecycle_hooks(&yaml)
+        || !yaml.get("services").is_none_or(|services| {
+            services.as_mapping().is_some_and(|services| services.values().all(lifecycle_hooks))
         })
-        || unsupported_workflows
+        || !yaml.get("infra").is_none_or(|infra| {
+            infra.as_mapping().is_some() && infra.get("hooks").is_none() && infra.get("layers").is_none()
+        })
+        || !yaml.get("workflows").is_none_or(|workflows| {
+            workflows.as_mapping().is_some_and(|workflows| workflows.keys().all(|key| key == "up"))
+        })
     {
         return Err(AppError::Invalid(
-            "The standalone template no longer matches its reviewed interactive preparation flow.".into(),
+            "The standalone template no longer matches its reviewed preparation flow.".into(),
         ));
     }
     Ok(())
@@ -1138,9 +1159,10 @@ mod tests {
 
     use super::is_public_ip;
     use super::{
-        bundled_catalog, external_manifest_digest, inspect_local, normalize_catalog_url,
+        bundled_catalog, entry_by_id, external_manifest_digest, inspect_local, normalize_catalog_url,
         require_catalog_entry_count, require_manifest_digest, require_payload_size, same_origin,
-        template_path, validate_external_snapshot, validate_template_subdirectory,
+        template_path, validate_external_snapshot, validate_standalone_cli_checkout,
+        validate_template_subdirectory,
         AZURE_YAML_LIMIT, MAX_CATALOG_ENTRIES,
     };
     use sha2::{Digest, Sha256};
@@ -1187,6 +1209,27 @@ mod tests {
         #[cfg(windows)]
         for path in [r"C:outside", r"C:\outside", r"\outside", r"\\server\share"] {
             assert!(validate_template_subdirectory(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn standalone_preparation_accepts_service_hooks_but_blocks_init_and_terminal_downgrades() {
+        let source = tempdir().unwrap();
+        let path = source.path().join("azure.yaml");
+        let entry = entry_by_id("myworkid").unwrap();
+        let yaml = "name: myworkid\nservices:\n  web:\n    hooks:\n      prepackage:\n        shell: pwsh\n        run: ./package.ps1\n";
+        fs::write(&path, yaml).unwrap();
+        assert!(validate_standalone_cli_checkout(&entry, source.path()).is_ok());
+
+        for unchecked in [
+            format!("{yaml}hooks:\n  preinit:\n    run: ./init.ps1\n"),
+            yaml.replace("prepackage", "postinit"),
+            format!("{yaml}workflows:\n  init:\n    - azd: up\n"),
+            format!("{yaml}        interactive: true\n"),
+            yaml.replace("name: myworkid", "name: azd-myworkid"),
+        ] {
+            fs::write(&path, unchecked).unwrap();
+            assert!(validate_standalone_cli_checkout(&entry, source.path()).is_err());
         }
     }
 

@@ -22,10 +22,12 @@ import pimPilotManifest from "../../catalog/manifests/pim-pilot.json";
 import pimNotificationsManifest from "../../catalog/manifests/pim-notifications-cli.json";
 import riskBasedCaManifest from "../../catalog/manifests/risk-based-ca-cli.json";
 
+import globalSecureAccessManifest from "../../catalog/manifests/global-secure-access.json";
 import standaloneCliManifest from "../../catalog/manifests/standalone-cli.json";
 import notificationWorkspaceManifest from "../../catalog/manifests/notification-workspace-cli.json";
 
 const bundledManifests = {
+  "manifests/global-secure-access.json": globalSecureAccessManifest,
   "manifests/standalone-cli.json": standaloneCliManifest,
   "manifests/notification-workspace-cli.json": notificationWorkspaceManifest,
   "manifests/pim-notifications-cli.json": pimNotificationsManifest,

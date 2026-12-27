@@ -126,6 +126,18 @@ project initializes the pinned source and saves the selected environment.
 Run the template's setup and deployment commands in that terminal. Auth
 Notifications also needs Node.js 26 and `npm ci` in the prepared directory.
 
+Advanced Auditing and Entra Health Monitoring are listed for Windows. Device
+Cleanup, Entra IGA, Global Secure Access, Verified ID, and the Santa Intune
+Monitor pilot use the same terminal handoff on supported management hosts.
+MyWorkID retains its existing GUI flow. Before Device Cleanup provisioning,
+run the preprovision hook for the saved environment and review its deployment
+plan. For Santa, follow the one-device Intune staging guide in the prepared
+project. The VM experiment is outside the catalog.
+
+Cloud PC Recommendations requires authorized access to its private source.
+Defender Reporting uses its own `scripts/Deploy.ps1` wrapper and locked
+upstream application. Both remain available through their documented CLI paths.
+
 The queue can supply Auth and Device Notifications with
 `AZD_MONITOR_WORKSPACE_RESOURCE_ID` and `AZD_MONITOR_WORKSPACE_LOCATION` when
 the workspace matches the deployment subscription and region. Leave both

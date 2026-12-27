@@ -305,3 +305,42 @@ it("adds notification projects independently and saves only the selected workspa
   await waitFor(() => expect(open).toHaveBeenLastCalledWith("C:\\Deployments\\auth-notifications", "dev"));
   expect(prepare).toHaveBeenCalledTimes(2);
 });
+
+it("prepares Santa and Device Cleanup independently and keeps their deployment instructions with the saved projects", async () => {
+  const prepare = vi.spyOn(bridge, "prepareDeployment");
+  const open = vi.spyOn(bridge, "openExternalTerminal");
+  const run = vi.spyOn(bridge, "startAzdOperation");
+  const data = await bridge.bootstrap();
+  expect(data.catalog.entries.filter(entry => entry.id === "myworkid")).toHaveLength(1);
+  expect(data.catalog.entries.filter(entry => entry.id === "entra-health-monitoring").map(entry => entry.platforms)).toEqual([["windows"]]);
+  expect(data.catalog.entries.find(entry => entry.id === "global-secure-access")?.manifest?.minimumAzdVersion).toBe("1.30.0");
+
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Device Cleanup" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Santa — Intune Monitor pilot" }));
+
+  for (const id of ["device-cleanup", "santa"]) {
+    const queue = within(screen.getByRole("region", { name: "Catalog queue" }));
+    await fireEvent.click(queue.getByRole("button", { name: "Configure next template" }));
+    const destination = `C:\\Deployments\\${id}`;
+    await fireEvent.input(await screen.findByLabelText(/new project destination/i), { target: { value: destination } });
+    for (let step = 0; step < 10 && !screen.queryByRole("heading", { name: "Review deployment" }); step++) {
+      const next = screen.getByRole("button", { name: "Continue" });
+      await waitFor(() => expect(next).toBeEnabled());
+      await fireEvent.click(next);
+    }
+    await fireEvent.click(screen.getByRole("checkbox", { name: /approve pinned template code execution/i }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Prepare and open terminal" }));
+    await waitFor(() => expect(open).toHaveBeenLastCalledWith(destination, "dev"));
+    expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({ templateId: id, destination, environment: "dev" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Mark project prepared and return" }));
+  }
+
+  await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
+  await fireEvent.click(await screen.findByRole("button", { name: /^santa/ }));
+  expect(await screen.findByRole("region", { name: "Interactive deployment" })).toHaveTextContent("docs/deployment.md");
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(run).not.toHaveBeenCalled();
+});

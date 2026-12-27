@@ -357,7 +357,7 @@ pub(crate) async fn check_solution_update(
         return Ok(SolutionUpdate::SourceUnavailable);
     };
     let supports_local_upgrade = crate::catalog::is_cli_pilot(&entry)
-        || crate::catalog::standalone_cli_slug(&entry).is_some();
+        || crate::catalog::standalone_template_name(&entry).is_some();
     let supports_preparation = !supports_local_upgrade
         && entry.subdirectory.as_deref().is_none_or(str::is_empty)
         && !matches!(entry.id.as_str(), "pim-pilot" | "pim-application-adoption");

@@ -2,7 +2,7 @@
 use super::{discover, repository_path, PilotUpgrade, SolutionUpdate};
 use crate::{
     catalog::{
-        entry_by_id, is_cli_pilot, pinned_git_options, standalone_cli_slug,
+        entry_by_id, is_cli_pilot, pinned_git_options, standalone_template_name,
         standalone_release_manifest, validate_cli_pilot_checkout, validate_standalone_cli_checkout,
     },
     command_runner::{capture, git_command, CommandSpec, Executable},
@@ -87,7 +87,7 @@ pub(super) fn project_source(
         ) {
             return Ok(None);
         }
-        if is_cli_pilot(&snapshot.entry) || standalone_cli_slug(&snapshot.entry).is_some() {
+        if is_cli_pilot(&snapshot.entry) || standalone_template_name(&snapshot.entry).is_some() {
             let canonical = entry_by_id(&snapshot.entry.id)?;
             if canonical.repository != snapshot.entry.repository {
                 return Err(invalid(
@@ -243,7 +243,7 @@ fn target_contract(
     let slug = match source.id.as_str() {
         "pim-notifications-cli" => "azd-pim",
         "risk-based-ca-cli" => "azd-risk-based-ca",
-        _ => standalone_cli_slug(&source)
+        _ => standalone_template_name(&source)
             .ok_or_else(|| invalid("The project does not have a reviewed standalone source."))?,
     };
     local_source::inspect(checkout)?;
@@ -275,6 +275,11 @@ fn target_contract(
         // Some standalone releases ship only an azd template. In that case the
         // bundled GUI form remains an advisory contract for the terminal flow.
         if let Some(manifest) = standalone_release_manifest(checkout)? {
+            if !manifest.requires_interactive_terminal
+                && source.manifest.as_ref().is_some_and(|current| current.requires_interactive_terminal)
+            {
+                return Err(invalid("The target release changes the reviewed terminal handoff."));
+            }
             source.manifest = Some(manifest);
             source.manifest_sha256 = Some(hex::encode(Sha256::digest(std::fs::read(
                 checkout.join("azd-gui.json"),
@@ -607,6 +612,20 @@ mod tests {
         let fixtures = std::path::PathBuf::from(
             std::env::var_os("AZD_GUI_TEST_STANDALONE_UPGRADE").expect("stage standalone upgrade fixtures"),
         );
+        check_standalone_upgrade(&fixtures, "device-notifications", "v1.0.0", "v1.1.0").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Entra Health release fixture, azd, git and PowerShell; no network"]
+    async fn actual_standalone_upgrade_with_non_repository_template_name() {
+        let fixtures = std::path::PathBuf::from(
+            std::env::var_os("AZD_GUI_TEST_ENTRA_HEALTH_UPGRADE")
+                .expect("stage the Entra Health upgrade fixture"),
+        );
+        check_standalone_upgrade(&fixtures, "entra-health-monitoring", "v0.0.1", "v0.0.2").await;
+    }
+
+    async fn check_standalone_upgrade(fixtures: &Path, template_id: &str, from_tag: &str, to_tag: &str) {
         let root = tempfile::tempdir().unwrap();
         let database = Database::open(&root.path().join("projects.db")).unwrap();
         let install = root.path().join("installed");
@@ -619,7 +638,7 @@ mod tests {
                 "--subscription".into(), "11111111-1111-1111-1111-111111111111".into(),
                 "--no-prompt".into(),
             ]).cwd(&install),
-            "Could not initialize the actual Device Notifications v1 source",
+            "Could not initialize the standalone base release",
         ).await.unwrap();
         let environment = install.join(".azure/portfolio/.env");
         let saved = std::fs::read(&environment).unwrap();
@@ -636,19 +655,19 @@ mod tests {
         ).await.unwrap();
         let pin = |tag: &str| format!("refs/tags/{tag}^{{commit}}");
         let from_revision = checked(
-            git_command(checkout.path(), ["rev-parse", &pin("v1.0.0")]), "Check base tag",
+            git_command(checkout.path(), ["rev-parse", &pin(from_tag)]), "Check base tag",
         ).await.unwrap().trim().to_owned();
         let to_revision = checked(
-            git_command(checkout.path(), ["rev-parse", &pin("v1.1.0")]), "Check target tag",
+            git_command(checkout.path(), ["rev-parse", &pin(to_tag)]), "Check target tag",
         ).await.unwrap().trim().to_owned();
         let upgrade = PilotUpgrade {
-            from_tag: "v1.0.0".into(), from_revision: from_revision.clone(),
-            to_tag: "v1.1.0".into(), to_revision: to_revision.clone(),
+            from_tag: from_tag.into(), from_revision: from_revision.clone(),
+            to_tag: to_tag.into(), to_revision: to_revision.clone(),
         };
-        let mut entry = entry_by_id("device-notifications").unwrap();
+        let mut entry = entry_by_id(template_id).unwrap();
         entry.commit = from_revision.clone();
         let project = ProjectSummary {
-            id: "standalone".into(), name: "Device Notifications".into(),
+            id: "standalone".into(), name: entry.title.clone(),
             path: install.canonicalize().unwrap().display().to_string(),
             environment: Some("portfolio".into()), template_id: Some(entry.id.clone()),
             revision: Some(from_revision.clone()), last_operation: None, state: "ready".into(),
@@ -676,7 +695,7 @@ mod tests {
         };
         let applied = prepared.apply(&database).await.unwrap();
         assert_eq!(applied.revision.as_deref(), Some(to_revision.as_str()));
-        assert_eq!(database.pilot_upgrade_provenance(&applied.path).unwrap(), (from_revision, "1.1.0".into()));
+        assert_eq!(database.pilot_upgrade_provenance(&applied.path).unwrap(), (from_revision, to_tag.trim_start_matches('v').into()));
         assert_eq!(std::fs::read(&environment).unwrap(), saved);
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "retained report");
         assert_eq!(project_source(&database, &applied).unwrap().unwrap().entry.commit, to_revision);

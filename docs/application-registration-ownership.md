@@ -49,7 +49,7 @@ workflow DNS host independently bound to the saved deployment target.
 An unavailable host keeps verification unavailable, including when the
 Graph body contains a plausible URI. Confirmation consumes the pending verification once and checks the same
 host again. Any failed recheck requires another verification.
-See [the pinned azd-pim producer](https://github.com/nathanmcnulty/azd-pim/blob/88dd0144e76477ce8cb5136f505b2c4f476603a8/scripts/AzdPim.Optional.psm1).
+See [the pinned azd-pim producer](https://github.com/nathanmcnulty/azd-pim/blob/13e2a5a9e6e672d26db5995de7dd397e1fce0a6c/scripts/AzdPim.Optional.psm1).
 
 An explicit null requestedAccessTokenVersion has effective version 1,
 which mismatches this provider's required version 2. An omitted version
@@ -188,7 +188,7 @@ environment, checkpoint digest or absence, deadline and operation nonce.
 Only the affirmative action permits the private checkpoint call.
 
 The four staged checkpoint files are pinned by length and SHA-256 to azd-pim
-`88dd0144e76477ce8cb5136f505b2c4f476603a8`.
+`13e2a5a9e6e672d26db5995de7dd397e1fce0a6c`.
 The staged producer revision is independent of the existing saved-review
 catalog binding and the embedded core pilot.
 GUI qualification uses the four exact files from the merged PIM main tree.
@@ -441,7 +441,7 @@ affected resources, including a pending or failed operation, supersedes it.
 Graph application properties supply no hostname evidence.
 
 The offline registry pins 21 raw provisioning source files from azd-pim
-`88dd0144e76477ce8cb5136f505b2c4f476603a8`. Its projected provisioning view
+`13e2a5a9e6e672d26db5995de7dd397e1fce0a6c`. Its projected provisioning view
 changes only the manifest to defer the project postprovision hook. The package
 includes `AzdPim.OwnedLifecycle.psm1` for the explicit in-process transport.
 

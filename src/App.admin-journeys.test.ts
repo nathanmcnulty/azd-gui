@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: native.openUrl }));
 vi.mock('./lib/bridge', async original => {
  const bridge=await original<typeof import('./lib/bridge')>();
  const {mockBootstrap}=await import('./lib/mock-data');
- return { ...bridge, bootstrap: async () => ({...structuredClone(mockBootstrap), projects:[{id:'pim',name:'Saved PIM project',path:'C:/private-pilot',environment:'recovery',templateId:'pim-pilot',revision:'88dd0144e76477ce8cb5136f505b2c4f476603a8',state:'attention'}, {id:'check',name:'Saved deployment check',path:'C:/private-check',environment:'dev',templateId:'deployment-check',revision:'abc6e896620990e68360a63dd14efda66a3f75cd',state:'ready'}]}), onOperationEvent:async()=>()=>{} };
+ return { ...bridge, bootstrap: async () => ({...structuredClone(mockBootstrap), projects:[{id:'pim',name:'Saved PIM project',path:'C:/private-pilot',environment:'recovery',templateId:'pim-pilot',revision:'13e2a5a9e6e672d26db5995de7dd397e1fce0a6c',state:'attention'}, {id:'check',name:'Saved deployment check',path:'C:/private-check',environment:'dev',templateId:'deployment-check',revision:'9cd11a6a594ab0b51a4e998345759ee73bebb2d6',state:'ready'}]}), onOperationEvent:async()=>()=>{} };
 });
 import App from './App.svelte';
 afterEach(() => { cleanup(); vi.resetAllMocks(); window.localStorage.clear(); });
@@ -80,7 +80,7 @@ it('opens the fixed component guide from a registered PIM project without a save
   await fireEvent.click(guide);
 
   expect(native.openUrl).toHaveBeenCalledExactlyOnceWith(
-    'https://github.com/nathanmcnulty/azd-pim/blob/88dd0144e76477ce8cb5136f505b2c4f476603a8/docs/component-updates.md'
+    'https://github.com/nathanmcnulty/azd-pim/blob/13e2a5a9e6e672d26db5995de7dd397e1fce0a6c/docs/component-updates.md'
   );
   expect(screen.getByText('Modified')).toBeInTheDocument();
   expect(native.invoke).toHaveBeenCalledWith('get_project_template', { projectPath: 'C:/private-pilot' });

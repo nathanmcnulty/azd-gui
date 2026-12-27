@@ -29,7 +29,7 @@ const result = (status: ComponentStatus = "verified"): ComponentProvenanceRead =
 const pimEntry = {
   id: "pim-pilot", source: "bundled", trusted: true,
   repository: "https://github.com/nathanmcnulty/azd-pim",
-  commit: "88dd0144e76477ce8cb5136f505b2c4f476603a8"
+  commit: "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c"
 } as CatalogEntry;
 const pimProject = { ...project, templateId: pimEntry.id, revision: pimEntry.commit };
 
@@ -41,7 +41,7 @@ describe("local component provenance", () => {
     expect(openExternalUrl).not.toHaveBeenCalled();
     await fireEvent.click(await screen.findByRole("button", { name: "Open update guide" }));
     expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(
-      "https://github.com/nathanmcnulty/azd-pim/blob/88dd0144e76477ce8cb5136f505b2c4f476603a8/docs/component-updates.md"
+      "https://github.com/nathanmcnulty/azd-pim/blob/13e2a5a9e6e672d26db5995de7dd397e1fce0a6c/docs/component-updates.md"
     );
     expect(screen.getAllByText("Modified")).toHaveLength(2);
     expect(readComponents).toHaveBeenCalledExactlyOnceWith(pimProject.path);

@@ -106,6 +106,7 @@ describe("catalog contracts", () => {
     "catalog/manifests/deployment-check.json",
     "catalog/manifests/maester-automation.json",
     "catalog/manifests/entra-health-monitoring.json",
+    "catalog/manifests/global-secure-access.json",
     "catalog/manifests/pim-notifications-cli.json",
     "catalog/manifests/risk-based-ca-cli.json"
   ])("validates %s", (path) => {

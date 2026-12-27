@@ -10,6 +10,7 @@ import {
 import type {
   AcknowledgementProof,
   AzdProjectState,
+  CatalogEntry,
   OperationEvent,
   ProjectEnvironment,
   ProjectSummary
@@ -24,6 +25,12 @@ export type ProjectWorkspaceSnapshot = {
   failedSources: number;
 };
 
+export function isReviewedDeploymentCheck(entry: CatalogEntry | undefined): boolean {
+  return entry?.repository === "https://github.com/nathanmcnulty/azd-reference"
+    && entry.subdirectory === "examples/deployment-check"
+    && ["9cd11a6a594ab0b51a4e998345759ee73bebb2d6", "abc6e896620990e68360a63dd14efda66a3f75cd"].includes(entry.commit);
+}
+
 export async function loadProjectWorkspace(project: ProjectSummary): Promise<ProjectWorkspaceSnapshot> {
   const [environmentsResult, templateResult] = await Promise.allSettled([
     project.templateId === 'pim-pilot' ? Promise.resolve([]) : listProjectEnvironments(project.path),
@@ -32,7 +39,8 @@ export async function loadProjectWorkspace(project: ProjectSummary): Promise<Pro
   if (project.templateId === 'pim-pilot' || !cliPilotKind(project.templateId) && templateResult.status === 'fulfilled' && templateResult.value?.entry.repository.replace(/\.git$|\/$/g, '') === 'https://github.com/nathanmcnulty/azd-pim') {
     return { template: templateResult.status === 'fulfilled' ? templateResult.value : null, state: null, environments: [], history: [], currentEnvironment: project.environment, failedSources: 0 };
   }
-  const passiveOverview = project.templateId === 'deployment-check' || templateResult.status === 'fulfilled' && templateResult.value?.entry.repository === 'https://github.com/nathanmcnulty/azd-reference' && templateResult.value.entry.commit === 'abc6e896620990e68360a63dd14efda66a3f75cd' && templateResult.value.entry.subdirectory === 'examples/deployment-check';
+  const passiveOverview = project.templateId === "deployment-check"
+    || (templateResult.status === "fulfilled" && isReviewedDeploymentCheck(templateResult.value?.entry));
   const environments =
     environmentsResult.status === "fulfilled"
       ? environmentsResult.value

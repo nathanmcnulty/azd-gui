@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub const SOURCE: &str = "88dd0144e76477ce8cb5136f505b2c4f476603a8";
+pub const SOURCE: &str = "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c";
 pub const SCOPES: [&str; 4] = [
     "AuthenticationContext.Read.All",
     "Policy.Read.All",

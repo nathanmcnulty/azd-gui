@@ -100,10 +100,17 @@ fn reviewed_role_delta(
         entry.commit.as_str(),
         entry.subdirectory.as_deref(),
     ) {
-        ("https://github.com/nathanmcnulty/azd-maester-azureautomation", "b0e2c791e567dde86cff5effb903b040fc663b06", None) => (
-            "scripts/Setup-PostDeploy.ps1",
-            "infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
-        ),
+        (
+            "https://github.com/nathanmcnulty/azd-maester-azureautomation",
+            "0cb0ec7178c9dc442952669c074ac9de88a6ebc5" | "b0e2c791e567dde86cff5effb903b040fc663b06",
+            None,
+        ) => {
+            reviewed.commit = entry.commit.clone();
+            (
+                "scripts/Setup-PostDeploy.ps1",
+                "infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
+            )
+        }
         ("https://github.com/nathanmcnulty/azd-maester", "1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff", Some("automation-account")) => {
             reviewed.repository = entry.repository.clone();
             reviewed.commit = entry.commit.clone();

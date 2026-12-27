@@ -122,6 +122,7 @@
     startApprovedDeploymentOperation
   } from "./lib/controllers/deployment-controller";
   import {
+    isReviewedDeploymentCheck,
     loadProjectWorkspace,
     startProjectOperation,
     type ProjectAction
@@ -3790,7 +3791,7 @@
                 {/if}
                 <dl class="summary-list"><div><dt>Current path</dt><dd><code>{selectedProject.path}</code></dd></div><div><dt>Retained repository</dt><dd>{selectedProjectTemplate?.entry.repository ?? "Saved contract unavailable"}</dd></div><div><dt>Retained revision</dt><dd><code>{selectedProjectTemplate?.entry.commit ?? selectedProject.revision ?? "unavailable"}</code></dd></div>{#if selectedProjectTemplate}<div><dt>Saved contract digest</dt><dd><code>{selectedProjectTemplate.digest}</code><small>Local consistency for the retained reviewed snapshot; not a publisher signature or a hash of current files.</small></dd></div>{/if}<div><dt>Current working tree</dt><dd>Mutable; current files are not compared with the saved contract.</dd></div><div><dt>Last activity</dt><dd>{selectedProject.lastOperation ?? "No recorded operations"}</dd></div></dl>
               </section>
-              {#if selectedProjectTemplate?.entry.repository === 'https://github.com/nathanmcnulty/azd-reference' && selectedProjectTemplate.entry.commit === 'abc6e896620990e68360a63dd14efda66a3f75cd' && selectedProjectTemplate.entry.subdirectory === 'examples/deployment-check'}
+              {#if selectedProjectTemplate && isReviewedDeploymentCheck(selectedProjectTemplate.entry)}
                 <ProjectVerification project={selectedProject} verificationContext={[data.connections, environmentConfigurationValues, selectedProjectTemplate.digest]} onFinished={verificationFinished} />
               {/if}
               {#if selectedProjectTemplate?.entry.manifest?.applicationOwnership}
@@ -3871,10 +3872,10 @@
                   launchDisabled={!isCliPilot(selectedProjectTemplate?.entry) || !projectEnvironmentReady || hasUnsavedProjectEdits || terminalOpening || Boolean(activeOperationId)} />
               {:else if projectRequiresInteractiveTerminal}
                 <section class="workspace-panel full project-preflight" aria-label="Interactive deployment">
-                  <div class="section-toolbar"><div><h2>Continue in a terminal</h2><p>This template requires interactive prompts. Preview, deploy, and remove resources from the external terminal.</p></div><StatusPill tone="warning" label="Interactive template" /></div>
+                  <div class="section-toolbar"><div><h2>Continue in a terminal</h2><p>Preview, deploy, and remove resources from the external terminal.</p></div><StatusPill tone="warning" label="Interactive template" /></div>
                   <p>The terminal opens in this project with a command for the selected environment. Opening it does not run a deployment. Review the template's instructions before running azd.</p>
-                  {#if selectedProject.templateId === "auth-notifications"}
-                    <p>Install Node.js 26 and run <code>npm ci</code> in the project before running <code>azd up</code>.</p>
+                  {#if selectedProjectTemplate?.entry.source === "bundled"}
+                    <p>{selectedProjectTemplate.entry.description}</p>
                   {/if}
                   {#if !selectedProject.environment}<p>Select or create an environment in Environments first.</p>{/if}
                   {#if hasUnsavedProjectEdits}<p>Save or discard your configuration and advanced-variable edits before opening the terminal.</p>{/if}

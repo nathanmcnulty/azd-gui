@@ -44,13 +44,16 @@ match their respective source locks byte for byte.
 
 - [Deployment check](../catalog/component-locks/deployment-check.json) uses
   `examples/deployment-check/azd-components.lock.json` in Reference at
-  `abc6e896620990e68360a63dd14efda66a3f75cd`.
-- [Maester Automation Account](../catalog/component-locks/maester-automation.json)
+  `9cd11a6a594ab0b51a4e998345759ee73bebb2d6`.
+- [Maester Automation Account](../catalog/component-locks/maester-azureautomation.json)
+  uses the standalone `azd-maester-azureautomation` lock at
+  `0cb0ec7178c9dc442952669c074ac9de88a6ebc5`.
+- [Earlier Maester Automation projects](../catalog/component-locks/maester-automation.json)
   uses `automation-account/azd-components.lock.json` in azd-maester at
   `1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff`.
 - [Selected-role PIM pilot](../catalog/component-locks/pim-pilot.json) uses
   `azd-components.lock.json` in azd-pim at
-  `88dd0144e76477ce8cb5136f505b2c4f476603a8`. Its standalone planner shows
+  `13e2a5a9e6e672d26db5995de7dd397e1fce0a6c`. Its standalone planner shows
   these declarations when the catalog pin matches the bundled native source.
   **Open update guide** opens the azd-pim project guide in your browser. The
   guide has its own reviewed documentation revision alongside the template pin.

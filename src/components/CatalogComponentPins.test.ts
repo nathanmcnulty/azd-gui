@@ -27,9 +27,10 @@ it("switches to Maester's exact lock and clears it for a different template path
 
   const panel = screen.getByRole("region", { name: "Declared template components" });
   const declarations = [
-    ["maester-azd-hooks", "1.0.0"],
+    ["graph-delegated-authentication", "1.3.0"],
+    ["maester-azd-hooks", "1.1.0"],
     ["maester-caddy-viewer", "0.2.2"],
-    ["maester-report-webapp", "0.1.1"]
+    ["maester-report-webapp", "0.2.0"]
   ];
   expect(within(panel).getAllByRole("article")).toHaveLength(declarations.length);
   for (const [name, version] of declarations) {
@@ -37,6 +38,9 @@ it("switches to Maester's exact lock and clears it for a different template path
   }
   expect(panel).not.toHaveTextContent("0.3.2");
   expect(panel).not.toHaveTextContent("Verified");
+
+  await rerender({ entry: { ...maester, commit: "b0e2c791e567dde86cff5effb903b040fc663b06" } });
+  expect(within(panel).getByRole("article", { name: "maester-azd-hooks" })).toHaveTextContent("1.0.0");
 
   await rerender({ entry: { ...maester, subdirectory: "container-app-job" } });
   expect(screen.queryByRole("region", { name: "Declared template components" })).not.toBeInTheDocument();
@@ -89,6 +93,8 @@ it("checks the exact Maester pins on open and supports a live breaking-update re
     state: "fresh",
     checkedAt: new Date().toISOString(),
     updates: [
+      { id: "graph-delegated-authentication", state: "noNewer", version: null, compatibility: "unknown",
+        complete: true, historyIncomplete: false, breakingVersions: [], migrationNotes: [] },
       { id: "maester-azd-hooks", state: "updateAvailable", version: "2.0.0", compatibility: "breaking",
         complete: true, historyIncomplete: false, breakingVersions: ["2.0.0"],
         migrationNotes: ["Upgrade the host to PowerShell 7.6 before adopting this version."] },
@@ -103,8 +109,8 @@ it("checks the exact Maester pins on open and supports a live breaking-update re
   expect(await screen.findByText("Breaking changes declared in 2.0.0.")).toBeInTheDocument();
   expect(screen.getByText("Upgrade the host to PowerShell 7.6 before adopting this version.")).toBeInTheDocument();
   expect(check).toHaveBeenNthCalledWith(1, expect.arrayContaining([
-    expect.objectContaining({ id: "maester-azd-hooks", version: "1.0.0",
-      sourceRevision: "c30bb99fbb89a0fa7b03c314fc52660579acf7cc" })
+    expect.objectContaining({ id: "maester-azd-hooks", version: "1.1.0",
+      sourceRevision: "867ff96cf4fa2eff930ed5dedc46f9cb3b952047" })
   ]), false);
   await fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
   await waitFor(() => expect(check).toHaveBeenNthCalledWith(2, expect.any(Array), true));

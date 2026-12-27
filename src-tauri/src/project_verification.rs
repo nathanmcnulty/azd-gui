@@ -5,7 +5,8 @@ use crate::{
     models::ProjectTemplateSnapshot,
 };
 use std::{path::Path, sync::Arc};
-pub const REVISION: &str = "abc6e896620990e68360a63dd14efda66a3f75cd";
+pub const REVISION: &str = "9cd11a6a594ab0b51a4e998345759ee73bebb2d6";
+const PREVIOUS_REVISION: &str = "abc6e896620990e68360a63dd14efda66a3f75cd";
 const FILES: &[(&str, &str)] = &[
     ("scripts/Test-Deployment.ps1", include_str!("../deployment-check/scripts/Test-Deployment.ps1")),
     ("scripts/Deployment.Validation.psm1", include_str!("../deployment-check/scripts/Deployment.Validation.psm1")),
@@ -15,7 +16,7 @@ const FILES: &[(&str, &str)] = &[
 ];
 pub fn supported(snapshot: &ProjectTemplateSnapshot) -> bool {
     snapshot.entry.repository == "https://github.com/nathanmcnulty/azd-reference"
-        && snapshot.entry.commit == REVISION
+        && matches!(snapshot.entry.commit.as_str(), REVISION | PREVIOUS_REVISION)
         && snapshot.entry.subdirectory.as_deref() == Some("examples/deployment-check")
 }
 pub fn command(

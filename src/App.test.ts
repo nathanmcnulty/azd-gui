@@ -923,7 +923,7 @@ describe("desktop experience", () => {
     await fireEvent.input(destination, { target: { value: "C:\\Deployments\\maester-pinned" } });
     await fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
 
-    expect(await screen.findByText("b0e2c791e567dde86cff5effb903b040fc663b06")).toBeInTheDocument();
+    expect(await screen.findByText("0cb0ec7178c9dc442952669c074ac9de88a6ebc5")).toBeInTheDocument();
     expect(screen.queryByText("Mutable local source")).not.toBeInTheDocument();
   });
 

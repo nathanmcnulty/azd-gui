@@ -14,97 +14,133 @@ type DeploymentFacts = {
 // connections and permission checks remain the source of declared requirements.
 const reviewed: Record<string, DeploymentFacts> = {
   "pim-notifications-cli": {
-    revision: "88dd0144e76477ce8cb5136f505b2c4f476603a8",
+    revision: "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c",
     workspace: "existing",
     permissions: "Plan uses delegated Graph reads for roles, PIM policies, authentication contexts, and Conditional Access. Opt-in enforcement requires delegated writes to PIM rules, authentication contexts, and Conditional Access. Review Graph consent in the CLI and authorize the Teams Workflow destination separately.",
     resources: "Plan starts with notifications off. Sentinel notifications add a scheduled query alert, action group, and Logic App in the PIM resource group.",
     costs: "When notifications are enabled, alert evaluations and Logic App actions. Workspace ingestion and retention are managed with the shared workspace."
   },
   "risk-based-ca-cli": {
-    revision: "cb514b902879b34be5f329b5082d78b316df9a34",
+    revision: "c8305b36377fefe2ce51270b197c5759015dfea6",
     workspace: "existing",
     permissions: "Report-only still writes Conditional Access policies. The CLI requires delegated Graph access to Conditional Access, directory roles, and the exclusion group. It may require Graph consent and separate Teams connector authorization. The notification identity receives Azure Blob Data Contributor for its own storage.",
     resources: "Adds its own scheduled query alert, action group, Logic App, managed identity, and checkpoint and dead-letter storage. Teams connector delivery adds a separate connection and workflow.",
     costs: "Alert evaluations, Logic App actions, and storage capacity and operations. Workspace ingestion and retention are managed with the shared workspace."
   },
   "maester-automation": {
-    revision: "b0e2c791e567dde86cff5effb903b040fc663b06",
+    revision: "0cb0ec7178c9dc442952669c074ac9de88a6ebc5",
     workspace: "none",
     permissions: "Setup grants Graph application roles to the Automation managed identity. Selected features can add Exchange and Teams roles, Azure Reader, Mail.Send, or delegated consent for the App Service dashboard.",
     resources: "Creates an Automation Account, runbook, schedule, and report storage. An App Service dashboard is optional.",
     costs: "Automation job runtime, report storage, and the selected App Service tier if the dashboard is enabled."
   },
   myworkid: {
-    revision: "0a6f0aedbfd2bc3fee47b10f37fda47ed744286c",
+    revision: "25d73938e85dcb961433565fe910a427e52da9fe",
     workspace: "own",
     resources: "Creates its own resource group, Log Analytics workspace, Application Insights, Key Vault, and App Service resources.",
     costs: "App Service tier and runtime, telemetry ingestion and retention, and Key Vault operations."
   },
   "entra-health-monitoring": {
-    revision: "6bc4790be80fb902072d164b9d91268922cd5195",
+    revision: "8c5b4a1d21ebcccacfd500348f78b74b5cf2d2a2",
     workspace: "none",
     resources: "Creates Logic Apps and a Teams connection in its deployment scope.",
     costs: "Logic App executions and connector actions."
   },
   "auth-notifications": {
-    revision: "4adb274597481ca1e1035d7dbca755306964707f",
+    revision: "fd76fa2cfea1162b22692c01ab3fb021b17f62b9",
     workspace: "insights",
     permissions: "Review Graph application roles for the notification identity and the configured Exchange or Teams delivery permissions in the terminal.",
     resources: "A Flex Consumption Function, storage, Insights, and optional Teams bot in the solution group.",
     costs: "Function executions, storage capacity and requests, and telemetry ingestion and retention."
   },
   "device-notifications": {
-    revision: "443bcd2b7879ded227e44937cc1e3c881063724f",
+    revision: "18d4801ab8de94bbea1122bed19ec0312d1c6659",
     workspace: "insights",
     permissions: "Review Graph and Intune permissions for the selected monitoring scope, and authorize the configured delivery routes separately.",
     resources: "A Flex Consumption Function, storage, Insights, and optional Teams bot in the solution group.",
     costs: "Function executions, queue and state storage, and telemetry ingestion and retention."
   },
   "emergency-access": {
-    revision: "664c00fb3fa7f47f1480f4e49513863497c6b832",
+    revision: "b473e073709dcdd536a1c821d1a3d22293630ab4",
     permissions: "Review Entra access for the existing emergency group and the permissions for the selected Azure Monitor or Sentinel delivery mode.",
     resources: "The chosen mode determines the Automation, Functions, Azure Monitor, and Sentinel resources. Existing alert workspaces are configured in the CLI.",
     costs: "Automation and Functions use, alert evaluations, and workspace ingestion and retention where enabled."
   },
   sysmon: {
-    revision: "93a23d11c88276951b781e5a8e2174cb7882bfa9",
+    revision: "35ea12953bb5941c6343025f548b37c201093f78",
     permissions: "Review Azure resource permissions and any additional Intune publishing or Azure VM Run Command authority before selecting endpoints.",
     resources: "Can create a data collection rule and endpoint associations for an existing workspace selected in the terminal.",
     costs: "Sysmon event ingestion and retention when Azure Monitor routing is enabled."
   },
   "maester-azuredevops": {
-    revision: "f15bf7a672fef33b2a31000bce916cefa1a558e4",
+    revision: "de1a534dfe511baab956a5293cbb3d7ad01308b3",
     permissions: "Review Azure DevOps project and service connection access, and the assessment identity's selected Graph roles.",
     resources: "An Azure DevOps pipeline and service connection with Azure report storage and an optional viewer.",
     costs: "Pipeline usage, report storage and requests, and any selected viewer hosting."
   },
   "maester-containerappjob": {
-    revision: "5238ec331594d30de23b991dc9a200acad3452ef",
+    revision: "191ea27cc8a5808cf55e73809f486bfff0dde009",
     permissions: "Review the job identity's Graph roles and any selected registry and Azure access.",
     resources: "A Container Apps job and environment, report storage, and an optional registry and viewer.",
     costs: "Job execution, storage and network usage, and any selected registry or viewer."
   },
   "maester-functionapp": {
-    revision: "0455a6e2aec66dd054c2a4b69f00d6e06c13af98",
+    revision: "3fdfd2e56835b2513196f7161e57e250451ebf80",
     permissions: "Review Graph application roles for the Function identity and additional grants for selected assessments.",
     resources: "A timer-triggered Function App, report and runtime storage, and an optional viewer.",
     costs: "The selected Function hosting plan, storage capacity and requests, and any selected viewer."
   },
+  "advanced-auditing": {
+    revision: "1946fb58b67a0b3eb3b1707e4ee0054e99660041",
+    permissions: "Review Graph consent and the Exchange and Purview authority required for tenant-wide audit and retention changes.",
+    resources: "Creates Azure Automation and can configure monitoring and alert rules.",
+    costs: "Automation job runtime and enabled alert evaluations."
+  },
+  "device-cleanup": {
+    revision: "c209015881563e70dd4b4352a7fb00d2c14db76b",
+    permissions: "Review the template’s deployment plan and workload permissions before provisioning. Discovery defaults still grant permissions and create or reuse tenant groups.",
+    resources: "Creates Azure Automation, Key Vault, and a Logic App. Tenant groups and previously applied device actions require separate cleanup.",
+    costs: "Automation runtime, Logic App actions, and Key Vault operations."
+  },
+  "entra-iga": {
+    revision: "8dc8d9b8cd9769c40c1e5cd3687b76cbfbd4fac0",
+    permissions: "Review the reconciler’s Graph application grants, Azure roles, and selected governance policy scope.",
+    resources: "Creates a Function App, storage, and monitoring. Some configurations also use Logic Apps.",
+    costs: "Function executions, storage, telemetry, and any enabled Logic App actions."
+  },
+  "global-secure-access": {
+    revision: "3f3b99771288d4fd00596d7cc478f606746d0e56",
+    permissions: "Review the applicable administrator roles and Graph consent for any enabled features. GSA or Intune licensing may apply.",
+    resources: "The default creates an Azure resource group. Customer-managed TLS can add Key Vault and CRL storage.",
+    costs: "Key Vault operations and storage when customer-managed TLS is enabled."
+  },
+  "verified-id": {
+    revision: "3ab2f46d8f6f92788effd8dadf4267702302ad9f",
+    permissions: "Review Entra Verified ID administrator access and Key Vault permissions. Domain verification is part of the configured path.",
+    resources: "Creates a Key Vault and can deploy a static site for domain verification.",
+    costs: "Key Vault operations and any selected static-site hosting."
+  },
+  "santa": {
+    revision: "706516f7f5a480842ad5d03c06b7a511ca6c8767",
+    permissions: "The opted-in Intune path requires approved Graph access and exact pilot group and managed-device scope.",
+    resources: "The default AZD path provisions an empty resource group. The opt-in Intune path stages profiles and the Santa PKG for a pilot Mac.",
+    costs: "Intune licensing applies to the managed deployment. The reviewed default does not deploy Azure compute."
+  },
   "deployment-check": {
-    revision: "abc6e896620990e68360a63dd14efda66a3f75cd",
+    revision: "9cd11a6a594ab0b51a4e998345759ee73bebb2d6",
     workspace: "none",
     resources: "Creates a resource group for deployment validation.",
     costs: "The reviewed template declares no metered workload resources."
   },
   "pim-pilot": {
-    revision: "88dd0144e76477ce8cb5136f505b2c4f476603a8",
+    revision: "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c",
     workspace: "none",
     permissions: "The selected-role plan uses read-only Graph scopes. Enforcement has its own existing review and delegated Graph permission requirements.",
     resources: "Native selected-role PIM operates on Entra role rules and Conditional Access. Notification resources belong to the separate CLI-assisted entry.",
     costs: "No Azure notification meters in this workflow. Entra licensing still applies."
   },
   "pim-application-adoption": {
-    revision: "88dd0144e76477ce8cb5136f505b2c4f476603a8",
+    revision: "13e2a5a9e6e672d26db5995de7dd397e1fce0a6c",
     workspace: "none",
     resources: "Reviews existing application and workflow identity evidence and records local ownership.",
     costs: "The adoption review creates no Azure resources."

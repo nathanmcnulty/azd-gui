@@ -519,8 +519,15 @@ pub async fn prepare(
     let selected_entry = entry.as_ref().expect("resolved template");
     let cli_pilot =
         request.source_mode == "catalog" && crate::catalog::is_cli_pilot(selected_entry);
-    let standalone_cli =
-        request.source_mode == "catalog" && crate::catalog::standalone_cli_slug(selected_entry).is_some();
+    let standalone_cli = request.source_mode == "catalog"
+        && crate::catalog::standalone_template_name(selected_entry).is_some();
+    if standalone_cli && !selected_entry.platforms.iter().any(|os| os == std::env::consts::OS) {
+        return Err(AppError::Invalid(format!(
+            "{} supports preparation on {}.",
+            selected_entry.title,
+            selected_entry.platforms.join(", ")
+        )));
+    }
     if standalone_cli && matches!(selected_entry.id.as_str(), "auth-notifications" | "device-notifications") {
         validate_optional_monitor_workspace(&request)?;
     }
@@ -1326,7 +1333,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let entries = crate::catalog::bundled_catalog().unwrap().entries;
         let mut tested = 0;
-        for entry in entries.iter().filter(|entry| crate::catalog::standalone_cli_slug(entry).is_some()) {
+        for entry in entries.iter().filter(|entry| crate::catalog::standalone_template_name(entry).is_some()) {
             let source = sources.join(&entry.id);
             crate::catalog::validate_standalone_cli_checkout(entry, &source).unwrap();
             let mut request = myworkid_request();
@@ -1356,7 +1363,7 @@ mod tests {
             assert!(!destination.join("reports").exists());
             tested += 1;
         }
-        assert_eq!(tested, 8);
+        assert_eq!(tested, 16);
     }
 
     #[tokio::test]
