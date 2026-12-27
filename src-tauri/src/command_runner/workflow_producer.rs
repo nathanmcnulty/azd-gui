@@ -12,7 +12,7 @@ use std::path::Path;
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-pub(super) const REVISION: &str = "630bc558cf78f8da7dce96c782d8704115e001fb";
+pub(super) const REVISION: &str = "479aa58694a95378a275f3851750c451f5086460";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook
@@ -31,13 +31,13 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/Post-Provision.ps1",
-        9944,
-        "7579b753b96a9bf21950a0f23a9f8896c8ff01d8ce8019c1c0e34d79a4ee189d",
+        10226,
+        "a479d4d61c655235b305c6cb25b5e7b66acccb1de943846f8cdd94a16e36631b",
     ),
     (
         "scripts/AzdPim.Common.psm1",
-        27441,
-        "797f24b1f9a621bd135bb318af7373d9e1ea06b8771165896510f51ad9edddd6",
+        28767,
+        "404a2e97e900aca4acf7567b308b5235896be685635d8eb0b2e04a5819f12de9",
     ),
     (
         "scripts/AzdPim.Graph.psm1",
@@ -51,8 +51,8 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
     ),
     (
         "scripts/AzdPim.Authentication.psm1",
-        4556,
-        "d8f506e2c2ad0d4d5018921ee98eaf15967f4f43b052b0d096b23e579ee3fa02",
+        7454,
+        "93e2f6417704b66da0e39f7a08effa659987113755ecb3c35b8e66f896b2d947",
     ),
     (
         "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
@@ -75,13 +75,13 @@ pub(super) const ASSETS: &[(&str, u64, &str)] = &[
 pub(super) const PROVISION_ASSETS: &[(&str, u64, &str)] = &[
     (
         "scripts/Pre-Provision.ps1",
-        5636,
-        "350b2d55677b00dcf4f14348f63eff1d620d47443c72ac3c5f47bf1f30a41739",
+        4378,
+        "a64f225bd84b66d7b2f5378caf40a0a4be7b940cb2128def754631fc830088a3",
     ),
     (
         "scripts/Pre-Down.ps1",
-        2607,
-        "ec70ae45d8b98aab27ad90ab3a71213add174dfdff05ef81d72583b0a411b43e",
+        2864,
+        "fbf583e66bf8f1d4d09f317c4e2076fb8d506e7847125f7d85c8db062f7cb23b",
     ),
     (
         "infra/main.bicep",

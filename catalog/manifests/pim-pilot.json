@@ -7,7 +7,10 @@
       "name": "Owned native PIM session",
       "required": true,
       "scopes": [
-        "Policy.Read.All"
+        "AuthenticationContext.Read.All",
+        "Policy.Read.All",
+        "RoleManagement.Read.Directory",
+        "RoleManagementPolicy.Read.Directory"
       ],
       "reason": "Sign in through Microsoft Graph PowerShell as the selected administrator."
     }

@@ -13,9 +13,10 @@
     projectPath: string;
     onPrepare?: ((template: ReleaseTemplate) => Promise<void>) | undefined;
     prepareDisabled?: boolean;
+    cliAssisted?: boolean;
   }
 
-  let { projectPath, onPrepare = undefined, prepareDisabled = false }: Props = $props();
+  let { projectPath, onPrepare = undefined, prepareDisabled = false, cliAssisted = false }: Props = $props();
 
   type Update =
     | { state: "sourceUnavailable" }
@@ -94,6 +95,9 @@
         <p>Could not read a stable versioned release. Update status is unknown.</p>
       {:else if result.state === "unknown"}
         <p>Release {result.version} is published. The transition from this project's saved pin is unknown.</p>
+        {#if cliAssisted}
+          <p>A local commit without a matching published release tag can have an unknown transition. Use the reviewed local upgrade instructions for this project.</p>
+        {/if}
       {:else if result.state === "current"}
         <p>The saved source pin matches release {result.version}.</p>
       {:else if result.state === "ahead"}

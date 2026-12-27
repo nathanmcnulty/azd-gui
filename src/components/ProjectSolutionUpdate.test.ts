@@ -58,3 +58,15 @@ it("opens preparation only when explicitly requested and passes the exact releas
   await fireEvent.click(configure);
   expect(inspect).toHaveBeenCalledExactlyOnceWith(preparation);
 });
+
+it("shows an untagged CLI pilot transition as unknown and offers local upgrade guidance", async () => {
+  vi.stubGlobal("isTauri", true);
+  mockIPC(() => ({
+    state: "unknown", version: "2.0.0",
+    releaseUrl: "https://github.com/example/azd-example/releases/tag/v2.0.0"
+  }));
+  render(ProjectSolutionUpdate, { projectPath: "C:/Projects/local-pilot", cliAssisted: true });
+  await fireEvent.click(screen.getByRole("button", { name: "Check for solution updates" }));
+  expect(await screen.findByText(/local commit without a matching published release tag/i)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Configure release as a new project" })).not.toBeInTheDocument();
+});

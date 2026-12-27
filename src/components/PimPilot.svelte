@@ -1,6 +1,7 @@
 <script lang="ts">
   import PimSavedOverview from './PimSavedOverview.svelte';
   import StatusPill from './StatusPill.svelte';
+  import { cliPilotKind } from '../lib/cli-pilot';
   import { onDestroy, tick, untrack } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import { invoke } from '@tauri-apps/api/core';
@@ -128,7 +129,7 @@
   {#if projectPath}<PimSavedOverview {projectPath} {environment} refreshKey={[input, result, error, busy, selectedProject, sourceContext]} />{/if}
   <p>Choose a registered azd-pim project and environment. Sign-in for this stage requests write permissions; it does not approve application or new consent.</p>
   <button class="secondary" onclick={registerWorkspace} disabled={busy}>Register pilot workspace</button>
-  <label>Project <select bind:value={projectPath} disabled={busy}><option value="">Select project</option>{#each projects as project}<option value={project.path}>{project.name} — {project.path}</option>{/each}</select></label>
+  <label>Project <select bind:value={projectPath} disabled={busy}><option value="">Select project</option>{#each projects.filter(project => !cliPilotKind(project.templateId)) as project}<option value={project.path}>{project.name} — {project.path}</option>{/each}</select></label>
   <label>Environment <input bind:value={environment} onchange={selectEnvironment} disabled={busy} /></label>
   <button class="secondary" onclick={saveDraft} disabled={!projectPath || busy}>Save pilot configuration locally</button>
   <button class="secondary" onclick={restore} disabled={!projectPath || busy}>Restore saved pilot configuration</button>

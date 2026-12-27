@@ -89,7 +89,7 @@ whose acknowledgement depends on a complete native provider result.
 ## Pinned planner and process boundary
 
 `src-tauri/pim-template/source.json` pins azd-pim commit
-`630bc558cf78f8da7dce96c782d8704115e001fb` and the original module/license byte hashes.
+`479aa58694a95378a275f3851750c451f5086460` and the original module/license byte hashes.
 The companion change adds `New-AzdPimReadPlan` to the template's Graph module. It
 invokes the existing `New-AzdPimPlan` with no deployment state and an explicit reader,
 rejects unsupported extensions/mode, blocks write methods and request bodies, and
@@ -119,19 +119,16 @@ limit change; the workflow does not silently truncate their plan.
 
 ## Required delegated read permissions
 
-The workflow requests exactly these three permissions, without a write permission
-or `.default`:
+The workflow requests these four delegated read permissions.
 
 | Permission | Planner reads |
 | --- | --- |
-| `RoleManagement.Read.Directory` | Role definitions and directory role-policy assignments/policies/rules |
+| `RoleManagement.Read.Directory` | Role definitions |
+| `RoleManagementPolicy.Read.Directory` | Directory role-policy assignments, policies and rules |
 | `Policy.Read.All` | Conditional Access policies and authentication strengths |
 | `AuthenticationContext.Read.All` | Authentication context references |
 
-Microsoft documents `RoleManagement.Read.Directory` as sufficient for both
-[role definitions](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roledefinitions?view=graph-rest-beta)
-and [role-management policies](https://learn.microsoft.com/en-us/graph/api/policyroot-list-rolemanagementpolicies?view=graph-rest-1.0),
-so an additional role-policy permission is unnecessary. See also the permissions for
+Microsoft lists `RoleManagementPolicy.Read.Directory` as the least-privileged delegated scope for [role-policy assignments](https://learn.microsoft.com/en-us/graph/api/policyroot-list-rolemanagementpolicyassignments?view=graph-rest-1.0). See also the permissions for
 [Conditional Access](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-list-policies?view=graph-rest-beta),
 [authentication strengths](https://learn.microsoft.com/en-us/graph/api/authenticationstrengthroot-list-policies?view=graph-rest-1.0)
 and [authentication contexts](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-list-authenticationcontextclassreferences?view=graph-rest-1.0).

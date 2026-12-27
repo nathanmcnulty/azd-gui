@@ -4528,9 +4528,12 @@ $plan=Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json -Depth 100
             self.control("pilot", 0);
             let mut binding = pim_review().binding;
             binding.purpose = Some("pimPilot".into());
-            binding
-                .scopes
-                .retain(|scope| scope != "AuthenticationContext.Read.All");
+            binding.scopes.retain(|scope| {
+                !matches!(
+                    scope.as_str(),
+                    "AuthenticationContext.Read.All" | "RoleManagementPolicy.Read.Directory"
+                )
+            });
             binding
                 .scopes
                 .push("AuthenticationContext.ReadWrite.All".into());

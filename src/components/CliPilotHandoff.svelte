@@ -13,6 +13,12 @@
   let target = $derived(/^[a-z0-9_.()-]{1,64}$/i.test(environment) ? `"${environment}"` : "");
   let deploy = $derived(target ? `azd up --environment ${target}` : "");
   let remove = $derived(target ? `azd down --environment ${target}` : "");
+  let workspaceVariable = $derived(kind === "pim" ? "AZD_PIM_SENTINEL_WORKSPACE_RESOURCE_ID" : "AZD_CA_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID");
+  let workspacePreview = $derived(target && kind ? [
+    `$workspaceId = azd env get-value ${workspaceVariable} --environment ${target} --no-prompt`,
+    'if ($LASTEXITCODE -ne 0 -or -not $workspaceId) { throw "The saved workspace ID could not be read." }',
+    `./scripts/Select-SharedWorkspace.ps1 -Environment ${target} -ResourceId $workspaceId`
+  ].join("\n") : "");
 </script>
 
 <section class="workspace-panel full" aria-label="CLI pilot handoff">
@@ -21,8 +27,13 @@
   <button class="secondary compact" onclick={() => onCopy(directory)}>Copy project directory</button>
 
   {#if target}
+    <h3>Preview the shared workspace</h3>
+    <p>Run this in PowerShell 7.6 from the project directory. Check that the selector returns the intended workspace and region.</p>
+    <pre><code>{workspacePreview}</code></pre>
+    <button class="secondary compact" onclick={() => onCopy(workspacePreview)}>Copy workspace preview command</button>
+
     <h3>Deploy</h3>
-    <p>Before deploying, run <code>scripts/Select-SharedWorkspace.ps1</code> in PowerShell 7.6 with the selected environment and saved workspace ID. Check that it returns the intended workspace and region from an independently managed group. Then run <code>{deploy}</code> after review.</p>
+    <p>Run <code>{deploy}</code> after review.</p>
     {#if kind === "pim"}
       <p>Start in plan mode with notifications disabled and review the selected roles. For notifications, confirm the shared workspace receives Entra AuditLogs, set <code>AZD_PIM_NOTIFICATION_MODE=sentinel</code> and supply the private Teams Workflow callback in the local azd environment. Set <code>AZD_PIM_MODE=enforced</code> only after reviewing the role and policy changes. Rerun the command and confirm the tenant at the CLI prompt. Leave session revocation off for this pilot.</p>
     {:else}
@@ -34,7 +45,7 @@
     <p>Review the exact release and its permission and configuration changes. From this project, follow its README and use <code>scripts/Update-Solution.ps1</code> with a separate trusted clone and explicit stable release tags. Preview the patch before applying it. The saved catalog pin records the original preparation. Preserve ownership checkpoints and the workspace binding. Review the local changes and rerun the standard CLI flow only after approval.</p>
 
     <h3>Remove</h3>
-    <p>Before running <code>{remove}</code>, verify the exact Azure deletion scope and export any required evidence. Keep the shared workspace and the other pilot's resource group outside the deletion scope. Review tenant cleanup against saved ownership records separately.</p>
+    <p>Before running <code>{remove}</code>, verify the exact Azure deletion scope. Keep the shared workspace and the other pilot's resource group outside the deletion scope. Review tenant cleanup against saved ownership records separately.</p>
     {#if kind === "pim"}
       <p>Default removal preserves Entra configuration. The optional Conditional Access cleanup leaves PIM rules and authentication contexts for separate review.</p>
     {:else}
@@ -47,4 +58,5 @@
 
 <style>
   code { overflow-wrap: anywhere; }
+  pre { white-space: pre-wrap; }
 </style>

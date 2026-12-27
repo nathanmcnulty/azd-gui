@@ -3756,7 +3756,7 @@
             </div>
           </div>
           {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
-            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} prepareDisabled={queueBusy} />
+            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} cliAssisted={Boolean(cliPilotKind(selectedProject.templateId))} prepareDisabled={queueBusy} />
           {/key}
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">

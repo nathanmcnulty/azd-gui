@@ -36,9 +36,12 @@ impl Input {
         }
         let mut binding = self.input.clone().review()?.binding;
         binding.purpose = Some("pimPilot".into());
-        binding
-            .scopes
-            .retain(|scope| scope != "AuthenticationContext.Read.All");
+        binding.scopes.retain(|scope| {
+            !matches!(
+                scope.as_str(),
+                "AuthenticationContext.Read.All" | "RoleManagementPolicy.Read.Directory"
+            )
+        });
         binding
             .scopes
             .push("AuthenticationContext.ReadWrite.All".into());
@@ -70,6 +73,14 @@ impl Input {
             .project_by_path(&self.project_path)?
             .ok_or_else(|| AppError::Invalid("Select a registered PIM project.".into()))?;
         let snapshot = state.database.project_template_exact(&project.path)?;
+        if snapshot
+            .as_ref()
+            .is_some_and(|snapshot| crate::catalog::is_cli_pilot(&snapshot.entry))
+        {
+            return Err(AppError::Invalid(
+                "Use the CLI handoff for this project. Native PIM application uses a separate pilot workspace.".into(),
+            ));
+        }
         if project.template_id.as_deref()
             == Some(crate::application_ownership::review_profile::PRODUCTION_PROFILE)
             || snapshot

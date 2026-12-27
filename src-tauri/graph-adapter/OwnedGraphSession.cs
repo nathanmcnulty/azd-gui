@@ -181,8 +181,8 @@ public sealed partial class OwnedGraphSession : IDisposable
         [RoleDefinitionsUri] = "RoleManagement.Read.Directory",
         ["https://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions?$filter=isPrivileged%20eq%20true"] = "RoleManagement.Read.Directory",
         ["https://graph.microsoft.com/beta/roleManagement/directory/roleDefinitions?$filter=isPrivileged%20eq%20false"] = "RoleManagement.Read.Directory",
-        ["https://graph.microsoft.com/v1.0/policies/roleManagementPolicyAssignments?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$top=999"] = "RoleManagement.Read.Directory",
-        ["https://graph.microsoft.com/v1.0/policies/roleManagementPolicies?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$expand=rules&$top=999"] = "RoleManagement.Read.Directory",
+        ["https://graph.microsoft.com/v1.0/policies/roleManagementPolicyAssignments?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$top=999"] = "RoleManagementPolicy.Read.Directory",
+        ["https://graph.microsoft.com/v1.0/policies/roleManagementPolicies?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$expand=rules&$top=999"] = "RoleManagementPolicy.Read.Directory",
         ["https://graph.microsoft.com/v1.0/identity/conditionalAccess/authenticationContextClassReferences"] = "AuthenticationContext.Read.All",
         ["https://graph.microsoft.com/beta/identity/conditionalAccess/policies?$top=999"] = "Policy.Read.All",
         ["https://graph.microsoft.com/v1.0/policies/authenticationStrengthPolicies"] = "Policy.Read.All"
@@ -220,7 +220,14 @@ public sealed partial class OwnedGraphSession : IDisposable
             string? requiredScope;
             if (!PimReads.TryGetValue(uri, out requiredScope) && !pimContinuations.Remove(uri, out requiredScope))
                 throw new GraphBoundaryException("UnregisteredPimRead");
-            if (!options.Scopes.Contains(requiredScope, StringComparer.OrdinalIgnoreCase) && !(options.Purpose == "pimPilot" && requiredScope == "AuthenticationContext.Read.All" && options.Scopes.Contains("AuthenticationContext.ReadWrite.All", StringComparer.OrdinalIgnoreCase)))
+            var pilotEquivalent = options.Purpose == "pimPilot" ? requiredScope switch
+            {
+                "AuthenticationContext.Read.All" => "AuthenticationContext.ReadWrite.All",
+                "RoleManagementPolicy.Read.Directory" => "RoleManagementPolicy.ReadWrite.Directory",
+                _ => null
+            } : null;
+            if (!options.Scopes.Contains(requiredScope, StringComparer.OrdinalIgnoreCase) &&
+                (pilotEquivalent is null || !options.Scopes.Contains(pilotEquivalent, StringComparer.OrdinalIgnoreCase)))
                 throw new GraphBoundaryException("GraphDelegatedScopeMissing");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
@@ -361,7 +368,7 @@ public sealed partial class OwnedGraphSession : IDisposable
             "AuthenticationContext.ReadWrite.All", "Policy.Read.All", "Policy.ReadWrite.ConditionalAccess", "RoleManagement.Read.Directory", "RoleManagementPolicy.ReadWrite.Directory" }.OrderBy(s => s)))
             throw new GraphBoundaryException("InvalidPimSession");
         if (options.Purpose == "pimPlan" && (options.ProbeUri != "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id" ||
-            options.Scopes.Any(s => s is not ("AuthenticationContext.Read.All" or "Policy.Read.All" or "RoleManagement.Read.Directory"))))
+            options.Scopes.Any(s => s is not ("AuthenticationContext.Read.All" or "Policy.Read.All" or "RoleManagement.Read.Directory" or "RoleManagementPolicy.Read.Directory"))))
             throw new GraphBoundaryException("InvalidPimSession");
         if (!Guid.TryParse(options.ClientId, out var client) || client == Guid.Empty ||
             !Guid.TryParse(options.TenantId, out var tenant) || tenant == Guid.Empty ||

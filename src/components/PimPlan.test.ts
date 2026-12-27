@@ -9,7 +9,7 @@ const review: api.PimPlanReview = {
   sourceCommit: 'pinned-template', binding: {
     requirementsDigest: 'reviewed-config', account: 'operator@example.test',
     tenantId: '11111111-1111-4111-8111-111111111111', clientId: '22222222-2222-4222-8222-222222222222',
-    scopes: ['AuthenticationContext.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory']
+    scopes: ['AuthenticationContext.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory', 'RoleManagementPolicy.Read.Directory']
   }, configuration: { previewExistingObjects: false, privilegedRoleIds: ['33333333-3333-4333-8333-333333333333'], lessPrivilegedRoleIds: [],
     privilegedAuthenticationProfile: 'mfa', lessPrivilegedAuthenticationProfile: 'mfa',
     privilegedDeviceRequirement: 'none', lessPrivilegedDeviceRequirement: 'none' }

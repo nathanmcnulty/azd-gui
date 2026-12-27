@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub const SOURCE: &str = "630bc558cf78f8da7dce96c782d8704115e001fb";
-pub const SCOPES: [&str; 3] = [
+pub const SOURCE: &str = "479aa58694a95378a275f3851750c451f5086460";
+pub const SCOPES: [&str; 4] = [
     "AuthenticationContext.Read.All",
     "Policy.Read.All",
     "RoleManagement.Read.Directory",
+    "RoleManagementPolicy.Read.Directory",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

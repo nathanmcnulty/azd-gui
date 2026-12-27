@@ -561,8 +561,14 @@ pub async fn prepare(
     let reviewed_checkout = if request.source_mode == "externalCatalog" || cli_pilot {
         let entry = entry.as_ref().expect("resolved template");
         let checkout =
-            checkout_pinned_template(cache_root, &entry.repository, &entry.commit, &entry.id)
-                .await?;
+            checkout_pinned_template(cache_root, &entry.repository, &entry.commit, &entry.id).await;
+        let checkout = match checkout {
+            Err(error) if cli_pilot => return Err(AppError::Invalid(format!(
+                "Could not retrieve the exact CLI pilot source {} at {}. A local-only commit must be published to the configured repository before catalog preparation. {error}",
+                entry.repository, entry.commit
+            ))),
+            result => result?,
+        };
         let source = template_path(checkout.path(), entry)?;
         if cli_pilot {
             crate::catalog::validate_cli_pilot_checkout(entry, &source)?;

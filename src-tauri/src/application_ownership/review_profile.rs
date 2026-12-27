@@ -8,7 +8,7 @@ pub(crate) const SWITCH: &str = "AZD_GUI_PIM_REVIEW_ENABLED";
 const OBJECT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_OBJECT_ID";
 const CLIENT: &str = "AZD_GUI_PIM_REVIEW_APPLICATION_CLIENT_ID";
 pub(crate) const PRODUCTION_PROFILE: &str = "pim-application-adoption";
-const PRODUCTION_REVISION: &str = "630bc558cf78f8da7dce96c782d8704115e001fb";
+const PRODUCTION_REVISION: &str = "479aa58694a95378a275f3851750c451f5086460";
 const REPOSITORY: &str = "https://github.com/nathanmcnulty/azd-pim";
 // Synthetic saved-review contract identity. The independent checkpoint and
 // deployment packages have their own shipping byte pins. Do not use a

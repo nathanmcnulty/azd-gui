@@ -21,7 +21,7 @@ const MAX_STATE: u64 = 1024 * 1024;
 // ASCII bytes), timestamps and containers. Never use this for normal adoption.
 const MAX_RECOVERY_STATE: u64 = 6 * MAX_STATE + 4096;
 
-// azd-pim 630bc558cf78f8da7dce96c782d8704115e001fb. Script, both imported
+// azd-pim 479aa58694a95378a275f3851750c451f5086460. Script, both imported
 // modules and compiled helper, in that order.
 // Pin raw bytes, never a path supplied by the project or the renderer.
 const ASSETS: [(&str, usize, &str); 4] = [
@@ -32,8 +32,8 @@ const ASSETS: [(&str, usize, &str); 4] = [
     ),
     (
         "AzdPim.Common.psm1",
-        27441,
-        "797f24b1f9a621bd135bb318af7373d9e1ea06b8771165896510f51ad9edddd6",
+        28767,
+        "404a2e97e900aca4acf7567b308b5235896be685635d8eb0b2e04a5819f12de9",
     ),
     (
         "AzdPim.Optional.psm1",

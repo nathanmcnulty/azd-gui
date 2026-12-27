@@ -99,6 +99,8 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
   const run = vi.spyOn(bridge, "startAzdOperation");
   const open = vi.spyOn(bridge, "openExternalTerminal");
   const signIn = vi.spyOn(bridge, "requestGraphSession");
+  const copy = vi.fn(async (_command: string) => {});
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: copy } }));
   const workspace = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/foundation/providers/Microsoft.OperationalInsights/workspaces/shared-monitor";
 
   render(App);
@@ -151,6 +153,12 @@ it("prepares both shared-workspace pilots from the queue and keeps deployment in
 
     const instructions = within(await screen.findByRole("region", { name: "CLI pilot handoff" }));
     expect(instructions.getByText(directory)).toBeVisible();
+    await fireEvent.click(instructions.getByRole("button", { name: "Copy workspace preview command" }));
+    expect(copy).toHaveBeenLastCalledWith([
+      `$workspaceId = azd env get-value ${pilot.prefix}_RESOURCE_ID --environment "${pilot.env}" --no-prompt`,
+      'if ($LASTEXITCODE -ne 0 -or -not $workspaceId) { throw "The saved workspace ID could not be read." }',
+      `./scripts/Select-SharedWorkspace.ps1 -Environment "${pilot.env}" -ResourceId $workspaceId`
+    ].join("\n"));
     expect(instructions.getByText(`azd up --environment "${pilot.env}"`)).toBeVisible();
     expect(instructions.getByText(`azd down --environment "${pilot.env}"`)).toBeVisible();
     expect(instructions.getByText("scripts/Update-Solution.ps1")).toBeVisible();

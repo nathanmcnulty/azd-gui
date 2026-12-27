@@ -125,7 +125,7 @@ try {
             }
             elseif ($request.action -eq 'pimPlan') {
                 if (-not $connected) { throw 'No owned authenticated session.' }
-                $requiredScopes = @('AuthenticationContext.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory')
+                $requiredScopes = @('AuthenticationContext.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory', 'RoleManagementPolicy.Read.Directory')
                 if ($binding.purpose -cne 'pimPlan') { throw 'PIM session purpose required.' }
                 if ((($binding.scopes | Sort-Object) -join ',') -cne ($requiredScopes -join ',')) { throw 'PIM read-only scope contract mismatch.' }
                 # These modules are embedded from the pinned public template by

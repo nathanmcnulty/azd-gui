@@ -45,7 +45,7 @@ public static class PimReaderChecks
             Mode("good");
             var options = new SessionOptions("offline-fixture", "operator@example.test",
                 "11111111-1111-4111-8111-111111111111", "14d82eec-204b-4c2f-b7e8-296a70dab67e",
-                "https://graph.microsoft.com", scopes ?? ["RoleManagement.Read.Directory", "Policy.Read.All", "AuthenticationContext.Read.All"],
+                "https://graph.microsoft.com", scopes ?? ["RoleManagement.Read.Directory", "RoleManagementPolicy.Read.Directory", "Policy.Read.All", "AuthenticationContext.Read.All"],
                 "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies?$top=1&$select=id", "pimPlan");
             Http = new Handler(response);
             var fake = new FakeGraphCredential(options, control);
@@ -109,6 +109,17 @@ public static class PimReaderChecks
     public static int Run(string root)
     {
         int checks = VerifySingleRequestTransport();
+        const string policyAssignments = "https://graph.microsoft.com/v1.0/policies/roleManagementPolicyAssignments?$filter=scopeId%20eq%20%27%2F%27%20and%20scopeType%20eq%20%27DirectoryRole%27&$top=999";
+        using (var fixture = new Fixture(root, _ => Json("{\"value\":[]}")))
+        {
+            fixture.Session.ReadPimJson(policyAssignments);
+            Check(fixture.Http.Calls == 1, "The read-only role policy scope must permit the policy assignment read.");
+        }
+        using (var fixture = new Fixture(root, _ => Json("{\"value\":[]}"), ["Policy.Read.All", "RoleManagement.Read.Directory"]))
+        {
+            Reject(() => fixture.Session.ReadPimJson(policyAssignments));
+            Check(fixture.Http.Calls == 0, "A policy read without its registered scope reached Graph.");
+        }
         using (var fixture = new Fixture(root, _ => Json("{\"value\":[]}")))
         {
             fixture.Mode("client");
