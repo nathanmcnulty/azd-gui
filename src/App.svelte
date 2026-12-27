@@ -3763,7 +3763,11 @@
             </div>
           </div>
           {#key JSON.stringify([selectedProject.path, selectedProject.templateId, selectedProject.revision, selectedProjectTemplate?.digest])}
-            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} cliAssisted={Boolean(cliPilotKind(selectedProject.templateId))} onCopy={copyText} prepareDisabled={queueBusy} />
+            <ProjectSolutionUpdate projectPath={selectedProject.path} onPrepare={cliPilotKind(selectedProject.templateId) ? undefined : prepareRelease} cliAssisted={Boolean(cliPilotKind(selectedProject.templateId))} onUpgraded={async (project, version) => {
+              data = { ...data, projects: data.projects.map((saved) => saved.path === project.path ? project : saved) };
+              addSystemLog(`Verified local upgrade to ${version} at ${project.revision}.`, "success");
+              if (selectedProject?.path === project.path) await openProjectWorkspace(project);
+            }} prepareDisabled={queueBusy || hasUnsavedProjectEdits} />
           {/key}
           <ProjectComponentProvenance project={selectedProject} projectEntry={selectedProjectTemplate?.entry} />
           <nav class="project-tabs" aria-label="Project sections">

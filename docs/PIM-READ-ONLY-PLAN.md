@@ -89,7 +89,7 @@ whose acknowledgement depends on a complete native provider result.
 ## Pinned planner and process boundary
 
 `src-tauri/pim-template/source.json` pins azd-pim commit
-`5d0d56378d85ce96a6a4eb388a59062b76dc1bbc` and the original module/license byte hashes.
+`5e86e94391dc2cf1bc44d4981e8988c3e76eaa2d` and the original module/license byte hashes.
 The companion change adds `New-AzdPimReadPlan` to the template's Graph module. It
 invokes the existing `New-AzdPimPlan` with no deployment state and an explicit reader,
 rejects unsupported extensions/mode, blocks write methods and request bodies, and

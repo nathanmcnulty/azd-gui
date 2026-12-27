@@ -6,6 +6,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::HashSet, time::Duration};
 use tauri::State;
 
+pub(crate) mod pilot;
+
 const ASSET: &str = "azd-solution-update.json";
 
 #[derive(Deserialize)]
@@ -56,8 +58,8 @@ pub(crate) struct ReleaseTemplate {
     revision: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PilotUpgrade {
     from_tag: String,
     from_revision: String,
@@ -253,6 +255,9 @@ async fn discover(
             release_url,
         });
     }
+    let upgrade = cli_pilot
+        .then(|| pilot_upgrade(&tags, &installed, revision, &release.tag_name, target_sha))
+        .flatten();
     let preparation = supports_preparation.then(|| ReleaseTemplate {
         repository: format!("https://github.com/{repository}"),
         revision: target_sha.into(),
@@ -279,6 +284,7 @@ async fn discover(
             release_url,
             transition,
             preparation,
+            pilot_upgrade: upgrade,
         },
         None => unknown(preparation),
     })
@@ -312,6 +318,7 @@ fn pilot_upgrade(
 pub(crate) async fn check_solution_update(
     state: State<'_, AppState>,
     project_path: String,
+    include_legacy: Option<bool>,
 ) -> AppResult<SolutionUpdate> {
     let Some(project) = state
         .database
@@ -321,6 +328,15 @@ pub(crate) async fn check_solution_update(
     else {
         return Ok(SolutionUpdate::SourceUnavailable);
     };
+    if include_legacy == Some(true) {
+        if let Some(source) = pilot::project_source(&state.database, &project)? {
+            let repository =
+                repository_path(&source.entry.repository).expect("bundled pilot repository");
+            return Ok(discover(repository, &source.entry.commit, false, true)
+                .await
+                .unwrap_or(SolutionUpdate::ReleaseUnavailable));
+        }
+    }
     let entry = match state.database.project_template_exact(&project.path) {
         Ok(Some(snapshot)) => Some(snapshot.entry),
         Ok(None) => crate::catalog::bundled_catalog()?

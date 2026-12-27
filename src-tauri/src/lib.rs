@@ -79,6 +79,7 @@ pub struct AppState {
     tool_install_approvals: tools::ToolInstallApprovals,
     graph_sessions: graph_session::GraphSessions,
     option_views: options_provider::Cache,
+    pilot_upgrade: solution_updates::pilot::Pending,
 }
 
 impl AppState {
@@ -215,6 +216,7 @@ async fn clear_local_app_data(app: AppHandle, state: State<'_, AppState>) -> App
     }
     std::fs::create_dir_all(&state.template_cache)?;
     state.graph_sessions.dispose().await;
+    state.pilot_upgrade.clear()?;
     state.database.clear_local_data()?;
     state
         .inspected_manifests
@@ -1720,6 +1722,7 @@ mod requirement_snapshot_caller_tests {
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
             option_views: Default::default(),
+            pilot_upgrade: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(
@@ -3402,6 +3405,7 @@ pub fn run() {
                 tool_install_approvals: tools::ToolInstallApprovals::default(),
                 graph_sessions: crate::graph_session::GraphSessions::default(),
                 option_views: Default::default(),
+                pilot_upgrade: Default::default(),
             });
             Ok(())
         })
@@ -3476,6 +3480,9 @@ pub fn run() {
             get_template_component_provenance,
             component_updates::check_component_updates,
             solution_updates::check_solution_update,
+            solution_updates::pilot::preview_pilot_upgrade,
+            solution_updates::pilot::apply_pilot_upgrade,
+            solution_updates::pilot::discard_pilot_upgrade,
             get_project_report_artifacts,
             list_project_environments,
             create_project_environment,
@@ -4025,6 +4032,7 @@ mod draft_tests {
             tool_install_approvals: crate::tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
             option_views: Default::default(),
+            pilot_upgrade: Default::default(),
         };
 
         let (allowed, sensitive) = draft_keys(&state, "entra-health-monitoring").unwrap();
@@ -4078,6 +4086,7 @@ mod acknowledgement_caller_tests {
             tool_install_approvals: tools::ToolInstallApprovals::default(),
             graph_sessions: crate::graph_session::GraphSessions::default(),
             option_views: Default::default(),
+            pilot_upgrade: Default::default(),
         };
         let mut entry = catalog::entry_by_id("myworkid").unwrap();
         entry.manifest = Some(fixture_manifest());

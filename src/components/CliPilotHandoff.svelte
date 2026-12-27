@@ -47,7 +47,7 @@
     <button class="secondary compact" onclick={() => onCopy(deploy)}>Copy azd up command</button>
 
     <h3>Upgrade</h3>
-    <p>Review the exact release and its permission and configuration changes. From this project, follow its README and use <code>scripts/Update-Solution.ps1</code> with a separate trusted clone and explicit stable release tags. Preview the patch before applying it. The saved catalog pin records the original preparation. Preserve ownership checkpoints and the workspace binding. Review the local changes and rerun the standard CLI flow only after approval.</p>
+    <p>Use Solution updates to review and apply a verified release locally. For a manual upgrade, run <code>scripts/Update-Solution.ps1</code> from the reviewed target checkout while keeping your working directory in the installed project. Pass the trusted source clone and explicit stable release tags. Preview the patch before applying it. The GUI records the installed pin after a verified GUI upgrade. Preserve ownership checkpoints and the workspace binding. Review the local changes and rerun the standard CLI flow only after approval.</p>
 
     <h3>Remove</h3>
     <p>Before running <code>{remove}</code>, verify the exact Azure deletion scope. Keep the shared workspace and the other pilot's resource group outside the deletion scope. Review tenant cleanup against saved ownership records separately.</p>

@@ -1754,6 +1754,7 @@ pub(crate) mod tests {
                     tool_install_approvals: Default::default(),
                     graph_sessions: Default::default(),
                     option_views: Default::default(),
+                    pilot_upgrade: Default::default(),
                 },
                 project,
             };

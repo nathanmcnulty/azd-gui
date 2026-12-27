@@ -11,7 +11,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{path::Path, sync::Mutex};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 fn column_exists(connection: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -134,6 +134,18 @@ fn migrate(connection: &mut Connection) -> AppResult<()> {
     if !column_exists(&transaction, "projects", "selection_revision")? {
         transaction.execute(
             "ALTER TABLE projects ADD COLUMN selection_revision INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !column_exists(&transaction, "projects", "original_source_revision")? {
+        transaction.execute(
+            "ALTER TABLE projects ADD COLUMN original_source_revision TEXT",
+            [],
+        )?;
+    }
+    if !column_exists(&transaction, "projects", "installed_template_version")? {
+        transaction.execute(
+            "ALTER TABLE projects ADD COLUMN installed_template_version TEXT",
             [],
         )?;
     }
@@ -433,6 +445,46 @@ impl Database {
             params![project.path, serde_json::to_string(snapshot)?],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn record_pilot_upgrade(
+        &self,
+        original: &ProjectSummary,
+        selection_revision: i64,
+        installed: &ProjectTemplateSnapshot,
+        original_pin: &str,
+        version: &str,
+    ) -> AppResult<()> {
+        installed.validate_binding(Some(&installed.entry.id), Some(&installed.entry.commit))?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        if transaction.execute(
+            "UPDATE projects SET template_id=?1, revision=?2,
+             original_source_revision=COALESCE(original_source_revision, ?3), installed_template_version=?4
+             WHERE path=?5 AND id=?6 AND selection_revision=?7",
+            params![installed.entry.id, installed.entry.commit, original_pin, version, original.path, original.id, selection_revision],
+        )? != 1 {
+            return Err(AppError::Invalid("The project registration changed during the upgrade.".into()));
+        }
+        transaction.execute(
+            "INSERT INTO project_templates (project_path, snapshot_json) VALUES (?1, ?2)
+             ON CONFLICT(project_path) DO UPDATE SET snapshot_json=excluded.snapshot_json",
+            params![original.path, serde_json::to_string(installed)?],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pilot_upgrade_provenance(
+        &self,
+        project_path: &str,
+    ) -> AppResult<(String, String)> {
+        Ok(self.lock()?.query_row(
+            "SELECT original_source_revision, installed_template_version FROM projects WHERE path=?1",
+            [project_path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
     }
 
     pub fn project_template(

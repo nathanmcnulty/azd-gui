@@ -12,7 +12,7 @@ use std::path::Path;
 pub(super) mod manifest;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
-pub(super) const REVISION: &str = "5d0d56378d85ce96a6a4eb388a59062b76dc1bbc";
+pub(super) const REVISION: &str = "5e86e94391dc2cf1bc44d4981e8988c3e76eaa2d";
 pub(super) const ENTRYPOINT: &str = "scripts/Post-Provision.Native.ps1";
 
 // Raw Git bytes for the revocation-only producer, including the azd hook

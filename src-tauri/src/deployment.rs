@@ -254,7 +254,7 @@ async fn run_checked(spec: CommandSpec, label: &str, timeout: Duration) -> AppRe
     Ok(output.stdout)
 }
 
-fn validate_template_tree(output: &str) -> AppResult<()> {
+pub(crate) fn validate_template_tree(output: &str) -> AppResult<()> {
     if output.contains("[output truncated]") {
         return Err(AppError::Invalid(
             "Template tree listing exceeded the inspection limit.".into(),
