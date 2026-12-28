@@ -45,7 +45,12 @@ match their respective source locks byte for byte.
 - [Deployment check](../catalog/component-locks/deployment-check.json) uses
   `examples/deployment-check/azd-components.lock.json` in Reference at
   `043a564f4f3382a2e199e19dc072404252022b2b`.
-- [Maester Automation Account](../catalog/component-locks/maester-azureautomation.json)
+- [Maester Automation Account](../catalog/component-locks/maester-azureautomation-v1.json)
+  pins the schema 1 viewer at host revision `5c17b3b92711df7cd6669648894aa205b731540b`.
+- [Maester Container Apps Job](../catalog/component-locks/maester-containerappjob.json)
+  pins the schema 2 viewer at host revision `8af8e1074ef01f56de458fce9e7f22f5925d5df4`.
+  Keep each publisher and reader on the same report schema.
+- [Previous Maester Automation Account](../catalog/component-locks/maester-azureautomation.json)
   uses the standalone `azd-maester-azureautomation` lock at
   `691100f37460b36df45109d03468769762ce1955`.
 - [Earlier Maester Automation projects](../catalog/component-locks/maester-automation.json)

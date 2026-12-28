@@ -1,3 +1,5 @@
+import automationSchemaOneLock from "../../catalog/component-locks/maester-azureautomation-v1.json";
+import containerJobLock from "../../catalog/component-locks/maester-containerappjob.json";
 import deploymentCheckLock from "../../catalog/component-locks/deployment-check.json";
 import legacyMaesterAutomationLock from "../../catalog/component-locks/maester-automation.json";
 import maesterAutomationLock from "../../catalog/component-locks/maester-azureautomation.json";
@@ -7,6 +9,20 @@ import type { CatalogEntry } from "./types";
 
 // Each bundled lock is a byte-for-byte snapshot from its exact reviewed template.
 const reviewedLocks = [
+  {
+    id: "maester-automation",
+    repository: "https://github.com/nathanmcnulty/azd-maester-azureautomation",
+    commit: "5c17b3b92711df7cd6669648894aa205b731540b",
+    subdirectory: undefined,
+    lock: automationSchemaOneLock
+  },
+  {
+    id: "maester-containerappjob",
+    repository: "https://github.com/nathanmcnulty/azd-maester-containerappjob",
+    commit: "8af8e1074ef01f56de458fce9e7f22f5925d5df4",
+    subdirectory: undefined,
+    lock: containerJobLock
+  },
   {
     id: "deployment-check",
     repository: "https://github.com/nathanmcnulty/azd-reference",
