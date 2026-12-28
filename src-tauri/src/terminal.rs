@@ -248,7 +248,20 @@ fn open_recorded_with(
     let Some(project) = database.project_by_path(project_path)? else {
         return Ok(launch(handoff));
     };
+    let handoff = project_command(handoff, project.template_id.as_deref());
     record_launch(database, project, handoff, launch)
+}
+
+// The reporting wrapper provisions and publishes a separately locked application.
+// Hand off environment selection only, including on retry and history restore.
+fn project_command(mut handoff: TerminalLaunch, template: Option<&str>) -> TerminalLaunch {
+    if template == Some("defender-reporting") {
+        handoff.command = match handoff.environment.as_deref() {
+            Some(name) => format!("azd env select -- \"{name}\""),
+            None => "azd env list".into(),
+        };
+    }
+    handoff
 }
 
 fn record_launch(
@@ -337,6 +350,7 @@ pub fn saved(
         return Ok(None);
     }
     let mut handoff = describe(&project.path, Some(environment))?;
+    handoff = project_command(handoff, project.template_id.as_deref());
     handoff.historical = true;
     if let Some(event) = last {
         handoff.opened = event.state == "succeeded";
@@ -419,6 +433,37 @@ mod tests {
         );
         assert!(result.opened);
         assert_eq!(result.command, "azd up --environment test");
+    }
+
+    #[test]
+    fn reporting_handoff_only_selects_the_environment_even_after_reopening() {
+        use crate::{models::ProjectSummary, persistence::Database};
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("azure.yaml"),
+            "name: azd-defender-reporting",
+        )
+        .unwrap();
+        let path = directory.path().to_str().unwrap();
+        let db = Database::open(&directory.path().join("app.sqlite")).unwrap();
+        db.upsert_project(&ProjectSummary {
+            id: "fixture".into(),
+            name: "fixture".into(),
+            path: path.into(),
+            environment: Some("test(1)".into()),
+            template_id: Some("defender-reporting".into()),
+            revision: None,
+            last_operation: None,
+            state: "prepared".into(),
+        })
+        .unwrap();
+        let env = Some("test(1)");
+        let initial = super::open_recorded_with(&db, path, env, |handoff| handoff).unwrap();
+        assert_eq!(initial.command, r#"azd env select -- "test(1)""#);
+        let saved = super::saved(&db, path, env).unwrap().unwrap();
+        assert_eq!(saved.command, initial.command);
+        let missing = super::open_recorded_with(&db, path, None, |handoff| handoff).unwrap();
+        assert_eq!(missing.command, "azd env list");
     }
 
     #[test]

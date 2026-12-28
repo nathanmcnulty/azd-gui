@@ -283,6 +283,42 @@
       "manifest": "manifests/standalone-cli.json"
     },
     {
+      "id": "cloud-pc-recommendations",
+      "title": "Cloud PC Recommendations",
+      "summary": "Monitor Windows 365 usage, provisioning failures and device health.",
+      "description": "Start with DRY_RUN=true. Graph grants are enabled by default even in dry run. Review docs/configuration.md. On macOS and Linux, follow docs/development.md to check source file permissions before azd up.",
+      "repository": "https://github.com/nathanmcnulty/azd-cloud-pc-recommendations",
+      "commit": "75d47badc9275503f1cdb48dcf5442f5c27b6346",
+      "tags": [
+        "Windows 365",
+        "Intune"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
+      "id": "defender-reporting",
+      "title": "Defender Reporting",
+      "summary": "Prepare Defender reports with a locked upstream application.",
+      "description": "Use PowerShell 7.6 and ./scripts/Deploy.ps1 -PlanOnly after selecting the saved environment. Verify tenant, subscription, resource group and contracts/upstream-lock.json. Follow the README for publication. Generic azd up is unsupported.",
+      "repository": "https://github.com/nathanmcnulty/azd-defender-reporting",
+      "commit": "1d79c49bcfb4504e0f2f3858066730c4a1fdd85e",
+      "tags": [
+        "Defender",
+        "Reporting"
+      ],
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "manifest": "manifests/standalone-cli.json"
+    },
+    {
       "id": "entra-iga",
       "title": "Entra Identity Governance Automation",
       "summary": "Deploy the Entra identity governance reconciler.",

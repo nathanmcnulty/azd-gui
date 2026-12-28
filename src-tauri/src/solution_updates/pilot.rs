@@ -254,12 +254,17 @@ fn target_contract(
         ));
     }
     let manifest = parse(&std::fs::read_to_string(checkout.join("azure.yaml"))?)?;
+    let template = if source.id == "defender-reporting" {
+        "nathanmcnulty/azd-defender-reporting"
+    } else {
+        slug
+    };
     if manifest.get("name").and_then(Value::as_str) != Some(slug)
         || manifest
             .get("metadata")
             .and_then(|value| value.get("template"))
             .and_then(Value::as_str)
-            != Some(format!("{slug}@{version}").as_str())
+            != Some(format!("{template}@{version}").as_str())
     {
         return Err(invalid(
             "The target template version does not match its release tag.",
@@ -621,6 +626,37 @@ impl Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reporting_release_requires_the_reviewed_owner_and_terminal_contract() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path();
+        std::fs::create_dir(root.join("scripts")).unwrap();
+        std::fs::write(root.join(HELPER), "# fixture").unwrap();
+        let upgrade = PilotUpgrade {
+            from_tag: "v1.0.0".into(),
+            from_revision: "a".repeat(40),
+            to_tag: "v1.1.0".into(),
+            to_revision: "b".repeat(40),
+        };
+        for owner in ["nathanmcnulty", "unrelated"] {
+            std::fs::write(root.join("azure.yaml"), format!("name: azd-defender-reporting\nmetadata:\n  template: {owner}/azd-defender-reporting@1.1.0\n")).unwrap();
+            let entry = entry_by_id("defender-reporting").unwrap();
+            let result = target_contract(entry, root, &upgrade);
+            if owner == "nathanmcnulty" {
+                assert!(
+                    result
+                        .unwrap()
+                        .entry
+                        .manifest
+                        .unwrap()
+                        .requires_interactive_terminal
+                );
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires the Device v1 source and exact local target checkout; no network"]

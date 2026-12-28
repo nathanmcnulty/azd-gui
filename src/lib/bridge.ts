@@ -385,7 +385,9 @@ export async function openExternalTerminal(
       projectPath,
       environment,
       workingDirectory: projectPath,
-      command: environment ? `azd ${pilotAction ?? "up"} --environment ${environment}` : "azd up",
+      command: previewProjectTemplates.get(projectPath)?.entry.id === "defender-reporting"
+        ? environment ? `azd env select -- "${environment}"` : "azd env list"
+        : environment ? `azd ${pilotAction ?? "up"} --environment ${environment}` : "azd up",
       ...(pilotAction ? { action: pilotAction } : {}),
       opened: true,
       historical: false

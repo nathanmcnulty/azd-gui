@@ -1420,7 +1420,7 @@ mod tests {
             assert!(!destination.join("reports").exists());
             tested += 1;
         }
-        assert_eq!(tested, 16);
+        assert_eq!(tested, 18);
     }
 
     #[test]
