@@ -102,7 +102,8 @@ fn reviewed_role_delta(
     ) {
         (
             "https://github.com/nathanmcnulty/azd-maester-azureautomation",
-            "691100f37460b36df45109d03468769762ce1955"
+            "5c17b3b92711df7cd6669648894aa205b731540b"
+            | "691100f37460b36df45109d03468769762ce1955"
             | "0cb0ec7178c9dc442952669c074ac9de88a6ebc5"
             | "b0e2c791e567dde86cff5effb903b040fc663b06",
             None,

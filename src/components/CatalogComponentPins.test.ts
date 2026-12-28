@@ -29,7 +29,7 @@ it("switches to Maester's exact lock and clears it for a different template path
   const declarations = [
     ["graph-delegated-authentication", "1.3.0"],
     ["maester-azd-hooks", "1.1.0"],
-    ["maester-caddy-viewer", "0.2.2"],
+    ["maester-caddy-viewer", "1.0.0"],
     ["maester-report-webapp", "0.2.0"]
   ];
   expect(within(panel).getAllByRole("article")).toHaveLength(declarations.length);
@@ -38,6 +38,13 @@ it("switches to Maester's exact lock and clears it for a different template path
   }
   expect(panel).not.toHaveTextContent("0.3.2");
   expect(panel).not.toHaveTextContent("Verified");
+
+  const job = bundledCatalog.entries.find(({ id }) => id === "maester-containerappjob")!;
+  await rerender({ entry: job });
+  expect(within(panel).getByRole("article", { name: "maester-caddy-viewer" })).toHaveTextContent("2.0.0");
+
+  await rerender({ entry: { ...maester, commit: "691100f37460b36df45109d03468769762ce1955" } });
+  expect(within(panel).getByRole("article", { name: "maester-caddy-viewer" })).toHaveTextContent("0.2.2");
 
   await rerender({ entry: { ...maester, commit: "b0e2c791e567dde86cff5effb903b040fc663b06" } });
   expect(within(panel).getByRole("article", { name: "maester-azd-hooks" })).toHaveTextContent("1.0.0");

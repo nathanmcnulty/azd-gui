@@ -28,7 +28,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Alert evaluations, Logic App actions, and storage capacity and operations. Workspace ingestion and retention are managed with the shared workspace."
   },
   "maester-automation": {
-    revision: "691100f37460b36df45109d03468769762ce1955",
+    revision: "5c17b3b92711df7cd6669648894aa205b731540b",
     workspace: "none",
     permissions: "Setup grants Graph application roles to the Automation managed identity. Selected features can add Exchange and Teams roles, Azure Reader, Mail.Send, or delegated consent for the App Service dashboard.",
     resources: "Creates an Automation Account, runbook, schedule, and report storage. An App Service dashboard is optional.",
@@ -79,7 +79,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Pipeline usage, report storage and requests, and any selected viewer hosting."
   },
   "maester-containerappjob": {
-    revision: "f4d6cc7e98761931e27142aa2b3f71f743d82514",
+    revision: "8af8e1074ef01f56de458fce9e7f22f5925d5df4",
     permissions: "Review the job identity's Graph roles and any selected registry and Azure access.",
     resources: "A Container Apps job and environment, report storage, and an optional registry and viewer.",
     costs: "Job execution, storage and network usage, and any selected registry or viewer."
