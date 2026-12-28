@@ -325,7 +325,10 @@ it.each([
   expect(prepare).toHaveBeenCalledTimes(2);
 });
 
-it("prepares Santa and Device Cleanup independently and keeps their deployment instructions with the saved projects", async () => {
+it.each([
+  ["Device Cleanup", "device-cleanup", "Santa — Intune Monitor pilot", "santa", "docs/deployment.md"],
+  ["Cloud PC Recommendations", "cloud-pc-recommendations", "Defender Reporting", "defender-reporting", "scripts/Deploy.ps1 -PlanOnly"]
+])("prepares %s and %s independently and preserves terminal instructions", async (first, firstId, second, secondId, instructions) => {
   const prepare = vi.spyOn(bridge, "prepareDeployment");
   const open = vi.spyOn(bridge, "openExternalTerminal");
   const run = vi.spyOn(bridge, "startAzdOperation");
@@ -336,10 +339,10 @@ it("prepares Santa and Device Cleanup independently and keeps their deployment i
 
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Browse catalog" }));
-  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Device Cleanup" }));
-  await fireEvent.click(screen.getByRole("checkbox", { name: "Queue Santa — Intune Monitor pilot" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: `Queue ${first}` }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: `Queue ${second}` }));
 
-  for (const id of ["device-cleanup", "santa"]) {
+  for (const id of [firstId, secondId]) {
     const queue = within(screen.getByRole("region", { name: "Catalog queue" }));
     await fireEvent.click(queue.getByRole("button", { name: "Configure next template" }));
     const destination = `C:\\Deployments\\${id}`;
@@ -353,13 +356,20 @@ it("prepares Santa and Device Cleanup independently and keeps their deployment i
     await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await fireEvent.click(screen.getByRole("button", { name: "Prepare and open terminal" }));
     await waitFor(() => expect(open).toHaveBeenLastCalledWith(destination, "dev"));
+    const handoff = await screen.findByRole("region", { name: "Terminal handoff" });
+    if (id === "defender-reporting") {
+      expect(handoff).toHaveTextContent('azd env select -- "dev"');
+      expect(handoff).not.toHaveTextContent("azd up");
+    } else {
+      expect(handoff).toHaveTextContent("azd up --environment dev");
+    }
     expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({ templateId: id, destination, environment: "dev" }));
     await fireEvent.click(screen.getByRole("button", { name: "Mark project prepared and return" }));
   }
 
   await fireEvent.click(screen.getByRole("button", { name: /^Projects,/ }));
-  await fireEvent.click(await screen.findByRole("button", { name: /^santa/ }));
-  expect(await screen.findByRole("region", { name: "Interactive deployment" })).toHaveTextContent("docs/deployment.md");
+  await fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${secondId}`) }));
+  expect(await screen.findByRole("region", { name: "Interactive deployment" })).toHaveTextContent(instructions);
   expect(prepare).toHaveBeenCalledTimes(2);
   expect(run).not.toHaveBeenCalled();
 });

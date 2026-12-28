@@ -573,6 +573,11 @@ pub(crate) fn standalone_template_name(entry: &CatalogEntry) -> Option<&'static 
         "device-notifications" => ("azd-device-notifications", "azd-device-notifications"),
         "device-cleanup" => ("azd-device-cleanup", "azd-device-cleanup"),
         "emergency-access" => ("azd-emergency-access", "azd-emergency-access"),
+        "cloud-pc-recommendations" => (
+            "azd-cloud-pc-recommendations",
+            "azd-cloud-pc-recommendations",
+        ),
+        "defender-reporting" => ("azd-defender-reporting", "azd-defender-reporting"),
         "entra-iga" => ("azd-entra-iga", "azd-entra-iga"),
         "global-secure-access" => ("azd-global-secure-access", "azd-global-secure-access"),
         "santa" => ("azd-santa", "azd-santa"),

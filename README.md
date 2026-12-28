@@ -140,7 +140,16 @@ run the preprovision hook for the saved environment and review its deployment
 plan. For Santa, follow the one-device Intune staging guide in the prepared
 project. The VM experiment is outside the catalog.
 
-Cloud PC Recommendations and Defender Reporting use their documented CLI paths. Defender Reporting uses its `scripts/Deploy.ps1` wrapper and locked upstream application.
+Cloud PC Recommendations starts in dry run, with Graph role assignments enabled
+by default. Review the grants before provisioning. On macOS and Linux, run
+`sh ../../scripts/assert-source-package-modes.sh` from `src/cloud-pc-monitor`
+before packaging. Keep the project directory private.
+
+Defender Reporting hands off only `azd env select` for the chosen environment.
+Verify tenant, subscription, resource group, the upstream application lock and
+dashboard access. In PowerShell 7.6 run `./scripts/Deploy.ps1 -PlanOnly` and
+follow the prepared README to publish through the wrapper. Generic `azd up`
+does not publish the application.
 
 The queue can supply Auth and Device Notifications with
 `AZD_MONITOR_WORKSPACE_RESOURCE_ID` and `AZD_MONITOR_WORKSPACE_LOCATION` when

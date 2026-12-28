@@ -102,6 +102,18 @@ const reviewed: Record<string, DeploymentFacts> = {
     resources: "Creates Azure Automation, Key Vault, and a Logic App. Tenant groups and previously applied device actions require separate cleanup.",
     costs: "Automation runtime, Logic App actions, and Key Vault operations."
   },
+  "cloud-pc-recommendations": {
+    revision: "75d47badc9275503f1cdb48dcf5442f5c27b6346",
+    permissions: "Review CloudPC.Read.All and DeviceManagementManagedDevices.Read.All. Optional recommendation reports require CloudPC.ReadWrite.All.",
+    resources: "Creates a timer Function with managed identity, storage, Application Insights and Log Analytics. Dry run suppresses delivery by default.",
+    costs: "Function executions, storage, log ingestion and retention."
+  },
+  "defender-reporting": {
+    revision: "1d79c49bcfb4504e0f2f3858066730c4a1fdd85e",
+    permissions: "Review Defender data permissions and report access. Without a group restriction, managed hosted authentication allows all authenticated tenant users.",
+    resources: "Choose Functions or Automation, review storage and the optional hosted dashboard, and protect retained report data.",
+    costs: "Compute, storage, monitoring and any hosted dashboard resources."
+  },
   "entra-iga": {
     revision: "8dc8d9b8cd9769c40c1e5cd3687b76cbfbd4fac0",
     permissions: "Review the reconciler’s Graph application grants, Azure roles, and selected governance policy scope.",
