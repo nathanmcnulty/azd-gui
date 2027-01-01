@@ -92,7 +92,7 @@ it('recovers from a quota rejection in a new region with Minimal choices and a f
   const coverage = screen.getByRole('region', { name: 'Review Maester coverage' });
   expect(within(coverage).getByText('Include Exchange checks').parentElement).toHaveTextContent('No');
   const recoveredReview = review.mock.calls.find(([entry, values]) => entry.id === 'maester-automation' && values.location === 'westus');
-  expect(recoveredReview?.[0]).toMatchObject({ commit: '5c17b3b92711df7cd6669648894aa205b731540b' });
+  expect(recoveredReview?.[0]).toMatchObject({ commit: '065d4caa99e02281a8480c99a450defb9ad0d2ea' });
   expect(recoveredReview?.[1]).toMatchObject({
     includeWebApp: false,
     includeExchange: false,

@@ -102,7 +102,8 @@ fn reviewed_role_delta(
     ) {
         (
             "https://github.com/nathanmcnulty/azd-maester-azureautomation",
-            "5c17b3b92711df7cd6669648894aa205b731540b"
+            "065d4caa99e02281a8480c99a450defb9ad0d2ea"
+            | "5c17b3b92711df7cd6669648894aa205b731540b"
             | "691100f37460b36df45109d03468769762ce1955"
             | "0cb0ec7178c9dc442952669c074ac9de88a6ebc5"
             | "b0e2c791e567dde86cff5effb903b040fc663b06",
@@ -398,6 +399,26 @@ mod tests {
                 .added_roles
                 .iter()
                 .all(|role| role.principal == "Automation account managed identity"));
+        }
+    }
+
+    #[test]
+    fn retains_role_advisories_for_reviewed_standalone_maester_snapshots() {
+        let current = crate::catalog::entry_by_id("maester-automation").unwrap();
+        assert_eq!(current.commit, "065d4caa99e02281a8480c99a450defb9ad0d2ea");
+        for revision in [
+            "5c17b3b92711df7cd6669648894aa205b731540b",
+            "691100f37460b36df45109d03468769762ce1955",
+            "0cb0ec7178c9dc442952669c074ac9de88a6ebc5",
+            "b0e2c791e567dde86cff5effb903b040fc663b06",
+        ] {
+            let mut entry = current.clone();
+            entry.commit = revision.into();
+            let saved = ProjectTemplateSnapshot::new(entry).unwrap();
+            let roles = reviewed_role_delta(&saved, "includeTeams", "INCLUDE_TEAMS").unwrap();
+            assert_eq!(roles.len(), 1, "{revision}");
+            assert_eq!(roles[0].name, "Teams Reader", "{revision}");
+            assert_eq!(roles[0].source_path, "scripts/Setup-PostDeploy.ps1");
         }
     }
 

@@ -36,12 +36,26 @@ it("switches to Maester's exact lock and clears it for a different template path
   for (const [name, version] of declarations) {
     expect(within(panel).getByRole("article", { name })).toHaveTextContent(version);
   }
+  expect(maester.commit).toBe("065d4caa99e02281a8480c99a450defb9ad0d2ea");
+  expect(within(panel).getByRole("article", { name: "maester-caddy-viewer" }))
+    .toHaveTextContent("60eed63d9df704d3405548f7ad28ccb9756bb019");
   expect(panel).not.toHaveTextContent("0.3.2");
   expect(panel).not.toHaveTextContent("Verified");
 
   const job = bundledCatalog.entries.find(({ id }) => id === "maester-containerappjob")!;
+  expect(job.commit).toBe("402a999d7cfdfb1e90f269b1f3fbd7855088a4df");
   await rerender({ entry: job });
-  expect(within(panel).getByRole("article", { name: "maester-caddy-viewer" })).toHaveTextContent("2.0.0");
+  const jobViewer = within(panel).getByRole("article", { name: "maester-caddy-viewer" });
+  expect(jobViewer).toHaveTextContent("2.0.0");
+  expect(jobViewer).toHaveTextContent("8ad18001486bb4bb4eb96de73cc97f91d43b885d");
+
+  await rerender({ entry: { ...job, commit: "8af8e1074ef01f56de458fce9e7f22f5925d5df4" } });
+  expect(within(panel).getByRole("article", { name: "maester-caddy-viewer" }))
+    .toHaveTextContent("97adb207ac9dfc3410223e1815f018847daa2138");
+
+  await rerender({ entry: { ...maester, commit: "5c17b3b92711df7cd6669648894aa205b731540b" } });
+  expect(within(panel).getByRole("article", { name: "maester-caddy-viewer" }))
+    .toHaveTextContent("bda2dbc1aa249b4447b2a422862b98845f942da9");
 
   await rerender({ entry: { ...maester, commit: "691100f37460b36df45109d03468769762ce1955" } });
   expect(within(panel).getByRole("article", { name: "maester-caddy-viewer" })).toHaveTextContent("0.2.2");
