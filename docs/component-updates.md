@@ -45,14 +45,19 @@ match their respective source locks byte for byte.
 - [Deployment check](../catalog/component-locks/deployment-check.json) uses
   `examples/deployment-check/azd-components.lock.json` in Reference at
   `043a564f4f3382a2e199e19dc072404252022b2b`.
-- [Maester Automation Account](../catalog/component-locks/maester-azureautomation-v1.json)
-  pins the schema 1 viewer at host revision `5c17b3b92711df7cd6669648894aa205b731540b`.
-- [Maester Container Apps Job](../catalog/component-locks/maester-containerappjob.json)
-  pins the schema 2 viewer at host revision `8af8e1074ef01f56de458fce9e7f22f5925d5df4`.
+- [Maester Automation Account](../catalog/component-locks/maester-azureautomation-065d4caa.json)
+  pins the schema 1 viewer at host revision `065d4caa99e02281a8480c99a450defb9ad0d2ea`.
+  The [previous schema 1 lock](../catalog/component-locks/maester-azureautomation-v1.json)
+  remains bound to `5c17b3b92711df7cd6669648894aa205b731540b`.
+- [Maester Container Apps Job](../catalog/component-locks/maester-containerappjob-402a999d.json)
+  pins the schema 2 viewer at host revision `402a999d7cfdfb1e90f269b1f3fbd7855088a4df`.
+  The [previous schema 2 lock](../catalog/component-locks/maester-containerappjob.json)
+  remains bound to `8af8e1074ef01f56de458fce9e7f22f5925d5df4`.
   Keep each publisher and reader on the same report schema.
 - [Previous Maester Automation Account](../catalog/component-locks/maester-azureautomation.json)
   uses the standalone `azd-maester-azureautomation` lock at
-  `691100f37460b36df45109d03468769762ce1955`.
+  `691100f37460b36df45109d03468769762ce1955` and
+  `0cb0ec7178c9dc442952669c074ac9de88a6ebc5`.
 - [Earlier Maester Automation projects](../catalog/component-locks/maester-automation.json)
   uses `automation-account/azd-components.lock.json` in azd-maester at
   `1cbaf9064a6ac4c61dd175bf2f61ca08367de0ff`.
@@ -70,6 +75,27 @@ Each snapshot applies only to its catalog entry, repository, revision and path.
 When refreshing a pin, review the new source lock before updating the snapshot
 binding. Local file integrity and update comparisons use the prepared project's
 lock.
+
+### Historical Maester viewer provenance
+
+The standalone Automation revisions `0cb0ec7178c9dc442952669c074ac9de88a6ebc5`
+and `691100f37460b36df45109d03468769762ce1955` both declare Reference
+`b7c8e448022b86f6dc85376e4e2b03a57f3dfcb2` as the source of the Caddy viewer
+0.2.2. Three of the declared source files under
+`components/viewer/maester-caddy-viewer/` have different publisher bytes.
+
+| Publisher path | Installed lock SHA-256 | SHA-256 at the declared Reference revision |
+| --- | --- | --- |
+| `content-policy-sources.json` | `a04eb94890dec27a3610a8d5fc15b8308da8e1a98d3c016acef6b0460964ea4c` | `ff654e9e48125c90a5b6874f14ddb93152f05f7a4de53de3eead272a02e2af67` |
+| `scripts/Maester.ViewerContent.psm1` | `282a87ff709a0e4897498064434c2277700d7ec065ef3cc74a5c7d795b715b06` | `ce4eb9c5d95b190b03e6912beb50fffe1da7e20cbace8b535151dd15592a3713` |
+| `viewer/Dockerfile` | `b386f91db1352b5d991af6f871d9c6729d6a3bee4e12e76ba23b460609cbbfd9` | `3f6fd228eb5fce9eb6758204597520a4d421053dbe5b50ab71fdb817b836d1a2` |
+
+The vendored files in both historical host revisions match their installed
+lock. In **Shared components**, **Verified** means the local bytes match that
+lock. Keep the original snapshot and saved-project bindings as evidence. Any
+update to a reviewed revision remains a separate operator decision.
+
+### Checking for updates
 
 The app currently queries only the reviewed first-party Reference repository.
 It reads GitHub-verified annotated tags for availability. On startup, the app

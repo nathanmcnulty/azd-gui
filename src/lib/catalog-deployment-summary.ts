@@ -28,7 +28,7 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Alert evaluations, Logic App actions, and storage capacity and operations. Workspace ingestion and retention are managed with the shared workspace."
   },
   "maester-automation": {
-    revision: "5c17b3b92711df7cd6669648894aa205b731540b",
+    revision: "065d4caa99e02281a8480c99a450defb9ad0d2ea",
     workspace: "none",
     permissions: "Setup grants Graph application roles to the Automation managed identity. Selected features can add Exchange and Teams roles, Azure Reader, Mail.Send, or delegated consent for the App Service dashboard.",
     resources: "Creates an Automation Account, runbook, schedule, and report storage. An App Service dashboard is optional.",
@@ -73,19 +73,19 @@ const reviewed: Record<string, DeploymentFacts> = {
     costs: "Sysmon event ingestion and retention when Azure Monitor routing is enabled."
   },
   "maester-azuredevops": {
-    revision: "776f0914672831c782d0a6057ecf1f19119a18df",
+    revision: "0d4c405ef96ffc4c623ac5d5bc4bb3432086fef8",
     permissions: "Review Azure DevOps project and service connection access, and the assessment identity's selected Graph roles.",
     resources: "An Azure DevOps pipeline and service connection with Azure report storage and an optional viewer.",
     costs: "Pipeline usage, report storage and requests, and any selected viewer hosting."
   },
   "maester-containerappjob": {
-    revision: "8af8e1074ef01f56de458fce9e7f22f5925d5df4",
+    revision: "402a999d7cfdfb1e90f269b1f3fbd7855088a4df",
     permissions: "Review the job identity's Graph roles and any selected registry and Azure access.",
     resources: "A Container Apps job and environment, report storage, and an optional registry and viewer.",
     costs: "Job execution, storage and network usage, and any selected registry or viewer."
   },
   "maester-functionapp": {
-    revision: "0b0d6352bbeae00af7f6e214e27cf3d8e4bedaa6",
+    revision: "65472c3e4fa94e4b85f5c59698bd6f0689afdb2f",
     permissions: "Review Graph application roles for the Function identity and additional grants for selected assessments.",
     resources: "A timer-triggered Function App, report and runtime storage, and an optional viewer.",
     costs: "The selected Function hosting plan, storage capacity and requests, and any selected viewer."

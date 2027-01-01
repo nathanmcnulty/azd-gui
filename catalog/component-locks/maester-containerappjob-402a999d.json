@@ -1,0 +1,188 @@
+{
+  "manifestVersion": "1.0",
+  "baseline": "2026.09",
+  "components": [
+    {
+      "id": "graph-delegated-authentication",
+      "version": "1.3.0",
+      "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
+      "sourceRevision": "40013324a7025303a1520da5bef07761f4329caf",
+      "files": [
+        {
+          "source": "components/powershell/graph-delegated-authentication/Azd.GraphAuthentication.psd1",
+          "target": "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
+          "sha256": "ec59e266d49a54c4bfac8180880f1eda317338d09f97b41d86181f73d8e46395"
+        },
+        {
+          "source": "components/powershell/graph-delegated-authentication/Azd.GraphAuthentication.psm1",
+          "target": "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1",
+          "sha256": "89d1964b3f6554f9b5c5291bed23a037fb9e2328dd2276a5e5b56a2e63b5702a"
+        }
+      ]
+    },
+    {
+      "id": "maester-azd-hooks",
+      "version": "3.2.0",
+      "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
+      "sourceRevision": "7165cf937b625eefc4a48a9091baf56c8b820dae",
+      "files": [
+        {
+          "source": "components/powershell/maester-azd-hooks/Get-ManagedIdentityPrincipal.ps1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Get-ManagedIdentityPrincipal.ps1",
+          "sha256": "8eb91e3dee8e3a59647e8da1e1434b1227e889916bf100af1ca6eca331d63ec5"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Grant-MaesterGraphPermissions.ps1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Grant-MaesterGraphPermissions.ps1",
+          "sha256": "3f0b737a6383c41796244368a8bd0c23501c43f9b0c38bfd94eb6fae8184dd5d"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-Helpers.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-Helpers.psm1",
+          "sha256": "7c173a221bbe25c9719a2bdf492c1e21d1d3b0811e49b861160fdf877087e09e"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-PreDownCleanup.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1",
+          "sha256": "d875b3afee472a373ea4203f7edd78b779a9c0ddb16f10ee30c4bb2ff42e9e83"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-PreProvision.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-PreProvision.psm1",
+          "sha256": "e2d0c0c000e8d08e9667291b6ff53888a75df2cf372f16522729ef09431b08b3"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-PreUp.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-PreUp.psm1",
+          "sha256": "623423920e208ce5d7d492968e738ce01bcd3d43512bd831a743abcbb3684238"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-SetupHelpers.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1",
+          "sha256": "63c4bea98a0de198ff027e892e87bd6ee36068186173101071694d620ac210b7"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-UpWizard.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-UpWizard.psm1",
+          "sha256": "167d44af18a1545ae3745a12c7347f362e044cedf8b92f0bb91d60b0e01459a4"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-ConsentPlan.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-ConsentPlan.psm1",
+          "sha256": "c865a883c3e30ccf05d0a7aae6d8279ca1456c1bee6041192ad6b9d2882810f9"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-GraphPermissions.json",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-GraphPermissions.json",
+          "sha256": "fa091cc488a1b147b73de707b539146c0c1f6720156a2b5cd77922ffe5de0b76"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-OwnershipJournal.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-OwnershipJournal.psm1",
+          "sha256": "0f16e971b156ef937e039f5551fde6967f069695910922205a33189747263603"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Maester-InfrastructureOwnership.psm1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Maester-InfrastructureOwnership.psm1",
+          "sha256": "f2d316ded17073743bf1b09a162c692e267441de96071b18b67be32dbaa6774f"
+        },
+        {
+          "source": "components/powershell/maester-azd-hooks/Invoke-MaesterDown.ps1",
+          "target": "scripts/vendor/Azd.MaesterHooks/Invoke-MaesterDown.ps1",
+          "sha256": "0e1331a034749288445b35fdd83476c0dfd69bb339f3ca19d0a22049fa9958ec"
+        }
+      ]
+    },
+    {
+      "id": "maester-caddy-viewer",
+      "version": "2.0.0",
+      "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
+      "sourceRevision": "8ad18001486bb4bb4eb96de73cc97f91d43b885d",
+      "files": [
+        {
+          "source": "components/viewer/maester-caddy-viewer/prototype-sources.json",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/prototype-sources.json",
+          "sha256": "1b7dcf77d5d54d03ae2ae061478ecbd0dbc8eadb2e75da116a2f628f95dc6c4b"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/content-policy-sources.json",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/content-policy-sources.json",
+          "sha256": "12db69eed2a7bfc801ef4a137bb2a1e011d411c9a99d92fe97f1b6363cd61f2b"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-auth.bicep",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/infra/modules/maester-viewer-auth.bicep",
+          "sha256": "1352aa3a827d25bb386442c3d1bd3ef81b84bcf9bf45ef6b46c92edf6510c1ca"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-private.bicep",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/infra/modules/maester-viewer-private.bicep",
+          "sha256": "41dc79b9cb6ae6a50034739a4d8ed0e81ff91c88a967d6e37352c67563bc9a5e"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerContent.psm1",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerContent.psm1",
+          "sha256": "331f10b29effe960f812c2a53daacad6a5a1b1b529a352c232fc70e32ceea8cc"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerIdentity.psm1",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerIdentity.psm1",
+          "sha256": "d3aa9a5fd0bd25cf7f83f0f95d47e5eee41aab68db91556226f0184e598114e4"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerProjection.psm1",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerProjection.psm1",
+          "sha256": "9ec2be259c578aeb27fe8f65d4460850a2fa6c46aa907b15df749ad073dfc418"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerWorker.psm1",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerWorker.psm1",
+          "sha256": "c1fb38d32150d8f605892400c0c6c35714843968b2c502e7d8c1bb6700187f5f"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/scripts/Start-MaesterViewer.ps1",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Start-MaesterViewer.ps1",
+          "sha256": "17448028ec7f35d853080480db8243554dd51304c66d1ae80dda8b9d74caef09"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/viewer/Caddyfile",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/Caddyfile",
+          "sha256": "b666ea014c77075f3ac7a7e3f0af18a71e18e418da642862d73ea508391b3fc4"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/viewer/Dockerfile",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/Dockerfile",
+          "sha256": "b386f91db1352b5d991af6f871d9c6729d6a3bee4e12e76ba23b460609cbbfd9"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/viewer/debian-inrelease.sha256",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/debian-inrelease.sha256",
+          "sha256": "edf4eb769a61ec0ae7ee49edecdb842d38124f103c019f43a9cf9f3671d5a210"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/viewer/debian-snapshot.sources",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/debian-snapshot.sources",
+          "sha256": "0f0ec978ebf7f2850c6927edb48136abc873510c957acbe477bc989c494bb440"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/viewer/syft.yaml",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/syft.yaml",
+          "sha256": "956fcdb674015e7684da6e734914fb95536c15c688021269bb0dc9b4d4ac4d60"
+        }
+      ]
+    },
+    {
+      "id": "maester-report-webapp",
+      "version": "0.2.0",
+      "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
+      "sourceRevision": "7a9acb61881b9be057f17e8c39d97ca9f68c0679",
+      "files": [
+        {
+          "source": "components/bicep/maester-report-webapp/maester-report-webapp.bicep",
+          "target": "infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
+          "sha256": "2bd2e6b93d29dcc8fdf97df8e2ac0357b89559c2f09ed511fc945886cca474b1"
+        }
+      ]
+    }
+  ]
+}

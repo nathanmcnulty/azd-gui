@@ -21,7 +21,7 @@
       "summary": "Schedule Maester security tests with Azure Automation.",
       "description": "Deploy the standalone Maester Automation template.",
       "repository": "https://github.com/nathanmcnulty/azd-maester-azureautomation",
-      "commit": "5c17b3b92711df7cd6669648894aa205b731540b",
+      "commit": "065d4caa99e02281a8480c99a450defb9ad0d2ea",
       "tags": ["Maester", "Security", "Automation"],
       "platforms": ["windows", "macos", "linux"],
       "manifest": "manifests/maester-automation.json"
@@ -200,7 +200,7 @@
       "summary": "Run Maester assessments through Azure DevOps.",
       "description": "Configure the Azure DevOps project, pipeline, and service connection in the solution's terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-maester-azuredevops",
-      "commit": "776f0914672831c782d0a6057ecf1f19119a18df",
+      "commit": "0d4c405ef96ffc4c623ac5d5bc4bb3432086fef8",
       "tags": [
         "Maester",
         "Azure DevOps"
@@ -218,7 +218,7 @@
       "summary": "Run Maester assessments as an Azure Container Apps Job.",
       "description": "Choose job triggers, registry options, and assessment permissions in the solution's terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-maester-containerappjob",
-      "commit": "8af8e1074ef01f56de458fce9e7f22f5925d5df4",
+      "commit": "402a999d7cfdfb1e90f269b1f3fbd7855088a4df",
       "tags": [
         "Maester",
         "Container Apps"
@@ -236,7 +236,7 @@
       "summary": "Run scheduled Maester assessments with Azure Functions.",
       "description": "Review the Function hosting plan, assessment permissions, and reporting options in the terminal.",
       "repository": "https://github.com/nathanmcnulty/azd-maester-functionapp",
-      "commit": "0b0d6352bbeae00af7f6e214e27cf3d8e4bedaa6",
+      "commit": "65472c3e4fa94e4b85f5c59698bd6f0689afdb2f",
       "tags": [
         "Maester",
         "Azure Functions"
